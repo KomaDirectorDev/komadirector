@@ -1,0 +1,98 @@
+[project]
+name = "komadirector-core"
+version = "0.1.0"
+description = "KomaDirector core sidecar: projects, job queue, run records, plugin management"
+license = { text = "All rights reserved" }
+requires-python = ">=3.12"
+dependencies = [
+    "agent-client-protocol>=1.1,<2",
+    "anyio>=4.16.0",
+    "fastapi>=0.115",
+    "httpx>=0.27",
+    "mcp>=1.20",
+    "pillow>=11",
+    "pydantic>=2.9",
+    "python-multipart>=0.0.20",
+    "uvicorn>=0.32",
+    "websockets>=13",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8",
+  "pytest-cov>=6",
+  "pytest-xdist>=3.6",
+  "ruff>=0.8",
+  "mypy>=1.13",
+  "komadirector-fake",
+  "komadirector-builtin",
+  "komadirector-gemini",
+  "komadirector-comfyui",
+  "komadirector-webcodecs",
+  "komadirector-acp",
+]
+
+[tool.uv.sources]
+komadirector-fake = { path = "../plugins/fake", editable = true }
+komadirector-builtin = { path = "../plugins/builtin", editable = true }
+komadirector-gemini = { path = "../plugins/gemini", editable = true }
+komadirector-comfyui = { path = "../plugins/comfyui", editable = true }
+komadirector-webcodecs = { path = "../plugins/webcodecs", editable = true }
+komadirector-acp = { path = "../plugins/acp", editable = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/komadirector"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "../plugins/fake/tests", "../plugins/builtin/tests", "../plugins/gemini/tests", "../plugins/comfyui/tests", "../plugins/webcodecs/tests", "../plugins/acp/tests", "../plugins/waifu2x/tests"]
+# waifu2x is an opt-in process plugin, not a dev dependency (it is not in uv.lock): its tests import it from source.
+pythonpath = ["../plugins/waifu2x/src"]
+addopts = "-ra --strict-markers -m \"not live_ai\""
+markers = ["live_ai: tests calling real external AI APIs (run with -m live_ai and KOMADIRECTOR_LIVE_AI=1)", "production_opening_rule: keep the shipped strict opening rule (tests/conftest.py headerless_changes)"]
+
+# `uv run pytest --cov` measures the core and the plugins, including the plugin host and the core
+# started as subprocesses by the tests, and fails below `fail_under` (the ratchet rule is in
+# core/AGENTS.md, "Coverage floor").
+[tool.coverage.run]
+source_pkgs = ["komadirector", "komadirector_fake", "komadirector_builtin", "komadirector_gemini", "komadirector_comfyui", "komadirector_webcodecs", "komadirector_acp", "komadirector_waifu2x"]
+branch = true
+patch = ["subprocess"]
+relative_files = true
+
+[tool.coverage.report]
+# Coverage floor (one point below measured CI coverage). Ratchet up, never down.
+fail_under = 86
+skip_covered = true
+show_missing = true
+
+[tool.ruff]
+extend-exclude = ["../plugins/builtin/tests/gen_manga_cuts.py"]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+# Applied only when pydocstyle (`D`) is selected on changed files: package initialization
+# files (`__init__.py`), magic methods (`__repr__`, etc.), and `__init__` (Google style documents
+# constructor arguments in the class docstring) do not require separate docstrings.
+ignore = ["D104", "D105", "D107"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.mypy]
+exclude = ["gen_manga_cuts\\.py$"]
+python_version = "3.12"
+strict = true
+files = ["src", "tests", "../plugins/fake/src", "../plugins/fake/tests", "../plugins/builtin/src", "../plugins/builtin/tests", "../plugins/gemini/src", "../plugins/gemini/tests", "../plugins/comfyui/src", "../plugins/comfyui/tests", "../plugins/webcodecs/src", "../plugins/webcodecs/tests", "../plugins/acp/src", "../plugins/acp/tests", "../plugins/waifu2x/src", "../plugins/waifu2x/tests"]
+mypy_path = "../plugins/waifu2x/src"
+plugins = ["pydantic.mypy"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true

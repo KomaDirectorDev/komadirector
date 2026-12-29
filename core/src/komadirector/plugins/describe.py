@@ -1,0 +1,247 @@
+"""What the UI needs to know about a plugin: its settings form and capabilities.
+
+The settings form is generated from the plugin's pydantic model exported as JSON Schema.
+Field names in the schema are the keys the settings object uses; KomaDirector hints live under
+`SCHEMA_EXTENSION` (for example `EnvVarName` fields are marked `"env-var"`).
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from pydantic import BaseModel, ValidationError
+
+from .contract import KNOWN_SCHEMA_EXTENSIONS, SCHEMA_EXTENSION, Plugin
+
+log = logging.getLogger(__name__)
+
+_SCHEMA_MAP_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "properties",
+        "patternProperties",
+        "$defs",
+        "definitions",
+        "dependentSchemas",
+        "dependencies",
+    }
+)
+_SCHEMA_SINGLE_KEYWORDS: frozenset[str] = frozenset(
+    {
+        "items",
+        "additionalProperties",
+        "additionalItems",
+        "contains",
+        "not",
+        "if",
+        "then",
+        "else",
+        "propertyNames",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "contentSchema",
+    }
+)
+_SCHEMA_LIST_KEYWORDS: frozenset[str] = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
+
+
+def _resolve_local_ref(root: dict[str, Any], ref: Any) -> tuple[bool, dict[str, Any] | None]:
+    """Resolve a same-document JSON Pointer (`#` or `#/...`) inside `root`.
+
+    Returns `(True, target_dict)` when the pointer resolves to a JSON Schema object, or
+    `(False, None)` when the reference is external, malformed, missing, or not an object.
+    """
+    if not isinstance(ref, str):
+        return False, None
+    if ref == "#":
+        return True, root
+    if not ref.startswith("#/"):
+        return False, None
+    cur: Any = root
+    for raw_token in ref[2:].split("/"):
+        token = raw_token.replace("~1", "/").replace("~0", "~")
+        if isinstance(cur, dict):
+            if token not in cur:
+                return False, None
+            cur = cur[token]
+        elif isinstance(cur, list):
+            if not token.isdigit():
+                return False, None
+            idx = int(token)
+            if idx < 0 or idx >= len(cur):
+                return False, None
+            cur = cur[idx]
+        else:
+            return False, None
+    if not isinstance(cur, dict):
+        return False, None
+    return True, cur
+
+
+def _inspect_schema(schema: Any) -> tuple[bool, tuple[str, ...], bool]:
+    """Iteratively inspect a JSON Schema from schema positions, following local `$ref` pointers.
+
+    Returns:
+        Tuple of `(names_secret, unknown_x_keys, malformed_or_unresolved)`.
+        Literal data (`default`, `enum`, `examples`, `const`) is not walked unless explicitly
+        targeted by a `$ref`.
+    """
+    if not isinstance(schema, dict):
+        return False, (), True
+
+    names_secret = False
+    unknown: set[str] = set()
+    unresolved = False
+    visited: set[int] = set()
+    stack: list[dict[str, Any]] = [schema]
+
+    while stack:
+        node = stack.pop()
+        node_id = id(node)
+        if node_id in visited:
+            continue
+        visited.add(node_id)
+
+        ext = node.get(SCHEMA_EXTENSION)
+        if ext == "env-var" or (isinstance(ext, dict) and ext.get("kind") == "env-var"):
+            names_secret = True
+
+        for key in node:
+            if isinstance(key, str) and key.startswith("x-") and key not in KNOWN_SCHEMA_EXTENSIONS:
+                unknown.add(key)
+
+        if "$ref" in node:
+            ok, target = _resolve_local_ref(schema, node["$ref"])
+            if not ok or target is None:
+                unresolved = True
+            else:
+                stack.append(target)
+
+        for kw in _SCHEMA_MAP_KEYWORDS:
+            mapping = node.get(kw)
+            if isinstance(mapping, dict):
+                for sub in mapping.values():
+                    if isinstance(sub, dict):
+                        stack.append(sub)
+        for kw in _SCHEMA_SINGLE_KEYWORDS:
+            sub = node.get(kw)
+            if isinstance(sub, dict):
+                stack.append(sub)
+            elif kw == "items" and isinstance(sub, list):
+                for entry in sub:
+                    if isinstance(entry, dict):
+                        stack.append(entry)
+        for kw in _SCHEMA_LIST_KEYWORDS:
+            items = node.get(kw)
+            if isinstance(items, list):
+                for entry in items:
+                    if isinstance(entry, dict):
+                        stack.append(entry)
+
+    return names_secret, tuple(sorted(unknown)), unresolved
+
+
+def unknown_schema_extensions(schema: Any) -> tuple[str, ...]:
+    """Return sorted unique `x-...` keys in schema position that KomaDirector does not recognize.
+
+    Follows local `$ref` pointers from schema positions with cycle protection. Property names
+    under `properties` and unreferenced values inside `default`, `enum`, `examples`, or `const`
+    are not in schema position and are ignored.
+
+    Args:
+        schema: A plugin settings JSON Schema mapping.
+
+    Returns:
+        Sorted tuple of unrecognized `x-...` extension key names.
+    """
+    _, unknown, _ = _inspect_schema(schema)
+    return unknown
+
+
+def schema_names_secret(schema: Any) -> bool:
+    """Return whether a settings schema marks any field as an environment-variable secret.
+
+    Args:
+        schema: A plugin settings JSON Schema mapping.
+
+    Returns:
+        True when any reachable schema object declares `SCHEMA_EXTENSION` as `"env-var"` or
+        `{"kind": "env-var"}`.
+    """
+    names_secret, _, _ = _inspect_schema(schema)
+    return names_secret
+
+
+def schema_requires_external(schema: Any) -> bool:
+    """Return whether a settings schema must be treated as external at the permission boundary.
+
+    Returns True when the schema root is not a JSON object, when any reachable schema object
+    marks a secret or carries an unrecognized `x-...` extension key, or when a `$ref` cannot be
+    resolved locally.
+
+    Args:
+        schema: A plugin settings JSON Schema value.
+
+    Returns:
+        True when jobs on this plugin must ask the user in Auto and Always allow.
+    """
+    names_secret, unknown, malformed_or_unresolved = _inspect_schema(schema)
+    return names_secret or bool(unknown) or malformed_or_unresolved
+
+
+def warn_unknown_schema_extensions(plugin_id: str, schema: Any) -> tuple[str, ...]:
+    """Log one warning when a plugin's settings schema contains unrecognized `x-...` hints.
+
+    The normal log line records only the plugin identifier and the count of unknown hints
+    (never untrusted key text or values from the plugin).
+
+    Args:
+        plugin_id: The registered plugin identifier.
+        schema: The plugin's settings JSON Schema mapping.
+
+    Returns:
+        Sorted tuple of unrecognized `x-...` extension key names found.
+    """
+    unknown = unknown_schema_extensions(schema)
+    if unknown:
+        log.warning(
+            "plugin %s settings schema has %d unknown extension hint(s) (ignored)",
+            plugin_id,
+            len(unknown),
+        )
+    return unknown
+
+
+def settings_schema(plugin: Plugin) -> dict[str, Any]:
+    """The settings model as JSON Schema (validation mode: what the form may submit)."""
+    return plugin.settings_schema.model_json_schema(mode="validation")
+
+
+def default_settings(plugin: Plugin) -> dict[str, Any] | None:
+    """Settings with every default filled in, or None when some field has no default."""
+    try:
+        return plugin.settings_schema().model_dump(mode="json")
+    except ValidationError:
+        return None
+
+
+def validate_settings(plugin: Plugin, values: dict[str, Any]) -> BaseModel:
+    """Parse `values` with the plugin's model; raises pydantic.ValidationError.
+
+    Unknown keys are rejected even if the model would ignore them: a mistyped setting must not
+    silently fall back to its default.
+    """
+    custom = getattr(plugin, "check_settings", None)
+    if callable(custom):  # plugins running elsewhere validate with their own model
+        result = custom(values)
+        assert isinstance(result, BaseModel)
+        return result
+    model = plugin.settings_schema
+    known = set(model.model_fields) | {f.alias for f in model.model_fields.values() if f.alias}
+    unknown = [k for k in values if k not in known]
+    if unknown:
+        raise ValidationError.from_exception_data(
+            model.__name__,
+            [{"type": "extra_forbidden", "loc": (k,), "input": values[k]} for k in unknown],
+        )
+    return model.model_validate(values)

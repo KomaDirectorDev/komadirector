@@ -1,0 +1,9 @@
+{
+  "id": "evaluate.example-contrast",
+  "runner": "remote",
+  "url": "http://127.0.0.1:8710",
+  "tokenEnv": "MY_EVAL_TOKEN",
+  "timeoutSec": 30,
+  "pollSec": 0.25,
+  "resource": "remote"
+}

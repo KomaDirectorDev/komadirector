@@ -1,0 +1,108 @@
+{
+  "version": 9,
+  "settings": {
+    "width": 90,
+    "height": 160,
+    "fps": 10
+  },
+  "cuts": [
+    {
+      "id": "c001",
+      "src": "cuts/c001.png",
+      "name": "c1.png",
+      "preprocess": []
+    },
+    {
+      "id": "c002",
+      "src": "cuts/c002.png",
+      "name": "c2.png",
+      "preprocess": []
+    }
+  ],
+  "gaps": [
+    {
+      "after": "c001",
+      "before": "c002",
+      "prompt": {
+        "text": ""
+      },
+      "runs": [
+        {
+          "plugin": "generate.fake-blend@1.0.0",
+          "settings": {
+            "spread": 0.6,
+            "noise": 0.06,
+            "max_side": 0,
+            "step_delay_sec": 0.0,
+            "fail": ""
+          },
+          "seed": 1001,
+          "outputs": [
+            "runs/000000000001/candidate_00.png"
+          ],
+          "elapsedSec": 0.01
+        },
+        {
+          "plugin": "motion.fake-fixed-size@1.0.0",
+          "settings": {
+            "background": 0
+          },
+          "seed": 1002,
+          "outputs": [
+            "runs/000000000002/clip.gif"
+          ],
+          "elapsedSec": 0.02
+        }
+      ],
+      "chosen": [
+        "runs/000000000001/candidate_00.png"
+      ],
+      "children": [],
+      "intentKeyIds": [],
+      "clip": {
+        "path": "runs/000000000002/clip.gif",
+        "plugin": "motion.fake-fixed-size@1.0.0",
+        "runId": "000000000002",
+        "frames": 8,
+        "fps": 8,
+        "width": 64,
+        "height": 40
+      }
+    }
+  ],
+  "timeline": [
+    {
+      "ref": "c001",
+      "durationFrames": 38,
+      "motion": "zoom_out",
+      "transition": "cut",
+      "focus": [
+        0.4,
+        0.3
+      ],
+      "timeFrames": 0,
+      "edited": [
+        "motion",
+        "focus"
+      ]
+    },
+    {
+      "ref": "runs/000000000001/candidate_00.png",
+      "durationFrames": 5,
+      "motion": "static",
+      "transition": "cut",
+      "timeFrames": 38,
+      "edited": []
+    },
+    {
+      "ref": "c002",
+      "durationFrames": 38,
+      "motion": "tilt_down",
+      "transition": "cut",
+      "timeFrames": 43,
+      "edited": []
+    }
+  ],
+  "keys": [],
+  "pages": []
+}

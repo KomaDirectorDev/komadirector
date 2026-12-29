@@ -1,0 +1,7 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": [".", "../src/workspaces/arrange/grid.ts", "../src/workspaces/arrange/importPaths.ts"]
+}

@@ -1,0 +1,27 @@
+{
+  "name": "@komadirector/shell-contract",
+  "version": "0.1.0",
+  "license": "UNLICENSED",
+  "private": true,
+  "description": "The contract between the UI and a desktop shell: command and event names with JSON-only argument and result types",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ipc": "./src/ipc.ts",
+    "./testing": "./testing/suite.ts",
+    "./testing/drag": "./testing/drag.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\"",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=86 --test-coverage-branches=84 --test-coverage-functions=46 --test-coverage-exclude=test/** \"test/*.test.ts\""
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "playwright-core": "1.63.0",
+    "@types/node": "^24.19.4"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  }
+}

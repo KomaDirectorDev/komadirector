@@ -1,0 +1,460 @@
+// Workflow-editing UI:
+// 1. Approval card in the Assistant dock showing the core-computed plain-language diff, custom-node
+//    warning badges, model licence status and a collapsible raw JSON diff.
+// 2. Revision indicator and Revert workflow control in Fill, plus SettingsForm automatic refresh on
+//    `plugins.changed` (without reloading).
+// 3. Received-pack confirmation UI: when a run is refused as untrusted (`ProjectPluginUntrustedError`)
+//    and from the Plugins drawer's Project override badge — showing the core-computed summary,
+//    safety tiers, base-override warning and exact hashes, and posting those hashes on Confirm.
+import { call } from "@komadirector/core-client";
+import { developmentCore } from "@komadirector/shell-electron/core";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import path from "node:path";
+import { after, afterEach, before, describe, test } from "node:test";
+import type { Browser, Locator, Page } from "playwright-core";
+import { PNG } from "pngjs";
+import { BROWSERS, type Env, browserNames, openUi, projectWithCuts, saveOnFailure, startEnv } from "./harness.ts";
+
+const coreDir = path.resolve(import.meta.dirname, "../../../../core");
+const agentCommand = JSON.stringify([developmentCore(coreDir).python, path.join(coreDir, "tests", "fake_acp_agent.py")]);
+
+const entries = (page: Page, kind: string): Locator => page.locator(`[data-testid=assistant-entry][data-kind=${kind}]`);
+
+function tinyPngBuffer(): Buffer {
+  const png = new PNG({ width: 16, height: 16 });
+  for (let i = 0; i < 16 * 16; i++) png.data.set([80, 140, 220, 255], i * 4);
+  return PNG.sync.write(png);
+}
+
+function fakeObjectInfo(): Record<string, unknown> {
+  return {
+    CheckpointLoaderSimple: {
+      python_module: "nodes",
+      display_name: "Load Checkpoint",
+      category: "loaders",
+      input: { required: { ckpt_name: [["sd_xl_base_1.0.safetensors", "animagine.safetensors"]] } },
+      output: ["MODEL", "CLIP", "VAE"],
+      output_name: ["MODEL", "CLIP", "VAE"],
+    },
+    LoraLoader: {
+      python_module: "nodes",
+      display_name: "Load LoRA",
+      category: "loaders",
+      input: {
+        required: {
+          model: ["MODEL"],
+          clip: ["CLIP"],
+          lora_name: [["none", "ink.safetensors"]],
+          strength_model: ["FLOAT", { default: 0.0, min: -2.0, max: 2.0 }],
+          strength_clip: ["FLOAT", { default: 0.0, min: -2.0, max: 2.0 }],
+        },
+      },
+      output: ["MODEL", "CLIP"],
+      output_name: ["MODEL", "CLIP"],
+    },
+    CLIPTextEncode: {
+      python_module: "nodes",
+      display_name: "CLIP Text Encode",
+      category: "conditioning",
+      input: { required: { text: ["STRING", { multiline: true }], clip: ["CLIP"] } },
+      output: ["CONDITIONING"],
+      output_name: ["CONDITIONING"],
+    },
+    EmptyLatentImage: {
+      python_module: "nodes",
+      display_name: "Empty Latent Image",
+      category: "latent",
+      input: {
+        required: {
+          width: ["INT", { default: 1024, min: 64, max: 4096 }],
+          height: ["INT", { default: 1024, min: 64, max: 4096 }],
+          batch_size: ["INT", { default: 1, min: 1, max: 64 }],
+        },
+      },
+      output: ["LATENT"],
+      output_name: ["LATENT"],
+    },
+    KSampler: {
+      python_module: "nodes",
+      display_name: "KSampler",
+      category: "sampling",
+      input: {
+        required: {
+          model: ["MODEL"],
+          seed: ["INT", { default: 0, min: 0, max: 9007199254740991 }],
+          steps: ["INT", { default: 20, min: 1, max: 200 }],
+          cfg: ["FLOAT", { default: 7.0, min: 0.0, max: 100.0 }],
+          sampler_name: [["euler", "dpmpp_2m"]],
+          scheduler: [["normal", "karras"]],
+          positive: ["CONDITIONING"],
+          negative: ["CONDITIONING"],
+          latent_image: ["LATENT"],
+          denoise: ["FLOAT", { default: 1.0, min: 0.0, max: 1.0 }],
+        },
+      },
+      output: ["LATENT"],
+      output_name: ["LATENT"],
+    },
+    VAEDecode: {
+      python_module: "nodes",
+      display_name: "VAE Decode",
+      category: "latent",
+      input: { required: { samples: ["LATENT"], vae: ["VAE"] } },
+      output: ["IMAGE"],
+      output_name: ["IMAGE"],
+    },
+    SaveImage: {
+      python_module: "nodes",
+      display_name: "Save Image",
+      category: "image",
+      output_node: true,
+      input: { required: { images: ["IMAGE"], filename_prefix: ["STRING", { default: "ComfyUI" }] } },
+      output: [],
+      output_name: [],
+    },
+    LineArtPreprocessor: {
+      python_module: "custom_nodes.comfyui_controlnet_aux",
+      display_name: "LineArt Preprocessor",
+      category: "image/preprocessors",
+      input: {
+        required: {
+          image: ["IMAGE"],
+          strength: ["FLOAT", { default: 0.5, min: 0.0, max: 1.0 }],
+        },
+      },
+      output: ["IMAGE"],
+      output_name: ["IMAGE"],
+    },
+  };
+}
+
+async function startFakeComfyServer(): Promise<{ url: string; close(): Promise<void> }> {
+  const png = tinyPngBuffer();
+  const objectInfo = JSON.stringify(fakeObjectInfo());
+  const server: Server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (req.method === "GET" && url.pathname === "/system_stats") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ system: { comfyui_version: "0.3.10" } }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/object_info") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(objectInfo);
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/prompt") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ prompt_id: "p-e2e-1" }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/history/p-e2e-1") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          "p-e2e-1": {
+            status: { completed: true, status_str: "success" },
+            outputs: {
+              "8": {
+                images: [{ filename: "out.png", subfolder: "", type: "output" }],
+              },
+            },
+          },
+        }),
+      );
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/view") {
+      res.writeHead(200, { "content-type": "image/png" });
+      res.end(png);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("fake ComfyUI server has no port");
+  return {
+    url: `http://127.0.0.1:${addr.port}`,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+async function send(page: Page, text: string): Promise<void> {
+  await page.getByTestId("assistant-state").and(page.locator("[data-state=ready]")).waitFor({ timeout: 30_000 });
+  await page.getByTestId("assistant-input").and(page.locator(":placeholder-shown")).waitFor({ timeout: 10_000 });
+  await page.getByTestId("assistant-input").fill(text);
+  await page.locator("[data-testid=assistant-send]:enabled").waitFor({ timeout: 10_000 });
+  await page.getByTestId("assistant-input").press("Enter");
+}
+
+async function idle(page: Page): Promise<void> {
+  await page.getByTestId("assistant-state").and(page.locator("[data-state=ready]")).waitFor({ timeout: 60_000 });
+}
+
+async function turn(page: Page, text: string): Promise<string> {
+  const replies = await entries(page, "agent").count();
+  await send(page, text);
+  await entries(page, "agent").nth(replies).waitFor({ timeout: 60_000 });
+  await idle(page);
+  return (await entries(page, "agent").last().textContent()) ?? "";
+}
+
+for (const name of browserNames) {
+  describe(`workflow editing UI (${name})`, () => {
+    let comfy: { url: string; close(): Promise<void> };
+    let env: Env;
+    let browser: Browser;
+    let page: Page;
+    afterEach(saveOnFailure(() => page, `workflow editing UI (${name})`));
+
+    before(async () => {
+      comfy = await startFakeComfyServer();
+      env = await startEnv({ coreEnv: { KOMADIRECTOR_COMFYUI_URL: comfy.url } });
+      await projectWithCuts(env, 2);
+      browser = await BROWSERS[name]!.launch();
+      page = await openUi(browser, env);
+      await page.getByTestId("fill-workspace").waitFor();
+    });
+
+    after(async () => {
+      await call(env.client.api.POST("/assistant/stop")).catch(() => undefined);
+      await browser?.close();
+      await env?.close();
+      await comfy?.close();
+    });
+
+    test("shows workflow approval card, refreshes Fill settings on plugins.changed, and reverts workflow", async () => {
+      // Pick generate.comfyui-t2i in Fill and verify initial bundled revision + settings form.
+      await page.getByTestId("generate-plugin-select").selectOption("generate.comfyui-t2i");
+      await page.getByTestId("workflow-revision-badge").filter({ hasText: "Bundled workflow" }).waitFor();
+      assert.equal(await page.getByTestId("workflow-revert-btn").count(), 0);
+
+      // Open Advanced to inspect the RJSF SettingsForm for generate.comfyui-t2i.
+      await page.getByTestId("fill-advanced-toggle").click();
+      await page.locator("#plugin-settings-generate_comfyui-t2i_steps").waitFor();
+      assert.equal(await page.locator("#plugin-settings-generate_comfyui-t2i_lineart_strength").count(), 0);
+
+      // Start the scripted ACP agent in the Assistant dock.
+      await call(env.client.api.PUT("/connections", { body: { acpAgentCommand: agentCommand } }));
+      await page.getByTestId("assistant-indicator").click();
+      await page.getByTestId("assistant-agent-select").selectOption("prompt.acp-custom");
+      await page.getByTestId("assistant-input").fill("hello");
+      await page.getByTestId("assistant-input").press("Enter");
+      await entries(page, "agent").first().waitFor({ timeout: 30_000 });
+      await idle(page);
+
+      // Stage a workflow edit that adds a custom node, adds a new parameter, and changes the checkpoint
+      // (clearing model_license so the validator marks the new model's licence as unknown).
+      const initialPack = await call(
+        env.client.api.GET("/plugins/{plugin_id}/workflow", { params: { path: { plugin_id: "generate.comfyui-t2i" } } }),
+      );
+      const mappingWithoutLicence = structuredClone(initialPack.mapping) as Record<string, unknown>;
+      delete mappingWithoutLicence.model_license;
+      const validateArgs = {
+        plugin_id: "generate.comfyui-t2i",
+        mapping: mappingWithoutLicence,
+        ops: [
+          { op: "add_node", node_id: "9", class_type: "LineArtPreprocessor", inputs: { image: ["7", 0], strength: 0.5 } },
+          { op: "rewire", node_id: "8", input: "images", from_node: "9", from_slot: 0 },
+          {
+            op: "set_parameter",
+            name: "lineart_strength",
+            spec: {
+              type: "number",
+              title: "Lineart strength",
+              description: "Strength of the line-art preprocessor",
+              default: 0.5,
+              minimum: 0.0,
+              maximum: 1.0,
+              targets: [{ node: "9", input: "strength" }],
+            },
+          },
+          { op: "set_input", node_id: "1", input: "ckpt_name", value: "animagine.safetensors" },
+          {
+            op: "set_parameter",
+            name: "checkpoint",
+            spec: {
+              type: "string",
+              title: "Checkpoint Model",
+              description: "Checkpoint filename installed in ComfyUI's models/checkpoints folder",
+              default: "animagine.safetensors",
+              targets: [{ node: "1", input: "ckpt_name" }],
+            },
+          },
+        ],
+      };
+      const valReply = await turn(page, `tool validate_workflow_edit ${JSON.stringify(validateArgs)}`);
+      const staged = JSON.parse(valReply.replace(/^result:\s*/, "")) as {
+        ok: boolean;
+        proposalId: string;
+        workflowHash: string;
+        mappingHash: string;
+        issues?: unknown[];
+      };
+      assert.equal(staged.ok, true, `validate_workflow_edit failed: ${JSON.stringify(staged)}`);
+
+      // Propose applying the staged edit — the Assistant dock should show the structured approval card.
+      const applyArgs = {
+        plugin_id: "generate.comfyui-t2i",
+        proposal_id: staged.proposalId,
+        workflow_hash: staged.workflowHash,
+        mapping_hash: staged.mappingHash,
+        note: "Add LineArt preprocessor",
+      };
+      await send(page, `tool apply_workflow_edit ${JSON.stringify(applyArgs)}`);
+
+      const card = page.getByTestId("workflow-approval");
+      await card.waitFor({ timeout: 30_000 });
+      assert.match((await page.getByTestId("workflow-approval-target").textContent()) ?? "", /generate\.comfyui-t2i/);
+      assert.equal(await page.getByTestId("workflow-approval-validation").getAttribute("data-kind"), "ok");
+
+      // Core-computed plain-language diff is shown.
+      const diffText = (await page.getByTestId("workflow-approval-diff").textContent()) ?? "";
+      assert.match(diffText, /LineArtPreprocessor/);
+      assert.match(diffText, /lineart_strength/);
+
+      // The agent's note is labelled as the agent's, outside the core's words.
+      assert.match((await page.getByTestId("workflow-approval-agent").textContent()) ?? "", /Written by the agent.*Add LineArt/s);
+      assert.doesNotMatch((await page.getByTestId("approval-writes").textContent()) ?? "", /LineArt/);
+
+      // Custom-node warning badge is shown and Always allow is withheld.
+      const customBadge = (await page.getByTestId("custom-node-badge").first().textContent()) ?? "";
+      assert.match(customBadge, /LineArtPreprocessor/);
+      assert.match(customBadge, /comfyui_controlnet_aux/);
+      assert.equal(await page.getByTestId("approval-always").count(), 0);
+
+      // Model licence status and unknown-licence warning are shown.
+      await page.getByTestId("workflow-licence-unknown-warn").waitFor();
+
+      // Raw JSON diff is collapsed by default and expands on click.
+      const rawDetails = page.getByTestId("workflow-approval-raw-diff");
+      assert.equal(await rawDetails.evaluate((el: HTMLDetailsElement) => el.open), false);
+      await rawDetails.locator("summary").click();
+      assert.equal(await rawDetails.evaluate((el: HTMLDetailsElement) => el.open), true);
+      const rawText = (await rawDetails.locator("pre").textContent()) ?? "";
+      assert.match(rawText, new RegExp(staged.workflowHash));
+
+      // Approve the edit: Fill revision indicator and SettingsForm refresh automatically via plugins.changed.
+      await page.getByTestId("approval-allow").click();
+      await idle(page);
+
+      await page.getByTestId("workflow-revision-badge").filter({ hasText: "Project override · r0001" }).waitFor({ timeout: 15_000 });
+      await page.locator("#plugin-settings-generate_comfyui-t2i_lineart_strength").waitFor({ timeout: 15_000 });
+      assert.equal(await page.locator("#plugin-settings-generate_comfyui-t2i_lineart_strength").inputValue(), "0.5");
+      await page.getByTestId("workflow-revert-btn").waitFor();
+
+      // Revert workflow in Fill: returns to Bundled workflow and removes the added parameter from SettingsForm.
+      await page.getByTestId("workflow-revert-btn").click();
+      await page.getByTestId("workflow-revision-badge").filter({ hasText: "Bundled workflow" }).waitFor({ timeout: 15_000 });
+      await page.locator("#plugin-settings-generate_comfyui-t2i_lineart_strength").waitFor({ state: "detached", timeout: 15_000 });
+      assert.equal(await page.getByTestId("workflow-revert-btn").count(), 0);
+
+      // Close assistant dock for the next test.
+      await page.getByTestId("assistant-indicator").click();
+    });
+
+    test("opens received-pack trust dialog on untrusted run refusal and from Plugins drawer badge", async () => {
+      // Simulate a project received from another machine: write a project-local override of
+      // generate.comfyui-t2i directly to <project>/workflows/ without trusting its hashes in user config.
+      const proj = await call(env.client.api.GET("/project"));
+      const pack = await call(
+        env.client.api.GET("/plugins/{plugin_id}/workflow", { params: { path: { plugin_id: "generate.comfyui-t2i" } } }),
+      );
+      const modifiedWorkflow = structuredClone(pack.workflow) as Record<string, { inputs: Record<string, unknown> }>;
+      modifiedWorkflow["6"]!.inputs.steps = 18;
+      const wfBytes = Buffer.from(`${JSON.stringify(modifiedWorkflow, null, 2)}\n`, "utf8");
+      const mpBytes = Buffer.from(`${JSON.stringify(pack.mapping, null, 2)}\n`, "utf8");
+      const wfHash = `sha256:${createHash("sha256").update(wfBytes).digest("hex")}`;
+      const mpHash = `sha256:${createHash("sha256").update(mpBytes).digest("hex")}`;
+
+      const packDir = path.join(proj.folder, "workflows", "generate-comfyui-t2i");
+      await mkdir(packDir, { recursive: true });
+      await writeFile(path.join(packDir, "workflow.json"), wfBytes);
+      await writeFile(path.join(packDir, "mapping.json"), mpBytes);
+      await writeFile(
+        path.join(packDir, "meta.json"),
+        JSON.stringify({
+          schema_version: 1,
+          pack_id: "generate.comfyui-t2i",
+          slug: "generate-comfyui-t2i",
+          origin: "bundled",
+          origin_pack_id: "generate.comfyui-t2i",
+          active: true,
+          current_revision: "r0001",
+          created_at: "2026-12-14T00:00:00Z",
+          updated_at: "2026-12-14T00:00:00Z",
+          revisions: [
+            {
+              id: "r0001",
+              parent: null,
+              created_at: "2026-12-14T00:00:00Z",
+              workflow_hash: wfHash,
+              mapping_hash: mpHash,
+              note: "Received pack",
+            },
+          ],
+        }),
+      );
+
+      // Reopen the project so the core discovers the untrusted project-local override.
+      // Fill starts over for the new opening, the chosen plugin included. A choice made before that is lost
+      //, so wait until the one made here is gone.
+      const plugin = page.getByTestId("generate-plugin-select");
+      await plugin.selectOption("generate.comfyui-t2i");
+      await call(env.client.api.POST("/project/open", { body: { folder: proj.folder } }));
+      await page.waitForFunction(() => {
+        const select = document.querySelector<HTMLSelectElement>("[data-testid=generate-plugin-select]");
+        return select !== null && select.value !== "" && select.value !== "generate.comfyui-t2i";
+      });
+      await plugin.selectOption("generate.comfyui-t2i");
+      await page.getByTestId("fill-untrusted-review").waitFor({ timeout: 15_000 });
+
+      // 1. Clicking Generate is refused as untrusted and automatically opens the confirmation dialog.
+      await page.getByTestId("generate-btn").click();
+      const dialog = page.getByTestId("plugin-trust-dialog");
+      await dialog.waitFor({ timeout: 15_000 });
+      await page.getByTestId("trust-overrides-base").waitFor();
+      assert.match((await page.getByTestId("trust-summary").textContent()) ?? "", /node/i);
+      await page.getByTestId("trust-tier-builtin").waitFor();
+      assert.equal(await page.getByTestId("trust-workflow-hash").textContent(), wfHash.slice(0, 12));
+      assert.equal(await page.getByTestId("trust-mapping-hash").textContent(), mpHash.slice(0, 12));
+
+      // Cancel without confirming.
+      await page.getByTestId("trust-cancel-btn").click();
+      await dialog.waitFor({ state: "detached" });
+
+      // 2. Open the Plugins drawer and click the Project override badge -> opens the confirmation dialog.
+      await page.getByTestId("plugins-indicator").click();
+      const badge = page
+        .locator('[data-testid="plugin"][data-plugin-id="generate.comfyui-t2i"]')
+        .getByTestId("plugin-override-badge");
+      await badge.filter({ hasText: "unconfirmed" }).waitFor();
+      await badge.click();
+      await dialog.waitFor({ timeout: 15_000 });
+
+      // Confirm the pack using the shown hashes.
+      await page.getByTestId("trust-confirm-btn").click();
+      await dialog.waitFor({ state: "detached", timeout: 15_000 });
+
+      // Badge no longer says unconfirmed, and Fill's unconfirmed button disappears.
+      await badge.filter({ hasNotText: "unconfirmed" }).waitFor({ timeout: 15_000 });
+      await page.getByTestId("fill-untrusted-review").waitFor({ state: "detached", timeout: 15_000 });
+
+      // 3. Running Generate now succeeds (not refused as untrusted).
+      const beforeJobs = (await call(env.client.api.GET("/jobs"))).jobs.length;
+      await page.getByTestId("generate-btn").click();
+      for (let i = 0; i < 60; i++) {
+        const jobs = (await call(env.client.api.GET("/jobs"))).jobs;
+        const gen = jobs.find((j) => j.pluginId === "generate.comfyui-t2i" && j.state === "succeeded");
+        if (gen) break;
+        if (i === 59) throw new Error(`expected generate.comfyui-t2i job to succeed (before=${beforeJobs}, jobs=${JSON.stringify(jobs)})`);
+        await page.waitForTimeout(200);
+      }
+    });
+  });
+}

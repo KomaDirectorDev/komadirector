@@ -1,0 +1,31 @@
+{
+  "name": "@komadirector/core-client",
+  "version": "0.1.0",
+  "license": "UNLICENSED",
+  "private": true,
+  "description": "Typed client for the KomaDirector core API, generated from core/openapi.json",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "generate": "node scripts/generate.mts",
+    "check-generated": "node scripts/generate.mts --check",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "npm run check-generated && node --test \"test/*.test.ts\"",
+    "test:coverage": "npm run check-generated && node --test --experimental-test-coverage --test-coverage-lines=98 --test-coverage-branches=87 --test-coverage-functions=99 --test-coverage-exclude=test/** \"test/*.test.ts\"",
+    "test:e2e": "node --test \"test/e2e/*.test.ts\""
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@types/pngjs": "^6.0.5",
+    "image-size": "^2.3.0",
+    "openapi-typescript": "^7.13.0",
+    "pngjs": "^7.0.0",
+    "typescript": "~5.9.3"
+  },
+  "dependencies": {
+    "openapi-fetch": "^0.17.0",
+    "partysocket": "^1.3.0"
+  }
+}

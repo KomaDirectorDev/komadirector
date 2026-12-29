@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- KomaDirector final master icon (1024x1024) — refined v-3-sliced-arm on exact integer grid -->
+  <!-- Yellow rounded tile -->
+  <rect x="44" y="44" width="936" height="936" rx="220" fill="#FFD43B"/>
+
+  <!-- Left stem panel (width 176, height 652, optically centred +8px) -->
+  <polygon points="212,186 388,186 388,838 212,838" fill="#16181E"/>
+
+  <!-- Upper arm: 3 progressive slices in exact 1:2:3 ratio (39, 78, 117px) with equal 33px gutters, exact 2:3 slant -->
+  <polygon points="440,486 466,447 668,447 642,486" fill="#16181E"/>
+  <polygon points="488,414 540,336 742,336 690,414" fill="#16181E"/>
+  <polygon points="562,303 640,186 842,186 764,303" fill="#16181E"/>
+
+  <!-- Lower arm (52px vertical and waist gutters, exact 2:3 slant) -->
+  <polygon points="440,538 642,538 842,838 640,838" fill="#16181E"/>
+</svg>

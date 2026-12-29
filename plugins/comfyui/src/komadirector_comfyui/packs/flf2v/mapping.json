@@ -1,0 +1,199 @@
+{
+  "schema_version": 1,
+  "id": "motion.comfyui-flf2v",
+  "version": "0.1.0",
+  "role": "motion",
+  "name": "ComfyUI Start/End Frame Video (Wan FLF2V)",
+  "description": "Generate a video clip transitioning from Cut A (start frame) to Cut B (end frame) using Wan 2.1 First-Last-Frame-to-Video (Apache-2.0) on a user-installed ComfyUI server.",
+  "capabilities": ["two_references", "video_out", "intent", "route_large_motion"],
+  "resource": "gpu",
+  "uses_seed": true,
+  "model_license": {
+    "name": "Apache-2.0 (Wan 2.1 FLF2V)",
+    "url": "https://huggingface.co/Wan-AI/Wan2.1-FLF2V-14B-720P",
+    "non_commercial": false,
+    "notes": "Wan 2.1 code and model weights carry an Apache-2.0 license tag (verified 2026-12-07)."
+  },
+  "parameters": {
+    "prompt": {
+      "type": "string",
+      "title": "Motion Prompt",
+      "description": "Fallback motion prompt used when MotionInput provides neither a prompt nor an author intent",
+      "default": "smooth animation transition between start frame and end frame",
+      "targets": [{"node": "9", "input": "text"}]
+    },
+    "negative_prompt": {
+      "type": "string",
+      "title": "Negative Prompt",
+      "description": "Motion artifacts and visual defects to avoid",
+      "default": "static, blurry, distorted, flicker, text, watermark",
+      "targets": [{"node": "10", "input": "text"}]
+    },
+    "unet_name": {
+      "type": "string",
+      "title": "Diffusion Model (UNet)",
+      "description": "Wan FLF2V diffusion model filename in ComfyUI's models/diffusion_models folder",
+      "default": "wan2.1_flf2v_720p_14B_fp8_e4m3fn.safetensors",
+      "targets": [{"node": "1", "input": "unet_name"}]
+    },
+    "clip_name": {
+      "type": "string",
+      "title": "Text Encoder (CLIP)",
+      "description": "UMT5-XXL text encoder filename in ComfyUI's models/text_encoders folder",
+      "default": "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+      "targets": [{"node": "2", "input": "clip_name"}]
+    },
+    "vae_name": {
+      "type": "string",
+      "title": "VAE Model",
+      "description": "Wan VAE filename in ComfyUI's models/vae folder",
+      "default": "wan_2.1_vae.safetensors",
+      "targets": [{"node": "3", "input": "vae_name"}]
+    },
+    "clip_vision_name": {
+      "type": "string",
+      "title": "CLIP Vision Model",
+      "description": "CLIP Vision filename in ComfyUI's models/clip_vision folder",
+      "default": "clip_vision_h.safetensors",
+      "targets": [{"node": "4", "input": "clip_name"}]
+    },
+    "width": {
+      "type": "integer",
+      "title": "Width",
+      "description": "Output video width in pixels (multiples of 16 recommended)",
+      "default": 832,
+      "minimum": 256,
+      "maximum": 1280,
+      "targets": [{"node": "11", "input": "width"}]
+    },
+    "height": {
+      "type": "integer",
+      "title": "Height",
+      "description": "Output video height in pixels (multiples of 16 recommended)",
+      "default": 480,
+      "minimum": 256,
+      "maximum": 1280,
+      "targets": [{"node": "11", "input": "height"}]
+    },
+    "steps": {
+      "type": "integer",
+      "title": "Sampling Steps",
+      "description": "Number of diffusion denoising steps",
+      "default": 20,
+      "minimum": 1,
+      "maximum": 50,
+      "targets": [{"node": "13", "input": "steps"}]
+    },
+    "cfg": {
+      "type": "number",
+      "title": "CFG Scale",
+      "description": "Classifier-free guidance scale",
+      "default": 6.0,
+      "minimum": 1.0,
+      "maximum": 15.0,
+      "targets": [{"node": "13", "input": "cfg"}]
+    },
+    "shift": {
+      "type": "number",
+      "title": "Sampling Shift",
+      "description": "Flow-matching timestep shift passed to ModelSamplingSD3",
+      "default": 8.0,
+      "minimum": 1.0,
+      "maximum": 15.0,
+      "targets": [{"node": "12", "input": "shift"}]
+    },
+    "sampler_name": {
+      "type": "enum",
+      "title": "Sampler",
+      "description": "ComfyUI sampling algorithm",
+      "default": "uni_pc",
+      "choices": ["uni_pc", "euler", "dpmpp_2m"],
+      "targets": [{"node": "13", "input": "sampler_name"}]
+    },
+    "scheduler": {
+      "type": "enum",
+      "title": "Scheduler",
+      "description": "Noise schedule for sampling steps",
+      "default": "simple",
+      "choices": ["simple", "normal", "sgm_uniform"],
+      "targets": [{"node": "13", "input": "scheduler"}]
+    }
+  },
+  "inputs": {
+    "cut_a": {
+      "source": "cut_a",
+      "required": true,
+      "targets": [{"node": "5", "input": "image"}]
+    },
+    "cut_b": {
+      "source": "cut_b",
+      "required": true,
+      "targets": [{"node": "6", "input": "image"}]
+    },
+    "duration_frames": {
+      "source": "duration_frames",
+      "required": true,
+      "targets": [{"node": "11", "input": "length"}]
+    },
+    "fps": {
+      "source": "fps",
+      "required": true,
+      "targets": [{"node": "15", "input": "fps"}]
+    },
+    "prompt": {
+      "source": "prompt",
+      "fallback_source": "intent",
+      "required": false,
+      "targets": [{"node": "9", "input": "text"}]
+    },
+    "negative_prompt": {
+      "source": "negative_prompt",
+      "required": false,
+      "targets": [{"node": "10", "input": "text"}]
+    },
+    "seed": {
+      "source": "seed",
+      "required": false,
+      "fallback_value": 0,
+      "targets": [{"node": "13", "input": "seed"}]
+    }
+  },
+  "models": [
+    {
+      "name": "unet",
+      "node": "1",
+      "input": "unet_name",
+      "parameter": "unet_name",
+      "optional": false,
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "clip",
+      "node": "2",
+      "input": "clip_name",
+      "parameter": "clip_name",
+      "optional": false,
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "vae",
+      "node": "3",
+      "input": "vae_name",
+      "parameter": "vae_name",
+      "optional": false,
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "clip_vision",
+      "node": "4",
+      "input": "clip_name",
+      "parameter": "clip_vision_name",
+      "optional": false,
+      "license": "Apache-2.0"
+    }
+  ],
+  "outputs": {
+    "nodes": ["16"],
+    "media_keys": ["videos", "gifs", "images"]
+  }
+}

@@ -1,0 +1,517 @@
+{
+  "_comment": "What a generation sends for a gap, whoever starts it. Read by app/ui/test/unit/generation-input.test.ts for Generate in Fill and by core/tests/test_generation_input.py for the assistant's generate_candidates, so the two cannot drift apart: a change of the rule changes this table, and then both sides. 'project' is a whole project as the core returns it.",
+  "project": {
+    "version": 11,
+    "settings": {"width": 1080, "height": 1920, "fps": 30},
+    "cuts": [
+      {"id": "c1", "src": "cuts/c1.png", "name": null, "derived": null, "preprocess": []},
+      {"id": "c2", "src": "cuts/c2.png", "name": null, "derived": "derived/c2.png", "preprocess": []},
+      {"id": "c3", "src": "cuts/c3.png", "name": null, "derived": null, "preprocess": []},
+      {"id": "c4", "src": "cuts/c4.png", "name": null, "derived": null, "preprocess": []},
+      {"id": "c5", "src": "cuts/c5.png", "name": null, "derived": null, "preprocess": []},
+      {"id": "c6", "src": "cuts/c6.png", "name": null, "derived": null, "preprocess": []},
+      {"id": "c7", "src": "cuts/c7.png", "name": null, "derived": null, "preprocess": []},
+      {"id": "c8", "src": "cuts/c8.png", "name": null, "derived": null, "preprocess": []}
+    ],
+    "gaps": [
+      {
+        "after": "c1",
+        "before": "c2",
+        "prompt": {"text": "rain", "by": null, "negative": "blurry"},
+        "runs": [],
+        "chosen": [],
+        "id": "c1:c2",
+        "parentId": null,
+        "leftKey": null,
+        "rightKey": null,
+        "children": [],
+        "intent": null,
+        "intentKeyIds": [],
+        "pairNote": null,
+        "gapClass": null,
+        "transition": null,
+        "clip": null
+      },
+      {
+        "after": "c2",
+        "before": "c3",
+        "prompt": {"text": " rain \n", "by": null, "negative": " "},
+        "runs": [],
+        "chosen": ["runs/r1/a.png"],
+        "id": "c2:c3",
+        "parentId": null,
+        "leftKey": null,
+        "rightKey": null,
+        "children": [],
+        "intent": {
+          "description": "  she turns\u00a0",
+          "steps": [{"at": 0.3, "text": "  "}, {"at": 0.125, "text": "looks up "}, {"at": 0.145, "text": "sighs"}],
+          "camera": " pan left",
+          "keep": ["umbrella ", "", "red\nboots"],
+          "avoid": ["text"]
+        },
+        "intentKeyIds": [null, null, null],
+        "pairNote": null,
+        "gapClass": null,
+        "transition": null,
+        "clip": null
+      },
+      {
+        "after": "c3",
+        "before": "c4",
+        "prompt": {"text": "wind", "by": null, "negative": ""},
+        "runs": [],
+        "chosen": [],
+        "id": "c3:c4",
+        "parentId": null,
+        "leftKey": null,
+        "rightKey": null,
+        "children": [
+          {
+            "after": "c3",
+            "before": "k1",
+            "prompt": {"text": "left", "by": null, "negative": ""},
+            "runs": [],
+            "chosen": [],
+            "id": "c3:k1",
+            "parentId": "c3:c4",
+            "leftKey": null,
+            "rightKey": null,
+            "children": [],
+            "intent": {"description": "", "steps": [], "camera": "still", "keep": [], "avoid": []},
+            "intentKeyIds": [],
+            "pairNote": null,
+            "gapClass": null,
+            "transition": null,
+            "clip": null
+          },
+          {
+            "after": "k1",
+            "before": "c4",
+            "prompt": {"text": "right", "by": null, "negative": ""},
+            "runs": [],
+            "chosen": [],
+            "id": "k1:c4",
+            "parentId": "c3:c4",
+            "leftKey": null,
+            "rightKey": null,
+            "children": [
+              {
+                "after": "k1",
+                "before": "k2",
+                "prompt": {"text": "", "by": null, "negative": ""},
+                "runs": [],
+                "chosen": [],
+                "id": "k1:k2",
+                "parentId": "k1:c4",
+                "leftKey": null,
+                "rightKey": null,
+                "children": [],
+                "intent": null,
+                "intentKeyIds": [],
+                "pairNote": null,
+                "gapClass": null,
+                "transition": null,
+                "clip": null
+              },
+              {
+                "after": "k2",
+                "before": "c4",
+                "prompt": {"text": "last", "by": null, "negative": ""},
+                "runs": [],
+                "chosen": [],
+                "id": "k2:c4",
+                "parentId": "k1:c4",
+                "leftKey": null,
+                "rightKey": null,
+                "children": [],
+                "intent": null,
+                "intentKeyIds": [],
+                "pairNote": null,
+                "gapClass": null,
+                "transition": null,
+                "clip": null
+              }
+            ],
+            "intent": {"description": "", "steps": [{"at": 0.1, "text": "falls"}], "camera": "", "keep": [], "avoid": []},
+            "intentKeyIds": ["k2"],
+            "pairNote": null,
+            "gapClass": null,
+            "transition": null,
+            "clip": null
+          }
+        ],
+        "intent": {"description": "", "steps": [{"at": 0.5, "text": "jumps"}, {"at": 0.9, "text": "lands"}], "camera": "", "keep": [], "avoid": []},
+        "intentKeyIds": ["k1", "gone"],
+        "pairNote": null,
+        "gapClass": null,
+        "transition": null,
+        "clip": null
+      },
+      {
+        "after": "c4",
+        "before": "c5",
+        "prompt": {"text": "", "by": null, "negative": "fog"},
+        "runs": [],
+        "chosen": [],
+        "id": "c4:c5",
+        "parentId": null,
+        "leftKey": null,
+        "rightKey": null,
+        "children": [],
+        "intent": {"description": " \n", "steps": [{"at": 0.5, "text": " "}], "camera": "", "keep": [" "], "avoid": []},
+        "intentKeyIds": [null],
+        "pairNote": null,
+        "gapClass": null,
+        "transition": null,
+        "clip": null
+      },
+      {
+        "after": "c5",
+        "before": "c6",
+        "prompt": {"text": "", "by": null, "negative": ""},
+        "runs": [],
+        "chosen": [],
+        "id": "c5:c6",
+        "parentId": null,
+        "leftKey": null,
+        "rightKey": null,
+        "children": [],
+        "intent": {"description": "", "steps": [], "camera": "", "keep": [], "avoid": ["people", "cars"]},
+        "intentKeyIds": [],
+        "pairNote": null,
+        "gapClass": null,
+        "transition": null,
+        "clip": null
+      },
+      {
+        "after": "c7",
+        "before": "c8",
+        "prompt": {"text": "fog", "by": null, "negative": ""},
+        "runs": [],
+        "chosen": [],
+        "id": "c7:c8",
+        "parentId": null,
+        "leftKey": null,
+        "rightKey": null,
+        "children": [],
+        "intent": {
+          "description": "\ufeffshe waits\ufeff",
+          "steps": [{"at": 0.004999999999999999, "text": "\u0085looks up\u0085"}],
+          "camera": "",
+          "keep": [],
+          "avoid": []
+        },
+        "intentKeyIds": [null],
+        "pairNote": null,
+        "gapClass": null,
+        "transition": null,
+        "clip": null
+      }
+    ],
+    "timeline": [
+      {
+        "ref": "c1",
+        "durationFrames": 30,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 0,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      },
+      {
+        "ref": "c2",
+        "durationFrames": 30,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 30,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      },
+      {
+        "ref": "runs/r1/a.png",
+        "durationFrames": 15,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 60,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      },
+      {
+        "ref": "c3",
+        "durationFrames": 30,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 75,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      },
+      {
+        "ref": "c3",
+        "durationFrames": 12,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 105,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      },
+      {
+        "ref": "runs/r1/k1.png",
+        "durationFrames": 6,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 117,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      },
+      {
+        "ref": "runs/r1/k2.png",
+        "durationFrames": 12,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 123,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      },
+      {
+        "ref": "c4",
+        "durationFrames": 30,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 135,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      },
+      {
+        "ref": "c5",
+        "durationFrames": 30,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 165,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      },
+      {
+        "ref": "c6",
+        "durationFrames": 30,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 195,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      },
+      {
+        "ref": "c7",
+        "durationFrames": 30,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 225,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      },
+      {
+        "ref": "c8",
+        "durationFrames": 30,
+        "motion": "static",
+        "transition": "cut",
+        "focus": null,
+        "timeFrames": 255,
+        "edited": [],
+        "kind": "image",
+        "fit": null,
+        "retime": null
+      }
+    ],
+    "keys": [
+      {"id": "k1", "kind": "output", "source": "runs/r1/k1.png", "runId": null, "parentGapId": "c3:c4", "depth": 0, "timeFrames": 12},
+      {"id": "k2", "kind": "output", "source": "runs/r1/k2.png", "runId": null, "parentGapId": "k1:c4", "depth": 1, "timeFrames": 6}
+    ],
+    "pages": []
+  },
+  "cases": [
+    {
+      "name": "no intent and no length on the timeline: no timing",
+      "after": "c1",
+      "before": "c2",
+      "usesIntent": false,
+      "input": {"cut_a": "cuts/c1.png", "cut_b": "derived/c2.png", "prompt": "rain", "negative_prompt": "blurry", "intent": null, "count": 2}
+    },
+    {
+      "name": "a plugin that uses the intent gets it beside the prompt",
+      "after": "c2",
+      "before": "c3",
+      "usesIntent": true,
+      "input": {
+        "cut_a": "derived/c2.png",
+        "cut_b": "cuts/c3.png",
+        "prompt": " rain \n",
+        "negative_prompt": " ",
+        "intent": {
+          "description": "she turns",
+          "steps": [{"at": 0.125, "text": "looks up"}, {"at": 0.145, "text": "sighs"}],
+          "camera": "pan left",
+          "keep": ["umbrella", "red", "boots"],
+          "avoid": ["text"]
+        },
+        "count": 2,
+        "timing": {"time_sec": 2.0625, "prev_time_sec": 2, "next_time_sec": 2.5}
+      }
+    },
+    {
+      "name": "a plugin that does not gets its text after the prompt",
+      "after": "c2",
+      "before": "c3",
+      "usesIntent": false,
+      "input": {
+        "cut_a": "derived/c2.png",
+        "cut_b": "cuts/c3.png",
+        "prompt": " rain \n\nshe turns\nAt 13%: looks up\nAt 14%: sighs\nCamera: pan left\nKeep: umbrella, red, boots\nAvoid: text",
+        "negative_prompt": " ",
+        "intent": {
+          "description": "she turns",
+          "steps": [{"at": 0.125, "text": "looks up"}, {"at": 0.145, "text": "sighs"}],
+          "camera": "pan left",
+          "keep": ["umbrella", "red", "boots"],
+          "avoid": ["text"]
+        },
+        "count": 2,
+        "timing": {"time_sec": 2.0625, "prev_time_sec": 2, "next_time_sec": 2.5}
+      }
+    },
+    {
+      "name": "a step linked to a key is where the key is",
+      "after": "c3",
+      "before": "c4",
+      "usesIntent": false,
+      "input": {
+        "cut_a": "cuts/c3.png",
+        "cut_b": "cuts/c4.png",
+        "prompt": "wind\nAt 40%: jumps\nAt 90%: lands",
+        "negative_prompt": "",
+        "intent": {"description": "", "steps": [{"at": 0.4, "text": "jumps"}, {"at": 0.9, "text": "lands"}], "camera": "", "keep": [], "avoid": []},
+        "count": 2,
+        "timing": {"time_sec": 3.9, "prev_time_sec": 3.5, "next_time_sec": 4.5}
+      }
+    },
+    {
+      "name": "a child gap has its own times, and without steps its middle",
+      "after": "c3",
+      "before": "k1",
+      "usesIntent": false,
+      "input": {
+        "cut_a": "cuts/c3.png",
+        "cut_b": "runs/r1/k1.png",
+        "prompt": "left\nCamera: still",
+        "negative_prompt": "",
+        "intent": {"description": "", "steps": [], "camera": "still", "keep": [], "avoid": []},
+        "count": 2,
+        "timing": {"time_sec": 3.7, "prev_time_sec": 3.5, "next_time_sec": 3.9}
+      }
+    },
+    {
+      "name": "a child gap with a key of its own",
+      "after": "k1",
+      "before": "c4",
+      "usesIntent": true,
+      "input": {
+        "cut_a": "runs/r1/k1.png",
+        "cut_b": "cuts/c4.png",
+        "prompt": "right",
+        "negative_prompt": "",
+        "intent": {"description": "", "steps": [{"at": 0.3333333333333333, "text": "falls"}], "camera": "", "keep": [], "avoid": []},
+        "count": 2,
+        "timing": {"time_sec": 4.1, "prev_time_sec": 3.9, "next_time_sec": 4.5}
+      }
+    },
+    {
+      "name": "a gap two levels down",
+      "after": "k2",
+      "before": "c4",
+      "usesIntent": true,
+      "input": {
+        "cut_a": "runs/r1/k2.png",
+        "cut_b": "cuts/c4.png",
+        "prompt": "last",
+        "negative_prompt": "",
+        "intent": null,
+        "count": 2,
+        "timing": {"time_sec": 4.3, "prev_time_sec": 4.1, "next_time_sec": 4.5}
+      }
+    },
+    {
+      "name": "an intent with only blanks is none",
+      "after": "c4",
+      "before": "c5",
+      "usesIntent": false,
+      "input": {"cut_a": "cuts/c4.png", "cut_b": "cuts/c5.png", "prompt": "", "negative_prompt": "fog", "intent": null, "count": 2}
+    },
+    {
+      "name": "an empty prompt leaves no empty line before the intent's text",
+      "after": "c5",
+      "before": "c6",
+      "usesIntent": false,
+      "input": {
+        "cut_a": "cuts/c5.png",
+        "cut_b": "cuts/c6.png",
+        "prompt": "Avoid: people, cars",
+        "negative_prompt": "",
+        "intent": {"description": "", "steps": [], "camera": "", "keep": [], "avoid": ["people", "cars"]},
+        "count": 2
+      }
+    },
+    {
+      "name": "a gap nothing was saved for",
+      "after": "c6",
+      "before": "c7",
+      "usesIntent": true,
+      "input": {"cut_a": "cuts/c6.png", "cut_b": "cuts/c7.png", "prompt": "", "negative_prompt": "", "intent": null, "count": 2}
+    },
+    {
+      "name": "blanks as trim() takes them, and a step just below half a percent",
+      "after": "c7",
+      "before": "c8",
+      "usesIntent": false,
+      "input": {
+        "cut_a": "cuts/c7.png",
+        "cut_b": "cuts/c8.png",
+        "prompt": "fog\nshe waits\nAt 0%: \u0085looks up\u0085",
+        "negative_prompt": "",
+        "intent": {"description": "she waits", "steps": [{"at": 0.004999999999999999, "text": "\u0085looks up\u0085"}], "camera": "", "keep": [], "avoid": []},
+        "count": 2
+      }
+    }
+  ]
+}

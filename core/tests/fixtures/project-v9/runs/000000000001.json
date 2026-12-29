@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "id": "000000000001",
+  "pluginId": "generate.fake-blend",
+  "pluginVersion": "1.0.0",
+  "role": "generate",
+  "tag": "gap c001→c002",
+  "state": "succeeded",
+  "error": null,
+  "settings": {
+    "spread": 0.6,
+    "noise": 0.06,
+    "max_side": 0,
+    "step_delay_sec": 0.0,
+    "fail": ""
+  },
+  "seed": 1001,
+  "input": {
+    "cut_a": "cuts/c001.png",
+    "cut_b": "cuts/c002.png",
+    "prompt": "",
+    "negative_prompt": "",
+    "mask": null,
+    "base": null,
+    "count": 1,
+    "intent": null,
+    "timing": null,
+    "references": [],
+    "sketch": null,
+    "neighbor_before": null,
+    "neighbor_after": null
+  },
+  "inputHashes": {
+    "cuts/c001.png": "fcaf28cd29367298b68bf93f5ca13582993def63a81f47ed10b514669d0a3cad",
+    "cuts/c002.png": "87a2c5cf74a49645907b3267a7022bb773ce183a06f50b21c677b752d13bce46"
+  },
+  "outputs": [
+    "runs/000000000001/candidate_00.png"
+  ],
+  "data": {
+    "weights": [
+      0.2008
+    ],
+    "prompt": "",
+    "intent": "",
+    "time_sec": null,
+    "references": 0,
+    "sketch": false,
+    "neighbors": [
+      false,
+      false
+    ]
+  },
+  "model": "generate.fake-blend@1.0.0",
+  "modelLicence": {
+    "status": "none",
+    "name": null,
+    "url": null,
+    "nonCommercial": null,
+    "noServiceUse": null,
+    "attributionRequired": null,
+    "notes": null
+  },
+  "cacheKey": "ff560e4cb2d11be2315504e8ce8836fe1d0efee2b85bc151ab2c2dc08962cf34",
+  "cachedFrom": null,
+  "createdAt": "2026-01-01T00:00:01Z",
+  "startedAt": "2026-01-01T00:00:01Z",
+  "finishedAt": "2026-01-01T00:00:02Z",
+  "elapsedSec": 0.01,
+  "coreVersion": "0.1.0",
+  "contractVersion": "2",
+  "stage": "final",
+  "follows": null,
+  "settingsDiff": {},
+  "route": {
+    "gap": [
+      "c001",
+      "c002"
+    ],
+    "gapClass": null,
+    "suggested": null,
+    "chosen": "generate.fake-blend",
+    "followed": null
+  }
+}

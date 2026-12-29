@@ -1,0 +1,22 @@
+[project]
+name = "komadirector-webcodecs"
+version = "0.1.0"
+description = "render.webcodecs: renders a KomaDirector timeline to H.264 MP4 or VP9 WebM in an offscreen Electron process (Canvas 2D, WebCodecs, Mediabunny)."
+license = { text = "All rights reserved" }
+requires-python = ">=3.12"
+# Imports `komadirector.plugins` (the contract) from the core that loads it; not declared here to avoid a cycle.
+# The renderer itself is TypeScript in app/render-webcodecs/ and runs in Electron.
+dependencies = ["pydantic>=2.9"]
+
+[project.entry-points."komadirector.plugins"]
+webcodecs = "komadirector_webcodecs:plugins"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/komadirector_webcodecs"]
+
+[tool.ruff]
+extend = "../../core/pyproject.toml"

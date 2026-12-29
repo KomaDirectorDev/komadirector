@@ -1,0 +1,42 @@
+{
+  "name": "komadirector-app",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "core-client",
+    "shell-contract",
+    "shell-mock",
+    "shell-electron",
+    "timeline-frame",
+    "render-webcodecs",
+    "ui"
+  ],
+  "scripts": {
+    "generate": "npm run generate --workspace @komadirector/core-client",
+    "build": "npm run build --workspaces --if-present",
+    "docs": "typedoc",
+    "lint": "eslint .",
+    "lint:docs": "eslint --config eslint.docs.config.ts",
+    "typecheck": "tsc -p tsconfig.json && npm run typecheck --workspaces",
+    "test": "node --test \"test/*.test.ts\" && npm test --workspaces --if-present",
+    "test:coverage": "node --test \"test/*.test.ts\" && npm run test:coverage --workspaces --if-present",
+    "test:e2e": "npm run test:e2e --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=24.15.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.4",
+    "eslint": "^10.16.0",
+    "eslint-plugin-jsdoc": "^65.8.5",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "jiti": "^2.7.0",
+    "typedoc": "^0.28.20",
+    "typedoc-plugin-markdown": "^4.14.1",
+    "typescript": "~5.9.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}

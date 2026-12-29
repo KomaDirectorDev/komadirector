@@ -1,0 +1,8 @@
+{
+  "id": "evaluate.example-contrast",
+  "runner": "process",
+  "target": "komadirector_example_contrast:ExampleContrast",
+  "pythonPath": ["../src"],
+  "idleSec": 300,
+  "resource": "cpu"
+}

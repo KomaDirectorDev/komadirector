@@ -1,0 +1,204 @@
+"""Shared authentication, views and project events for API routes."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Annotated, Any
+
+from fastapi import Depends, Header, Request
+
+from ..assistant.grants import Effects
+from ..jobs import JobInfo
+from ..project import cuts as cut_ops
+from ..project import store, untitled
+from ..project import timeline as timeline_ops
+from ..project.errors import (
+    ProjectError,
+)
+from ..project.model import (
+    Gap,
+)
+from ..runs import RUNS_FOLDER
+from . import security
+from .models import (
+    JobView,
+    ProjectView,
+)
+from .state import (
+    CoreState,
+)
+
+log = logging.getLogger(__name__)
+
+Auth = Depends(security.require_token)
+QueryAuth = Depends(security.require_token_or_query)
+
+
+class PluginNotFoundError(ProjectError):
+    """No plugin with that id is registered."""
+
+
+def intent_fields(gap: Gap | None) -> dict[str, Any]:
+    """A gap's intent and step key links as one flat dict, to compare before and after a change."""
+    if gap is None:
+        return {"keyIds": []}
+    intent = gap.intent.model_dump(mode="json", by_alias=True) if gap.intent is not None else {}
+    return {**intent, "keyIds": list(gap.intent_key_ids)}
+
+
+def has_live_conversation(state: CoreState, op: store.OpenProject) -> bool:
+    """Return whether the assistant holds a message the user wrote in `op`, saved or not.
+
+    Covers what the conversation files do not show: the open thread, and a message whose save failed
+    or is not done yet, also from an earlier opening of the same folder.
+
+    Args:
+        state: Running core state.
+        op: Open project to check.
+
+    Returns:
+        `True` when a message sent in this folder is not saved yet, or the assistant's active thread
+        belongs to `op.opening` and has a user entry.
+    """
+    if state.assistant.holds_unsaved(op.folder):
+        return True
+    if state.assistant.opening != op.opening:
+        return False
+    return any(entry.kind == "user" for entry in state.assistant.status().entries)
+
+
+def project_view(op: store.OpenProject, *, has_conversation: bool = False) -> ProjectView:
+    """The API view of an open project, with its opening (`session` and `jobScope` are aliases).
+
+    Args:
+        op: Open project to serialize.
+        has_conversation: Whether a live assistant thread for `op` already holds a user message.
+
+    Returns:
+        Serialized `ProjectView` for the API response.
+    """
+    return ProjectView(
+        folder=str(op.folder),
+        project=op.project,
+        untitled=untitled.is_untitled(op.folder),
+        has_content=has_conversation or untitled.has_content(op.project, op.folder),
+        active_gaps=[(g.after, g.before) for g in op.project.active_gaps()],
+        timeline_out_of_date=timeline_ops.out_of_date(op),
+        cut_soft_limit=cut_ops.CUT_SOFT_LIMIT,
+        opening=op.opening,
+        session=op.opening,
+        revision=op.revision,
+        job_scope=op.opening,
+    )
+
+
+def follow_save_as(state: CoreState, op: store.OpenProject, info: JobInfo) -> JobInfo:
+    """A finished job of this opening, pointed at the open folder when Save as changed it.
+
+    Call in the owner's slot. A job of another opening, or of none, is returned as it is: the caller's
+    folder check then refuses it. Raises `JobError` when the job's results are not in the open folder.
+    """
+    if info.scope is None or info.scope != op.opening:
+        return info
+    return state.jobs.follow_project(info.id, op.resolve(RUNS_FOLDER))
+
+
+def job_view(info: JobInfo) -> JobView:
+    """The API view of a job snapshot.
+
+    With project-relative output paths, `saveError` and the opening it was submitted in.
+    """
+    base = f"{RUNS_FOLDER}/{info.id}"
+    # Jobs publish into <project>/runs; until then their outputs sit in private storage.
+    runs_root = info.publish_root if info.publish_root is not None else info.output_dir.parent
+    project_root = runs_root.parent.resolve()
+    own = info.output_dir.resolve()
+
+    def relative(path: Any) -> str:
+        resolved = path.resolve()
+        if resolved.is_relative_to(own):  # the job's own folder, published or still private
+            return f"{base}/{resolved.relative_to(own).as_posix()}"
+        return str(resolved.relative_to(project_root).as_posix())  # a cached result's earlier run
+
+    def stamp(d: Any) -> str | None:
+        return d.isoformat() if d else None
+
+    return JobView(
+        id=info.id,
+        plugin_id=info.plugin_id,
+        plugin_version=info.plugin_version,
+        role=info.role,
+        resource=info.resource,
+        tag=info.tag,
+        state=info.state,
+        cancel_requested=info.cancel_requested,
+        progress=info.progress,
+        message=info.message,
+        seed=info.seed,
+        output_dir=base,
+        created_at=info.created_at.isoformat(),
+        started_at=stamp(info.started_at),
+        finished_at=stamp(info.finished_at),
+        outputs=[relative(p) for p in info.outputs],
+        data=info.data,
+        model=info.model,
+        error=info.error,
+        cached_from=info.cached_from,
+        retry_of=info.retry_of,
+        stage=info.stage,
+        follows=info.follows,
+        settings_diff=info.settings_diff,
+        elapsed_sec=info.elapsed_sec,
+        job_scope=info.scope,
+        save_error=info.save_error,
+        opening=info.scope,
+    )
+
+
+def project_changed(
+    state: CoreState, op_name: str, *, opening: str | None = None, previous: str | None = None
+) -> None:
+    """Announce a project change, tagged with the opening it happened in (`none`: no project).
+
+    A transition passes the `opening` it installed and the `previous` one it replaced, captured where
+    it committed; an edit, called right after its commit, is tagged with the open opening.
+    """
+    state.commit()  # in the slot: the read this event prompts sees the change
+    event: dict[str, Any] = {
+        "type": "project.changed",
+        "op": op_name,
+        "opening": opening if opening is not None else state.current_opening(),
+    }
+    if previous is not None:
+        event["previousOpening"] = previous
+    if op_name.startswith("project."):  # create, open, close, save-as, cleanup: not every edit
+        log.info("%s (opening %s)", op_name, event["opening"])
+    state.events.publish(event)
+
+
+def note_effects(state: CoreState, request: Request, note: Callable[[Effects], None]) -> None:
+    """After a change the assistant's grant allowed: notes what it did, for the change record."""
+    grant = getattr(request.state, "assistant_grant", None)
+    if grant:
+        state.assistant.note(grant, note)
+
+
+def settings_changed(state: CoreState) -> None:
+    state.events.publish({"type": "settings.changed"})
+
+
+MODE_REVISION_HEADER = "X-Assistant-Mode-Revision"
+ModeRevision = Annotated[
+    str | None,
+    Header(
+        alias=MODE_REVISION_HEADER,
+        description=(
+            "The assistant's `modeRevision` (`GET /assistant`; `assistantModeRevision` of "
+            "`GET /settings`) the client read when the user chose. Choosing auto or accept_edits "
+            "needs it, and answers 409 when it is missing, not a number, or a mode choice was taken "
+            "since; manual, plan and clearing ignore it, whatever it holds."
+        ),
+    ),
+]
+"""The `X-Assistant-Mode-Revision` header of the routes that choose the assistant's mode."""

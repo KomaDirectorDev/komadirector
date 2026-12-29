@@ -1,0 +1,28 @@
+{
+  "name": "@komadirector/render-webcodecs",
+  "version": "0.1.0",
+  "license": "UNLICENSED",
+  "private": true,
+  "description": "Runtime of the render.webcodecs plugin: an offscreen Electron process that draws timeline frames on a canvas, encodes them with WebCodecs and muxes MP4 or WebM with Mediabunny",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p test/tsconfig.json",
+    "build": "node scripts/build.mts",
+    "test:electron": "npm run build && node --test \"test/*.test.ts\"",
+    "test:electron:coverage": "npm run build && node --test --experimental-test-coverage --test-coverage-lines=96 --test-coverage-branches=62 --test-coverage-functions=87 --test-coverage-exclude=test/** --test-coverage-exclude=../shell-electron/** \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@komadirector/timeline-frame": "0.1.0",
+    "mediabunny": "1.66.5"
+  },
+  "devDependencies": {
+    "@komadirector/shell-electron": "^0.1.0",
+    "@types/node": "^24.19.4",
+    "@types/pngjs": "^6.0.5",
+    "electron": "^45.6.1",
+    "esbuild": "^0.28.2",
+    "pngjs": "^7.0.0",
+    "typescript": "~5.9.3"
+  }
+}

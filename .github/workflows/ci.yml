@@ -1,0 +1,374 @@
+# GitHub-hosted CI for KomaDirector.
+#
+# Pull requests run only the PR-eligible jobs and suites that the changed paths can affect
+# (.github/scripts/ci-changes.py), on Linux and Windows (never macOS), with UI end-to-end
+# tests in Chromium.
+# Nightly runs (schedule) do nothing while the repository is private; once public, they run
+# the full cross-platform suite including WebKit, Electron, macOS, Windows packaging, and audit.
+# Manual runs (workflow_dispatch) let the caller choose which parts to run; macOS, Electron,
+# WebKit, installer, and audit stay off unless explicitly selected.
+#
+# Security: GitHub-hosted runners only, contents: read token, SHA-pinned actions,
+# persist-credentials: false on checkout, no pull_request_target, and no secrets in any job.
+name: CI
+
+on:
+  pull_request:
+  schedule:
+    - cron: "0 18 * * *" # nightly, 18:00 UTC (public repositories only)
+  workflow_dispatch:
+    inputs:
+      uv_lock:
+        description: "Verify core/uv.lock with uv sync --locked"
+        type: boolean
+        default: true
+      core:
+        description: "Run core lint, mypy, and tests"
+        type: boolean
+        default: true
+      app:
+        description: "Run app lint, typecheck, build, unit tests, and Chromium UI e2e"
+        type: boolean
+        default: true
+      docs:
+        description: "Build TypeDoc and MkDocs site (--strict)"
+        type: boolean
+        default: true
+      electron:
+        description: "Run Electron and render-webcodecs suites (implicitly runs app)"
+        type: boolean
+        default: false
+      webkit:
+        description: "Also run UI e2e tests in WebKit (implicitly runs app)"
+        type: boolean
+        default: false
+      macos:
+        description: "Include macOS runners (10x minute multiplier on private repos)"
+        type: boolean
+        default: false
+      installer:
+        description: "Build Windows core bundle and unpacked installer smoke test"
+        type: boolean
+        default: false
+      audit:
+        description: "Run npm audit and pip-audit"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "24"
+
+jobs:
+  changes:
+    name: changes
+    if: ${{ github.event_name != 'schedule' || github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      core: ${{ steps.filter.outputs.core }}
+      app: ${{ steps.filter.outputs.app }}
+      site: ${{ steps.filter.outputs.site }}
+      docs: ${{ steps.filter.outputs.docs }}
+      bundle: ${{ steps.filter.outputs.bundle }}
+      ui: ${{ steps.filter.outputs.ui }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+      uv_lock: ${{ steps.filter.outputs.uv_lock }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Classify changed paths
+        id: filter
+        run: python .github/scripts/ci-changes.py
+
+  uv-lock:
+    name: uv lock check
+    needs: changes
+    if: ${{ (github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.uv_lock) || (github.event_name == 'pull_request' && needs.changes.outputs.uv_lock == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: core/uv.lock
+      - name: Verify uv sync --locked
+        run: uv sync --locked
+
+  core:
+    name: core (${{ matrix.os }})
+    needs: changes
+    if: ${{ (github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.core) || (github.event_name == 'pull_request' && needs.changes.outputs.core == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(((github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.macos)) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: core/uv.lock
+      - name: Install
+        run: uv sync --locked
+      - name: Lint (core, plugins, and examples)
+        run: |
+          uv run ruff check . ../plugins/fake ../plugins/builtin ../plugins/gemini ../plugins/comfyui ../plugins/webcodecs ../plugins/acp ../plugins/waifu2x ../examples
+          uv run ruff format --check . ../plugins/fake ../plugins/builtin ../plugins/gemini ../plugins/comfyui ../plugins/webcodecs ../plugins/acp ../plugins/waifu2x ../examples
+      - name: Type check
+        run: uv run mypy
+      - name: Test with coverage (core, plugins, and OpenAPI staleness check)
+        run: uv run pytest --cov
+      - name: Check full auth and approval coverage
+        run: uv run python tools/check_approval_coverage.py
+      - name: Example plugins (type check and tests)
+        if: runner.os != 'Windows'
+        run: |
+          EXAMPLE_SRC="../examples/plugins/generate-tint/src:../examples/plugins/evaluate-contrast/src"
+          PYTHONPATH="$EXAMPLE_SRC" MYPYPATH="$EXAMPLE_SRC" uv run mypy ../examples/plugins/generate-tint/src ../examples/plugins/generate-tint/tests ../examples/plugins/evaluate-contrast/src ../examples/plugins/evaluate-contrast/tests
+          PYTHONPATH="$EXAMPLE_SRC" uv run pytest ../examples/plugins/generate-tint/tests ../examples/plugins/evaluate-contrast/tests
+      - name: Example plugins (type check and tests)
+        if: runner.os == 'Windows'
+        run: |
+          $exampleSrc = "$((Resolve-Path '../examples/plugins/generate-tint/src').Path);$((Resolve-Path '../examples/plugins/evaluate-contrast/src').Path)"
+          $env:PYTHONPATH = $exampleSrc
+          $env:MYPYPATH = $exampleSrc
+          uv run mypy ../examples/plugins/generate-tint/src ../examples/plugins/generate-tint/tests ../examples/plugins/evaluate-contrast/src ../examples/plugins/evaluate-contrast/tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run pytest ../examples/plugins/generate-tint/tests ../examples/plugins/evaluate-contrast/tests
+      - name: Coverage summary
+        shell: bash
+        run: |
+          {
+            echo "### Core and plugins coverage (${{ matrix.os }})"
+            uv run coverage report --format=markdown --skip-covered --fail-under=0
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Build the core bundle (Windows)
+        if: ${{ runner.os == 'Windows' && ((github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.installer) || (github.event_name == 'pull_request' && needs.changes.outputs.bundle == 'true')) }}
+        shell: powershell
+        run: ./packaging/build-bundle.ps1 -Out (Join-Path $env:RUNNER_TEMP 'core-bundle')
+      - name: Smoke-test the core bundle in a clean environment
+        if: ${{ runner.os == 'Windows' && ((github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.installer) || (github.event_name == 'pull_request' && needs.changes.outputs.bundle == 'true')) }}
+        shell: bash
+        run: uv run python tools/bench_bundle.py "$RUNNER_TEMP/core-bundle/komadirector-core" --runs 3 --install ../plugins/fake --run-job preprocess.fake-tone preprocess.bubbles-heuristic --expect generate.gemini render.webcodecs segment.opencv preprocess.bubbles-heuristic prompt.template
+
+  app:
+    name: app (${{ matrix.os }})
+    needs: changes
+    if: ${{ (github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && (inputs.app || inputs.electron || inputs.webkit || inputs.installer)) || (github.event_name == 'pull_request' && needs.changes.outputs.app == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(((github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.macos)) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: core/uv.lock
+      - name: Install core
+        working-directory: core
+        run: uv sync --locked
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install (no Electron binary)
+        if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.electron && !inputs.installer) }}
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: npm ci
+      - name: Install (with Electron binary)
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.electron || inputs.installer)) }}
+        run: |
+          npm ci
+          node node_modules/electron/install.js
+      - name: Lint (includes shell boundary rules)
+        run: npm run lint
+      - name: Type check
+        run: npm run typecheck
+      - name: Build (UI and Electron shell)
+        run: npm run build
+      - name: Unit tests with coverage floors
+        run: npm run test:coverage
+      - name: Electron suites (nightly or manual with electron)
+        if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.electron)) && runner.os == 'Linux' }}
+        run: xvfb-run -a npm run test:electron:coverage -w @komadirector/shell-electron
+      - name: Electron suites (nightly or manual with electron)
+        if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.electron)) && runner.os != 'Linux' }}
+        run: npm run test:electron:coverage -w @komadirector/shell-electron
+      - name: Render runtime in offscreen Electron (nightly or manual with electron)
+        if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.electron)) && runner.os == 'Linux' }}
+        run: xvfb-run -a npm run test:electron:coverage -w @komadirector/render-webcodecs
+      - name: Render runtime in offscreen Electron (nightly or manual with electron)
+        if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.electron)) && runner.os != 'Linux' }}
+        run: npm run test:electron:coverage -w @komadirector/render-webcodecs
+      - name: Install Chromium for UI e2e
+        if: ${{ ((github.event_name == 'pull_request' && needs.changes.outputs.ui == 'true') || (github.event_name == 'workflow_dispatch' && inputs.app && !inputs.webkit)) && runner.os == 'Linux' }}
+        run: npm exec -w @komadirector/ui -- playwright-core install --with-deps chromium
+      - name: Install Chromium for UI e2e
+        if: ${{ ((github.event_name == 'pull_request' && needs.changes.outputs.ui == 'true') || (github.event_name == 'workflow_dispatch' && inputs.app && !inputs.webkit)) && runner.os != 'Linux' }}
+        run: npm exec -w @komadirector/ui -- playwright-core install chromium
+      - name: UI e2e tests in Chromium
+        if: ${{ (github.event_name == 'pull_request' && needs.changes.outputs.ui == 'true') || (github.event_name == 'workflow_dispatch' && inputs.app && !inputs.webkit) }}
+        env:
+          KOMADIRECTOR_BROWSERS: chromium
+        run: npm run test:ui -w @komadirector/ui
+      - name: Install Chromium and WebKit for full UI e2e
+        if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.webkit)) && runner.os == 'Linux' }}
+        run: npm exec -w @komadirector/ui -- playwright-core install --with-deps chromium webkit
+      - name: Install Chromium and WebKit for full UI e2e
+        if: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.webkit)) && runner.os != 'Linux' }}
+        run: npm exec -w @komadirector/ui -- playwright-core install chromium webkit
+      - name: UI e2e tests in Chromium and WebKit
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.webkit) }}
+        env:
+          KOMADIRECTOR_BROWSERS: chromium,webkit
+        run: npm run test:ui -w @komadirector/ui
+      - name: Upload UI test failures (screenshots and page logs)
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ui-test-failures-${{ matrix.os }}
+          path: app/ui/test-results
+          if-no-files-found: ignore
+      - name: Core client end-to-end tests
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.app) || (github.event_name == 'pull_request' && needs.changes.outputs.e2e == 'true') }}
+        run: npm run test:e2e
+      - name: Package unpacked app with core bundle and smoke-test (Windows)
+        if: ${{ runner.os == 'Windows' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.installer)) }}
+        shell: powershell
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'core-bundle'
+          ../core/packaging/build-bundle.ps1 -Out $bundle
+          $env:KOMADIRECTOR_CORE_BUNDLE = Join-Path $bundle 'komadirector-core'
+          npm run package -w @komadirector/shell-electron -- --dir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node shell-electron/scripts/smoke-installed.mts --compositing=cpu '../build/installer/out/win-unpacked/KomaDirector.exe'
+
+  doc-comments:
+    name: doc comments
+    needs: changes
+    if: ${{ github.event_name == 'pull_request' && needs.changes.outputs.docs == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install docs tools (hash-pinned ruff and docs dependencies)
+        run: |
+          python -m venv "$RUNNER_TEMP/docs-venv"
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip install --require-hashes --no-deps --only-binary=:all: -r docs/requirements.txt
+      - name: Install app dependencies for ESLint doc lint (no Electron binary)
+        working-directory: app
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: npm ci
+      - name: Check doc comments on new or changed Python and TypeScript public symbols
+        run: '"$RUNNER_TEMP/docs-venv/bin/python" .github/scripts/check-doc-comments.py'
+
+  docs:
+    name: docs
+    needs: changes
+    if: ${{ (github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.docs) || (github.event_name == 'pull_request' && needs.changes.outputs.site == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install docs tools (hash-pinned MkDocs, mkdocstrings, ruff)
+        run: |
+          python -m venv "$RUNNER_TEMP/docs-venv"
+          "$RUNNER_TEMP/docs-venv/bin/python" -m pip install --require-hashes --no-deps --only-binary=:all: -r docs/requirements.txt
+      - name: Install app dependencies for TypeDoc (no Electron binary)
+        working-directory: app
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: npm ci
+      - name: Generate TypeScript API docs (TypeDoc + typedoc-plugin-markdown)
+        working-directory: app
+        run: npm run docs
+      - name: Build documentation site (MkDocs Material + mkdocstrings, strict)
+        env:
+          NO_MKDOCS_2_WARNING: "1"
+        run: '"$RUNNER_TEMP/docs-venv/bin/python" -m mkdocs build --strict'
+
+  audit:
+    name: audit
+    if: ${{ (github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.audit) }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Install pip-audit (hash-pinned, own venv)
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/audit-venv"
+          "$RUNNER_TEMP/audit-venv/Scripts/python.exe" -m pip install --require-hashes --no-deps --only-binary=:all: -r .github/audit/pip-audit-requirements.txt
+      - name: Audit the npm and Python dependency trees
+        shell: bash
+        run: '"$RUNNER_TEMP/audit-venv/Scripts/python.exe" -X utf8 .github/scripts/audit.py'

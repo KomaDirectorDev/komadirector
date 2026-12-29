@@ -1,0 +1,591 @@
+<!doctype html>
+<!--
+  KomaDirector UI wireframes (low-fidelity design example).
+  Open in a browser. Tabs switch between screens; numbered markers refer to the notes on the right.
+  Self-contained: no external assets, no scripts beyond tab switching.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>KomaDirector — UI wireframes</title>
+<style>
+  :root { --ink:#333; --line:#999; --soft:#e8e8e8; --softer:#f4f4f4; --accent:#2a6fdb; --warn:#c77700; --ok:#2e8b57; }
+  /* Match the runtime scale in app/ui/src/styles.css. */
+  :root {
+    --space-1: 2px; --space-2: 4px; --space-3: 8px;
+    --space-4: 12px; --space-5: 16px; --space-6: 24px;
+    --radius-sm: 4px; --radius-md: 8px; --radius-pill: 999px;
+    --text-xs: 11px; --text-sm: 12px; --text-md: 13px; --text-lg: 15px;
+    --toolbar-gap: var(--space-3); --toolbar-padding: var(--space-2) var(--space-4);
+    --control-h: 28px; --control-padding-x: var(--space-3);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: var(--text-sm)/1.35 system-ui, "Segoe UI", sans-serif; color: var(--ink); background: #d9d9d9; }
+  .page { display: flex; gap: var(--space-5); padding: var(--space-5); align-items: flex-start; }
+  nav.tabs { display: flex; gap: var(--space-2); padding: var(--space-4) var(--space-5) 0; flex-wrap: wrap; }
+  nav.tabs button { font: inherit; padding: var(--space-2) var(--space-4); border: 1px solid var(--line); background: #f7f7f7; cursor: pointer; border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+  nav.tabs button.on { background: #fff; border-bottom-color: #fff; font-weight: 600; }
+  h1 { font-size: var(--text-lg); margin: var(--space-4) var(--space-5) 0; }
+  .sub { margin: var(--space-1) var(--space-5) 0; color: #555; }
+
+  /* App frame: 1440×900 */
+  .app { width: 1440px; height: 900px; background: #fff; border: 1px solid #777; display: grid; position: relative; flex: none;
+         grid-template-rows: 40px 1fr 190px; grid-template-columns: 220px 1fr 300px;
+         grid-template-areas: "top top top" "left center right" "bottom bottom bottom"; }
+  .app.arrange { grid-template-columns: 1fr 300px; grid-template-rows: 40px 1fr 0; grid-template-areas: "top top" "center right" "bottom bottom"; }
+  .app.fill { grid-template-rows: 40px 1fr; grid-template-columns: 224px 1fr 380px;
+              grid-template-areas: "top top top" "left center right"; }
+  .app.fill .triptych { flex: 1; min-height: 260px; max-height: 490px; grid-template-columns: repeat(3, 1fr); }
+  .app.fill .triptych > div { display: flex; flex-direction: column; }
+  .app.fill .triptych .img { flex: 1; min-height: 0; }
+  .app.timeline { grid-template-columns: 28px 1fr 300px; grid-template-rows: 40px 1fr 330px; }
+  .top { grid-area: top; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: var(--toolbar-gap); padding: var(--toolbar-padding); background: var(--softer); }
+  .left { grid-area: left; border-right: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; }
+  .center { grid-area: center; overflow: hidden; display: flex; flex-direction: column; }
+  .right { grid-area: right; border-left: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; }
+  .bottom { grid-area: bottom; border-top: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; }
+  .ph { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: .04em; color: #666; gap: var(--toolbar-gap); padding: var(--toolbar-padding); border-bottom: 1px solid var(--soft); background: var(--softer); display: flex; justify-content: space-between; align-items: center; }
+
+  .btn { display: inline-flex; align-items: center; min-height: var(--control-h); gap: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 0 var(--control-padding-x); background: #fff; white-space: nowrap; }
+  .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; }
+  .seg span { display: inline-flex; align-items: center; min-height: calc(var(--control-h) - 2px); padding: 0 var(--control-padding-x); border-right: 1px solid var(--line); white-space: nowrap; }
+  .seg span:last-child { border-right: 0; }
+  .seg span.on { background: var(--ink); color: #fff; }
+  .seg.ws { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; } .seg.ws span { justify-content: center; text-align: center; }
+  .spacer { flex: 1; }
+  .pill { border-radius: var(--radius-md); padding: 0 var(--space-3); font-size: var(--text-xs); border: 1px solid var(--line); background: #fff; }
+  .pill.ok { border-color: var(--ok); color: var(--ok); }
+  .pill.warn { border-color: var(--warn); color: var(--warn); }
+  .pill.run { border-color: var(--accent); color: var(--accent); }
+
+  /* Image placeholder: box with diagonal cross */
+  .img { position: relative; background: var(--soft); border: 1px solid var(--line);
+         background-image: linear-gradient(to top right, transparent calc(50% - .5px), #bbb, transparent calc(50% + .5px)),
+                           linear-gradient(to bottom right, transparent calc(50% - .5px), #bbb, transparent calc(50% + .5px)); }
+  .img > .cap { position: absolute; left: 4px; bottom: 3px; font-size: var(--text-xs); background: rgba(255,255,255,.85); padding: 0 var(--space-2); }
+  .img.sel { outline: 3px solid var(--accent); outline-offset: 1px; }
+  .img.chosen::after { content: "✓"; position: absolute; right: 4px; top: 2px; color: var(--ok); font-weight: 700; font-size: var(--text-lg); }
+
+  /* Cut strip */
+  .strip { padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); overflow: hidden; }
+  .cut { display: flex; gap: var(--space-3); align-items: center; }
+  .cut .img { width: 64px; height: 92px; flex: none; }
+  .gap { margin-left: var(--space-6); padding: var(--space-2) var(--space-2); border: 1px dashed var(--line); border-radius: var(--radius-sm); display: flex; gap: var(--space-2); align-items: center; font-size: var(--text-xs); }
+  .gap.sel { border: 2px solid var(--accent); background: #eef4ff; }
+  .bar { height: 5px; width: 50px; background: var(--soft); border-radius: var(--radius-sm); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); }
+
+  /* Gap workbench */
+  .triptych { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: var(--space-5); padding: var(--space-4) var(--space-5) var(--space-2); height: 300px; }
+  .triptych .img { height: 100%; }
+  .triptych .label { text-align: center; margin-top: var(--space-2); }
+  .cands { display: flex; gap: var(--space-3); padding: var(--space-3) var(--space-5); }
+  .cands .img { width: 92px; height: 128px; flex: none; }
+  .score { position: absolute; left: 4px; top: 3px; font-size: var(--text-xs); background: #fff; border: 1px solid var(--line); padding: 0 var(--space-2); }
+  .row { display: flex; gap: var(--space-3); align-items: center; padding: var(--space-2) var(--space-5); flex-wrap: wrap; }
+  .chosen-seq { display: flex; gap: var(--space-2); align-items: center; }
+  .chosen-seq .img { width: 46px; height: 64px; }
+
+  /* Inspector */
+  .field { padding: var(--space-2) var(--space-3); }
+  .field label { display: block; font-size: var(--text-xs); color: #666; margin-bottom: var(--space-1); }
+  .input { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-2) var(--control-padding-x); background: #fff; min-height: var(--control-h); }
+  .input.area { min-height: 64px; color: #777; }
+  .slider { height: 4px; background: var(--soft); position: relative; margin: var(--space-3) 0 var(--space-2); border-radius: var(--radius-sm); }
+  .slider i { position: absolute; top: -4px; width: 12px; height: 12px; border-radius: 50%; background: var(--ink); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+  .hist { padding: var(--space-2) var(--space-3); display: flex; flex-direction: column; gap: var(--space-2); }
+  .hist div { border: 1px solid var(--soft); padding: var(--space-2) var(--space-2); display: flex; justify-content: space-between; }
+  .muted { color: #888; }
+  .hidden-note { margin: var(--space-2) var(--space-3); padding: var(--space-2) var(--space-2); border: 1px dashed var(--line); color: #777; font-size: var(--text-xs); }
+
+  /* Timeline */
+  .ruler { height: 18px; margin: 0 var(--space-3) 0 70px; border-bottom: 1px solid var(--line); display: flex; font-size: var(--text-xs); color: #777; }
+  .ruler span { flex: 1; border-left: 1px solid var(--soft); padding-left: var(--space-1); }
+  .track { display: flex; align-items: stretch; height: 64px; margin: var(--space-2) var(--space-3); }
+  .track .tname { width: 60px; flex: none; font-size: var(--text-xs); color: #666; padding-top: var(--space-2); }
+  .track .lane { flex: 1; display: flex; gap: var(--space-1); position: relative; }
+  .clip { border: 1px solid var(--line); background: var(--soft); position: relative; font-size: var(--text-xs); padding: var(--space-1) var(--space-2); overflow: hidden; }
+  .clip.gapimg { background: #eef4ff; border-color: #8fb0e8; }
+  .clip.video { background: #f2ecff; border-color: #a58ad8; }
+  .clip .mo { position: absolute; bottom: 2px; left: 3px; color: #555; }
+  .clip.sel { outline: 2px solid var(--accent); }
+  .tr { width: 10px; flex: none; align-self: center; height: 22px; background: repeating-linear-gradient(45deg,#ccc 0 3px,#fff 3px 6px); border: 1px solid var(--line); }
+  .playhead { position: absolute; top: -24px; bottom: -80px; width: 2px; background: #d33; left: 38%; }
+  .track.empty .lane { border: 1px dashed var(--soft); align-items: center; padding-left: var(--space-3); color: #aaa; font-size: var(--text-xs); }
+
+  /* Arrange grid */
+  .agrid { display: grid; grid-template-columns: repeat(8, 1fr); gap: var(--space-5); padding: var(--space-5); }
+  .agrid .cell .img { height: 180px; }
+  .agrid .cell .meta { display: flex; justify-content: space-between; font-size: var(--text-xs); margin-top: var(--space-2); }
+  .dragging { opacity: .45; }
+  .dropline { position: absolute; width: 3px; background: var(--accent); }
+
+  /* Overlays */
+  .overlay { position: absolute; inset: 40px 0 0 0; background: rgba(30,30,30,.55); display: flex; align-items: center; justify-content: center; }
+  .modal { background: #fff; border: 1px solid #555; width: 1060px; height: 760px; display: grid; grid-template-columns: 56px 1fr 260px; grid-template-rows: 36px 1fr 44px; }
+  .modal .mtop { grid-column: 1 / 4; border-bottom: 1px solid var(--line); display: flex; align-items: center; padding: 0 var(--space-3); gap: var(--space-3); background: var(--softer); }
+  .modal .tools { border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-2); align-items: center; }
+  .tool { width: 40px; height: 34px; border: 1px solid var(--line); border-radius: var(--radius-sm); display: flex; align-items: center; justify-content: center; font-size: var(--text-xs); }
+  .tool.on { background: var(--ink); color: #fff; }
+  .canvas { position: relative; display: flex; align-items: center; justify-content: center; background: #f0f0f0; }
+  .canvas .img { width: 420px; height: 600px; }
+  .mask { position: absolute; background: rgba(220,50,50,.35); border-radius: 40% 55% 45% 50%; }
+  .modal .mside { border-left: 1px solid var(--line); }
+  .modal .mbot { grid-column: 1 / 4; border-top: 1px solid var(--line); display: flex; align-items: center; gap: var(--space-3); padding: 0 var(--space-3); justify-content: flex-end; }
+  .drawer { position: absolute; top: 40px; right: 0; width: 420px; bottom: 0; background: #fff; border-left: 1px solid #555; box-shadow: -6px 0 16px rgba(0,0,0,.15); display: flex; flex-direction: column; }
+  .job { border-bottom: 1px solid var(--soft); padding: var(--space-3) var(--space-3); display: grid; grid-template-columns: 1fr auto; gap: var(--space-1) var(--space-3); }
+  .job .bar { width: 100%; grid-column: 1 / 3; height: 6px; }
+  .chat { flex: 1; overflow: hidden; padding: var(--space-3); display: flex; flex-direction: column; gap: var(--space-3); font-size: var(--text-sm); }
+  .chat .user { align-self: flex-end; max-width: 80%; background: #e8f0fe; border: 1px solid #c9d8f5; padding: var(--space-2) var(--space-3); border-radius: var(--radius-pill) var(--radius-pill) var(--radius-sm) var(--radius-pill); }
+  .chat .card { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); }
+  .chat .card.ask { border-color: #f0b44c; background: #fff8ea; }
+  .chat .card .muted { font-family: ui-monospace, monospace; font-size: var(--text-xs); }
+  .chatin { border-top: 1px solid var(--line); padding: var(--space-3) var(--space-3); display: flex; gap: var(--space-2); align-items: flex-end; }
+  .chatin .box { flex: 1; height: 54px; border: 1px solid #999; padding: var(--space-2); color: #999; font-size: var(--text-sm); }
+
+  /* Markers and notes */
+  .m { display: inline-flex; flex: none; width: 18px; height: 18px; border-radius: 50%; background: #e4572e; color: #fff; font-weight: 700; font-size: var(--text-xs); align-items: center; justify-content: center; margin-right: var(--space-2); vertical-align: middle; text-transform: none; letter-spacing: 0; }
+  .notes li::marker { color: #e4572e; font-weight: 700; }
+  .notes { width: 360px; flex: none; background: #fff; border: 1px solid #999; padding: var(--space-4) var(--space-5); }
+  .notes h2 { font-size: var(--text-lg); margin: 0 0 var(--space-2); }
+  .notes ol { padding-left: var(--space-6); margin: var(--space-2) 0; }
+  .notes li { margin-bottom: var(--space-2); }
+  .notes .q { margin-top: var(--space-3); padding: var(--space-3); background: #fff7e6; border: 1px solid #f0c36d; }
+  .notes .d { margin-top: var(--space-3); padding: var(--space-3); background: #eef8ee; border: 1px solid #8bc48b; }
+  .rail { align-items: center; gap: var(--space-3); padding-top: var(--space-2); background: #f6f6f6; }
+  .rail .lbl { writing-mode: vertical-rl; font-size: var(--text-xs); color: #666; }
+  .screen { display: none; }
+  .screen.on { display: flex; }
+</style>
+</head>
+<body>
+<h1>KomaDirector — UI wireframes (design example)</h1>
+<div class="sub">Low-fidelity design example, 1440×900. Notes beside each screen summarize the layout rules; see <a href="../plan.md">docs/plan.md</a> for the current plan. The end-to-end flow across these screens is in <a href="scenario.html">scenario.html</a>.</div>
+<nav class="tabs" id="tabs">
+  <button data-s="fill" class="on">1. Fill</button>
+  <button data-s="fill-advanced">Fill Advanced</button>
+  <button data-s="arrange">2. Arrange</button>
+  <button data-s="timeline">3. Timeline</button>
+  <button data-s="mask">4. Mask editor</button>
+  <button data-s="jobs">5. Job queue</button>
+  <button data-s="assistant">6. Assistant</button>
+</nav>
+
+<!-- ===================================================== 1. FILL ===================================================== -->
+<template id="topbar">
+  <b>KomaDirector</b><span class="muted">ep01-test ▾</span>
+  <div class="seg ws"><span data-ws="arrange">Arrange</span><span data-ws="fill">Fill</span><span data-ws="timeline">Timeline</span></div>
+  <span class="spacer"></span>
+  <span class="btn">↶ Undo</span>
+  <span class="m" data-fill-only>11</span><span class="btn" data-jobs>Jobs <span class="pill run">2 running</span> <span class="pill">3 queued</span></span>
+  <span class="btn">Plugins <span class="pill ok">● 6 ready</span> <span class="pill warn">1 offline</span></span>
+  <span class="btn" data-assistant>Assistant</span>
+  <span class="btn">⚙</span>
+</template>
+
+<template id="strip">
+  <div class="ph"><span><span class="m" data-fill-only>1</span>Cuts and gaps</span> <span>48 · 47</span></div>
+  <div class="strip">
+    <div class="cut"><div class="img"><span class="cap">c001</span></div><span>c001<br><span class="muted">3.0 s</span></span></div>
+    <div class="gap"><span class="pill ok">✓ 2</span><span>chosen</span></div>
+    <div class="cut"><div class="img"><span class="cap">c002</span></div><span>c002<br><span class="muted">2.0 s</span></span></div>
+    <div class="gap"><span class="pill run">⟳</span><div class="bar"><i style="width:40%"></i></div><span class="muted">40%</span></div>
+    <div class="cut"><div class="img"><span class="cap">c003</span></div><span>c003</span></div>
+    <div class="gap sel"><span class="m" data-fill-only>2</span><span class="pill">4 candidates</span><span class="pill">soft</span></div>
+    <div class="cut"><div class="img"><span class="cap">c004</span></div><span>c004</span></div>
+    <div class="gap"><span class="pill warn">hard</span><span class="muted">empty</span></div>
+    <div class="cut"><div class="img"><span class="cap">c005</span></div><span>c005</span></div>
+  </div>
+</template>
+
+<section class="screen on" id="s-fill">
+<div class="page">
+  <div class="app fill">
+    <div class="top" data-top="fill"></div>
+    <div class="left" data-strip></div>
+    <div class="center">
+      <div class="ph"><span><span class="m">3</span>Gap c003 → c004</span> <span><div class="seg"><span class="on">Side by side</span><span>Flip</span><span>Onion skin</span></div></span></div>
+      <div class="triptych">
+        <div><div class="img" style="height:272px"><span class="cap">A · c003</span></div><div class="label muted">A (cut before)</div></div>
+        <div><div class="img sel" style="height:272px"><span class="cap">Key k0001 · frame 18</span></div><div class="label">Accepted key in the gap</div></div>
+        <div><div class="img" style="height:272px"><span class="cap">B · c004</span></div><div class="label muted">B (cut after)</div></div>
+      </div>
+      <div class="ph"><span><span class="m">5</span>Candidates — staging area (this gap)</span> <span>4 candidates</span></div>
+      <div class="cands">
+        <div class="img"><span class="cap">1</span></div>
+        <div class="img sel"><span class="cap">2</span></div>
+        <div class="img"><span class="cap">3</span></div>
+        <div class="img chosen"><span class="cap">4 ★ kept</span></div>
+        <div style="display:flex;flex-direction:column;gap:var(--space-2);justify-content:center;margin-left:var(--space-3)">
+          <span class="btn primary">✓ Accept</span><span class="btn">✗ Discard</span><span class="btn">★ Keep</span>
+        </div>
+      </div>
+      <div class="row"><span class="m">6</span><b>Chosen sequence</b>
+        <div class="chosen-seq"><span class="muted">A →</span><div class="img"><span class="cap">r0_2</span></div><div class="img"><span class="cap">r1_0</span></div><span class="muted">→ B</span></div>
+        <span class="muted">← Earlier · → Later · × Remove</span></div>
+    </div>
+    <div class="right">
+      <div class="ph"><span>Intent</span><button class="btn" data-fill-view="fill-advanced">Advanced (Alt+A)</button></div>
+      <div class="field"><label>Description</label><div class="input area">She turns toward the door, reaches for the handle, and pauses.</div></div>
+      <div class="field"><label>Steps</label>
+        <div class="input">Turns toward the door · 25%</div>
+        <div class="input">Reaches for the handle · Key k0001 · frame 18 · 60%</div>
+        <div class="row"><span class="btn">Add step</span><span class="btn">Suggest steps</span></div>
+      </div>
+      <div class="field"><label>Camera</label><div class="input">Hold the wide shot</div></div>
+      <div class="field"><label>Keep</label><div class="input">The hall light</div></div>
+      <div class="field"><label>Avoid</label><div class="input">Camera shake</div></div>
+      <div class="field"><span class="btn">Save intent</span> <span class="btn primary">Generate ×4</span> <span class="btn">Preview</span></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>1. Fill — gap workbench (default)</h2>
+    <ol>
+      <li><b>Cut list</b> (virtual scrolling). Reads thumbnails only, from the core image endpoint.</li>
+      <li><b>Gaps are rows between cuts</b>: status (✓n chosen, progress %, n candidates, empty) and, if a classifier plugin is present, the boundary grade (continuous/soft/hard). Select several → batch generation.</li>
+      <li><b>Workbench</b>: the selected gap, with A | key or candidate | B in the side-by-side view. Flip and onion skin are also available.</li>
+      <li><b>Candidate staging area</b>: this gap's run results. Accept / discard / keep. <u>Never blocks</u> the screen (unlike Invoke's locking staging).</li>
+      <li><b>Chosen sequence</b>: a gap can hold several images in order (FR-9).</li>
+      <li><b>Intent</b>: write a description, add or review suggested steps, and link steps to timed keys. Camera, Keep and Avoid are optional.</li>
+      <li><b>Generate</b> and accept candidates directly from the author view.</li>
+      <li><b>Advanced</b>: open with the button or Alt+A for prompt editing, plugin settings and run history.</li>
+      <li><b>Global indicators</b>: job queue and plugin status are always visible.</li>
+    </ol>
+    <div class="d"><b>Design note:</b> three workspaces (Arrange / Fill / Timeline), Fill is the default. The cut list is vertical, on the left. A gap may hold several chosen images in order; one is the default. Dark and light themes, following the OS by default (switch in settings). Alt+A toggles the Fill panel.</div>
+  </div>
+</div>
+</section>
+
+<section class="screen" id="s-fill-advanced">
+<div class="page">
+  <div class="app fill">
+    <div class="top" data-top="fill"></div>
+    <div class="left" data-strip></div>
+    <div class="center">
+      <div class="ph"><span><span class="m">3</span>Gap c003 → c004</span> <span><div class="seg"><span class="on">Side by side</span><span>Flip</span><span>Onion skin</span></div></span></div>
+      <div class="triptych">
+        <div><div class="img" style="height:272px"><span class="cap">A · c003</span></div><div class="label muted">A (cut before)</div></div>
+        <div><div class="img sel" style="height:272px"><span class="cap">Candidate #2 (r1_1)</span></div><div class="label">Candidate being compared</div></div>
+        <div><div class="img" style="height:272px"><span class="cap">B · c004</span></div><div class="label muted">B (cut after)</div></div>
+      </div>
+      <div class="ph"><span><span class="m">5</span>Candidates — staging area (this gap)</span> <span>4 candidates</span></div>
+      <div class="cands">
+        <div class="img"><span class="cap">1</span></div>
+        <div class="img sel"><span class="cap">2</span></div>
+        <div class="img"><span class="cap">3</span></div>
+        <div class="img chosen"><span class="cap">4 ★ kept</span></div>
+        <div style="display:flex;flex-direction:column;gap:var(--space-2);justify-content:center;margin-left:var(--space-3)">
+          <span class="btn primary">✓ Accept</span><span class="btn">✗ Discard</span><span class="btn">★ Keep</span>
+        </div>
+      </div>
+      <div class="row"><span class="m">6</span><b>Chosen sequence</b>
+        <div class="chosen-seq"><span class="muted">A →</span><div class="img"><span class="cap">r0_2</span></div><div class="img"><span class="cap">r1_0</span></div><span class="muted">→ B</span></div>
+        <span class="muted">← Earlier · → Later · × Remove</span></div>
+    </div>
+    <div class="right">
+      <div class="ph"><span>Advanced</span><button class="btn" data-fill-view="fill">Back to intent (Alt+A)</button></div>
+      <div class="field"><label>Prompt</label><div class="input area">2people, black long hair woman, surprised expression, medium shot, living room…</div>
+        <div style="margin-top:var(--space-2);display:flex;gap:var(--space-2)"><span class="btn">✦ Draft with prompt.template ▾</span><span class="btn">Negative…</span></div></div>
+      <div class="field"><label>Generation plugin (role: generate)</label><div class="input">generate.example-sdxl @1.2 ▾ <span class="pill ok" style="float:right">ready</span></div></div>
+      <div class="field"><label><span class="m">8</span>Settings — generated from the plugin's JSON Schema</label>
+        <div class="grid2"><div><label>Steps</label><div class="input">28</div></div><div><label>Count</label><div class="input">4</div></div>
+          <div><label>Seed</label><div class="input">42 🎲</div></div><div><label>Device</label><div class="input">cuda ▾</div></div></div>
+        <label style="margin-top:var(--space-2)">Reference weight A → B</label><div class="slider"><i style="left:45%"></i></div>
+        <label>img2img strength</label><div class="slider"><i style="left:40%"></i></div></div>
+      <div class="hidden-note">Inputs for capabilities this plugin lacks (e.g. two_references) are hidden.</div>
+      <div class="field"><span class="btn primary" style="width:100%;justify-content:center;padding:var(--space-2)">Generate ×4</span>
+        <span class="btn">Preview</span>
+        <div style="margin-top:var(--space-2)" class="muted">Runs in the background · you can move to another gap</div></div>
+      <div class="ph"><span><span class="m">9</span>Run history (this gap)</span></div>
+      <div class="hist">
+        <div><span>r1 · example-sdxl@1.2 · seed 42</span><span class="muted">12.3 s ↺</span></div>
+        <div><span>r0 · example-sdxl@1.2 · seed 7</span><span class="muted">11.8 s ↺</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>Fill — Advanced</h2>
+    <ol>
+      <li><b>Cut list</b> (virtual scrolling). Reads thumbnails only, from the core image endpoint.</li>
+      <li><b>Gaps are rows between cuts</b>: status (✓n chosen, progress %, n candidates, empty) and, if a classifier plugin is present, the boundary grade (continuous/soft/hard). Select several → batch generation.</li>
+      <li><b>Workbench</b>: the selected gap, with A | key or candidate | B in the side-by-side view. Flip and onion skin are also available.</li>
+      <li><b>Candidate staging area</b>: this gap's run results. Accept / discard / keep. <u>Never blocks</u> the screen (unlike Invoke's locking staging).</li>
+      <li><b>Chosen sequence</b>: a gap can hold several images in order (FR-9).</li>
+      <li><b>Intent</b>: write a description, add or review suggested steps, and link steps to timed keys. Camera, Keep and Avoid are optional.</li>
+      <li><b>Generate</b> and accept candidates directly from the author view.</li>
+      <li><b>Advanced</b>: draft or edit the prompt, tune plugin settings from their schema, generate selected gaps in batch, or reuse settings from run history.</li>
+      <li><b>Global indicators</b>: job queue and plugin status are always visible.</li>
+    </ol>
+    <div class="d"><b>Design note:</b> three workspaces (Arrange / Fill / Timeline), Fill is the default. The cut list is vertical, on the left. A gap may hold several chosen images in order; one is the default. Dark and light themes, following the OS by default (switch in settings). Alt+A toggles the Fill panel.</div>
+  </div>
+</div>
+</section>
+
+<!-- ===================================================== 2. ARRANGE ===================================================== -->
+<section class="screen" id="s-arrange">
+<div class="page">
+  <div class="app arrange">
+    <div class="top" data-top="arrange"></div>
+    <div class="center" style="position:relative">
+      <div class="ph"><span><span class="m">1</span>All cuts — drag to reorder · Shift/Ctrl for multi-select</span>
+        <span><span class="m">2</span><span class="btn">＋ Import (folder, files, zip, drop)</span> <span class="btn">✂ Split pages… (segment)</span> <span class="btn">Import storyboard.json</span> &nbsp; Size ▬▬●▬</span></div>
+      <div class="agrid">
+        <div class="cell"><div class="img"><span class="cap">c001</span></div><div class="meta"><span>c001</span><span class="muted">p. 1</span></div></div>
+        <div class="cell"><div class="img sel"><span class="cap">c002</span></div><div class="meta"><span>c002</span><span class="pill">cleaned</span></div></div>
+        <div class="cell dragging"><div class="img"><span class="cap">c003 (dragging)</span></div><div class="meta"><span><span class="m">3</span>c003</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c004</span></div><div class="meta"><span>c004</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c005</span></div><div class="meta"><span>c005</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c006</span></div><div class="meta"><span>c006</span><span><span class="m">4</span><span class="pill warn">check split</span></span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c007</span></div><div class="meta"><span>c007</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c008</span></div><div class="meta"><span>c008</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c009</span></div><div class="meta"><span>c009</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c010</span></div><div class="meta"><span>c010</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c011</span></div><div class="meta"><span>c011</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c012</span></div><div class="meta"><span>c012</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c013</span></div><div class="meta"><span>c013</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c014</span></div><div class="meta"><span>c014</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c015</span></div><div class="meta"><span>c015</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c016</span></div><div class="meta"><span>c016</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c017</span></div><div class="meta"><span>c017</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c018</span></div><div class="meta"><span>c018</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c019</span></div><div class="meta"><span>c019</span></div></div>
+        <div class="cell"><div class="img"><span class="cap">c020</span></div><div class="meta"><span>c020</span></div></div>
+      </div>
+      <div class="dropline" style="left:709px;top:44px;height:200px"></div>
+    </div>
+    <div class="right">
+      <div class="ph">Selected cut — c002</div>
+      <div style="padding:var(--space-3)"><div class="img" style="height:300px"><span class="cap">c002 (512 px)</span></div></div>
+      <div class="field"><label>Source</label><div class="input">cuts/c002.png · 2481×3503</div></div>
+      <div class="field"><label><span class="m">5</span>Preprocessing (role: preprocess) — source kept intact</label>
+        <div class="hist"><div><span>☑ preprocess.bubbles-heuristic</span><span class="muted">done</span></div>
+          <div><span>☐ Crop / align</span><span class="muted">—</span></div></div>
+        <div style="margin-top:var(--space-2);display:flex;gap:var(--space-2)"><span class="btn">＋ Add step</span><span class="btn">Source ⇄ result</span></div></div>
+      <div class="field"><label>Actions</label><div style="display:flex;gap:var(--space-2);flex-wrap:wrap"><span class="btn">Duplicate</span><span class="btn">Delete</span><span class="btn">Edit split… (page view)</span></div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>2. Arrange — cut grid</h2>
+    <ol>
+      <li><b>Large grid</b> of all cuts (virtual grid, thumbnail sizes only). The size slider picks the 128/256/512 tier.</li>
+      <li><b>Import</b>: folder, files, drag and drop, zip (FR-1). Split manga pages with a <code>segment</code> plugin (FR-3). Import pipeline JSON (FR-5).</li>
+      <li><b>Drag to reorder</b>, drop indicator line, multi-item moves (FR-2). dnd-kit overlay pattern.</li>
+      <li><b>Badges</b> set by plugins, e.g. "check split" when segmentation confidence is low.</li>
+      <li><b>Per-cut preprocessing</b> steps. The source is never changed; results go to <code>derived/</code> (FR-11).</li>
+      <li><b>Page view</b> (Edit split…): the source page with the cut polygons on top, corrected in place.</li>
+    </ol>
+    <div class="d"><b>Design note:</b> split editing is a page view mode inside Arrange, not a separate screen or workspace.</div>
+  </div>
+</div>
+</section>
+
+<!-- ===================================================== 3. TIMELINE ===================================================== -->
+<section class="screen" id="s-timeline">
+<div class="page">
+  <div class="app timeline">
+    <div class="top" data-top="timeline"></div>
+    <div class="left rail" title="Cut list, collapsed by default here"><span class="btn">»</span><span class="lbl">Cuts</span></div>
+    <div class="center">
+      <div class="ph"><span><span class="m">1</span>Preview</span> <span><div class="seg"><span class="on">Fast (on screen)</span><span>Accurate (low-res render)</span></div></span></div>
+      <div style="flex:1;display:flex;align-items:center;justify-content:center;background:#2b2b2b">
+        <div class="img" style="width:230px;height:400px;background-color:#ddd"><span class="cap">9:16 preview · 00:00:27</span></div>
+      </div>
+      <div class="row" style="justify-content:center;border-top:1px solid var(--soft)"><span class="btn">⏮</span><span class="btn">◀◀</span><span class="btn primary">▶ Space</span><span class="btn">▶▶</span><span class="btn">⏭</span><span class="muted">Loop selection ☐</span></div>
+    </div>
+    <div class="right">
+      <div class="ph"><span><span class="m">4</span>Item — c003</span></div>
+      <div class="field"><label>Duration</label><div class="grid2"><div class="input">60 frames</div><div class="input">2.00 s</div></div></div>
+      <div class="field"><label>Motion</label><div class="seg"><span>static</span><span>zoom_in</span><span class="on">pan_rtl</span><span>tilt_down</span></div></div>
+      <div class="field"><label>Focus</label><div class="img" style="height:60px"><span class="cap">Click to set focus ◎</span></div></div>
+      <div class="field grid2"><div><label>Transition to next</label><div class="seg"><span class="on">cut</span><span>fade</span></div></div>
+        <div><label>Shake</label><div class="input">off ▾</div></div></div>
+      <div class="ph"><span><span class="m">5</span>Export (role: render)</span></div>
+      <div class="field"><div class="grid2"><div><label>Plugin</label><div class="input">render.example ▾</div></div><div><label>Size</label><div class="input">1080×1920 ▾</div></div>
+        <div><label>FPS</label><div class="input">30</div></div><div><label>Range</label><div class="input">all ▾</div></div></div>
+        <span class="btn primary" style="margin-top:var(--space-3);width:100%;justify-content:center;padding:var(--space-2)">Render video</span></div>
+      <div class="field">Render succeeded <span class="btn">Save video as…</span></div>
+    </div>
+    <div class="bottom" style="position:relative">
+      <div class="ph"><span><span class="m">2</span>Timeline</span> <span><span class="m">6</span>⇤ Build from cuts and chosen gaps · Zoom ▬▬●▬ · Fit ☑</span></div>
+      <div class="ruler"><span>0s</span><span>5s</span><span>10s</span><span>15s</span><span>20s</span><span>25s</span><span>30s</span><span>35s</span></div>
+      <div class="track"><div class="tname">Main</div><div class="lane">
+        <div class="clip" style="width:180px">c001<span class="mo">zoom_in · 3.0s</span></div><div class="tr"></div>
+        <div class="clip gapimg" style="width:50px">r0_2</div><div class="clip gapimg" style="width:50px">r1_0</div>
+        <div class="clip" style="width:120px">c002<span class="mo">static</span></div>
+        <div class="clip video" style="width:90px"><span class="m">3</span>clip g2<span class="mo">video clip</span></div>
+        <div class="clip sel" style="width:150px">c003<span class="mo">pan_rtl · 2.0s</span></div><div class="tr"></div>
+        <div class="clip" style="width:130px">c004</div><div class="clip" style="width:160px">c005</div><div class="clip" style="width:100px">…</div>
+        <div class="playhead"></div></div></div>
+      <div class="track empty" style="height:40px"><div class="tname">Audio</div><div class="lane">Second-phase scope (FR-18)</div></div>
+      <div class="track empty" style="height:40px"><div class="tname">Subtitles</div><div class="lane">Second-phase scope (FR-18)</div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>3. Timeline — editing and export</h2>
+    <ol>
+      <li><b>Preview</b> (FR-16). Fast: drawn on screen from thumbnails. Accurate: plays the result of a low-resolution render job from the render plugin.</li>
+      <li><b>Timeline</b>: item width ∝ duration (like Storyboard Pro's timeline view). Auto-building from cuts + chosen gap images uses the storyboard presets.</li>
+      <li><b>Item types</b>: cut (grey), gap image (blue), gap video clip from a <code>motion</code> plugin (purple, FR-15). Hatched blocks are transitions.</li>
+      <li><b>Item properties</b>: duration, motion, focus, transition, shake (FR-14) — the same fields as the existing Storyboard contract.</li>
+      <li><b>Export</b> with the chosen render plugin and settings (FR-17). After the render job succeeds, <b>Save video as…</b> uses the video's actual extension and saves to the exact path chosen in the picker.</li>
+      <li>Audio/subtitle tracks are placeholders for second-phase scope (FR-18).</li>
+    </ol>
+    <div class="d"><b>Design note:</b> both preview modes: fast (drawn in the UI, for scrubbing) and accurate (a low-resolution render job, planned). The cut list is collapsible here and collapsed by default (the rail on the left).</div>
+  </div>
+</div>
+</section>
+
+<!-- ===================================================== 4. MASK ===================================================== -->
+<section class="screen" id="s-mask">
+<div class="page">
+  <div class="app">
+    <div class="top" data-top="fill"></div>
+    <div class="left" data-strip></div>
+    <div class="center"><div class="ph">Gap c003 → c004</div></div>
+    <div class="right"><div class="ph">Properties</div></div>
+    <div class="bottom"><div class="ph">Timeline</div></div>
+    <div class="overlay">
+      <div class="modal">
+        <div class="mtop"><b>Regenerate with mask</b><span class="muted">Candidate #2 (r1_1) · gap c003 → c004</span><span class="spacer"></span>
+          <div class="seg"><span class="on">Candidate</span><span>A</span><span>B</span></div><span class="muted">Overlay reference ☐</span></div>
+        <div class="tools">
+          <span class="m">1</span><div class="tool on">Brush</div><div class="tool">Eraser</div><div class="tool">Lasso</div><div class="tool">Fill</div><div class="tool">Invert</div><div class="tool">Clear</div>
+          <div style="margin-top:var(--space-3);font-size:var(--text-xs)">Size</div><div class="slider" style="width:40px"><i style="left:30%"></i></div>
+        </div>
+        <div class="canvas"><div class="img"><span class="cap"><span class="m">2</span>Candidate (one full-size image)</span></div>
+          <div class="mask" style="width:120px;height:90px;left:calc(50% - 20px);top:180px"></div>
+          <div class="mask" style="width:70px;height:60px;left:calc(50% - 120px);top:420px"></div></div>
+        <div class="mside">
+          <div class="ph"><span><span class="m">3</span>Regenerate masked area</span></div>
+          <div class="field"><label>Prompt (masked area)</label><div class="input area">surprised face, open mouth…</div></div>
+          <div class="field"><label>Plugin</label><div class="input">generate.example-sdxl ▾ <span class="pill ok">mask ✓</span></div></div>
+          <div class="field"><div class="grid2"><div><label>Count</label><div class="input">4</div></div><div><label>Seed</label><div class="input">42</div></div></div>
+            <label style="margin-top:var(--space-2)">Feather mask edge</label><div class="slider"><i style="left:25%"></i></div></div>
+          <div class="hidden-note">Only plugins with the <code>mask</code> capability are listed.</div>
+        </div>
+        <div class="mbot"><span class="muted">Undo stores changed regions only · single-channel mask</span><span class="spacer"></span><span class="btn">Cancel (Esc)</span><span class="m">4</span><span class="btn primary">Regenerate 4 → staging area</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>4. Mask editor (overlay on the Fill screen)</h2>
+    <ol>
+      <li><b>Tools</b>: brush, eraser, lasso, fill, invert. Plain <code>&lt;canvas&gt;</code> + an off-screen single-channel mask (FR-10).</li>
+      <li><b>Canvas</b>: only one full-size image. Switch to A/B for reference while painting. Memory rule: released on close.</li>
+      <li><b>Regenerate panel</b>: only plugins with the <code>mask</code> capability. Settings inputs are the same as the Properties panel.</li>
+      <li>Results arrive as a new run in the same gap's <b>candidate staging area</b>.</li>
+    </ol>
+    <div class="d"><b>Design note:</b> an overlay on the Fill screen.</div>
+  </div>
+</div>
+</section>
+
+<!-- ===================================================== 5. JOBS ===================================================== -->
+<section class="screen" id="s-jobs">
+<div class="page">
+  <div class="app">
+    <div class="top" data-top="fill"></div>
+    <div class="left" data-strip></div>
+    <div class="center"><div class="ph">Gap c003 → c004</div></div>
+    <div class="right"><div class="ph">Properties</div></div>
+    <div class="bottom"><div class="ph">Timeline</div></div>
+    <div class="drawer">
+      <div class="ph"><span><span class="m">1</span>Jobs</span> <span><span class="m">2</span><span class="btn">Pause queue</span> <span class="btn">Clear finished</span></span></div>
+      <div class="job"><b>generate · gap c002→c003</b><span class="btn">Cancel</span><span class="muted">example-sdxl@1.2 · 4 images · step 11/28</span><span class="muted">40%</span><div class="bar"><i style="width:40%"></i></div></div>
+      <div class="job"><b>preprocess · c014–c020</b><span class="btn">Cancel</span><span class="muted">bubbles-heuristic · 3/7</span><span class="muted">43%</span><div class="bar"><i style="width:43%"></i></div></div>
+      <div class="job"><b>generate · gap c005→c006</b><span class="btn">✕</span><span class="muted">queued</span><span></span></div>
+      <div class="job"><b>generate · gap c006→c007</b><span class="btn">✕</span><span class="muted">queued</span><span></span></div>
+      <div class="job"><b>render · low-res preview</b><span class="btn">✕</span><span class="muted">queued</span><span></span></div>
+      <div class="job" style="background:#fff4f4"><b><span class="m">3</span>generate · gap c009→c010</b><span class="btn">Retry</span><span style="color:#c33">Failed: plugin offline (connection refused)</span><span class="btn">Log</span></div>
+      <div class="job"><b>thumbnails · 48 cuts</b><span class="pill ok">done</span><span class="muted">2.1 s</span><span></span></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>5. Job queue (drawer)</h2>
+    <ol>
+      <li>Opened from the <b>Jobs</b> button in the top bar. Generation, preprocessing and rendering are all core jobs that send progress events (WebSocket).</li>
+      <li>Per-job <b>cancel</b> and queue pause. The UI never freezes waiting on a job.</li>
+      <li><b>Failures</b> are shown with the plugin's error (no silent fallback) and can be retried. A failure never corrupts the project.</li>
+    </ol>
+    <div class="d"><b>Design note:</b> concurrency is per resource pool in the core: GPU 1, CPU 2, remote 4.</div>
+  </div>
+</div>
+</section>
+
+<!-- ===================================================== 6. ASSISTANT ===================================================== -->
+<section class="screen" id="s-assistant">
+<div class="page">
+  <div class="app">
+    <div class="top" data-top="fill"></div>
+    <div class="left" data-strip></div>
+    <div class="center"><div class="ph">Gap c003 → c004 <span class="muted">(selected by the agent)</span></div></div>
+    <div class="right"><div class="ph">Properties</div></div>
+    <div class="bottom"><div class="ph">Timeline</div></div>
+    <div class="drawer">
+      <div class="ph"><span><span class="m">1</span>Assistant <span class="muted">Claude Code (ACP) 0.115</span></span> <span><span class="btn">Stop agent</span> <span class="btn">✕</span></span></div>
+      <div class="ph" style="justify-content:flex-start;gap:var(--space-3)"><span class="pill run">working</span><span><span class="m">4</span>☐ Auto-approve changes</span></div>
+      <div class="chat">
+        <div class="user">Draft prompts for the empty gaps, then generate 4 candidates for c003 → c004.</div>
+        <div>Reading the project. Two gaps have no prompt: c003 → c004 and c004 → c005.</div>
+        <div class="card"><span class="m">2</span><span class="muted">COMPLETED</span> get_project <span class="muted">(komadirector)</span></div>
+        <div class="card"><span class="muted">COMPLETED</span> select_gap c003 → c004 <span class="muted">(the Fill view follows)</span></div>
+        <div class="card ask"><span class="m">3</span><b>Change the project:</b> draft_gap_prompt<div class="muted">{"after": "c003", "before": "c004", "plugin": "prompt.template"}</div><span class="btn">Allow</span> <span class="btn">Deny</span></div>
+        <div class="card ask"><b>The agent asks to run:</b> Run shell command<div class="muted">{"command": "ls ~/Pictures"}</div><span class="btn">Allow</span> <span class="btn">Deny</span></div>
+      </div>
+      <div class="chatin"><span class="box">Message the agent (Enter to send)</span><span class="btn">Stop turn</span></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>6. Assistant (drawer)</h2>
+    <ol>
+      <li>Opened from the <b>Assistant</b> button in the top bar. Presets for Antigravity, Claude Code and Codex, or any other agent that speaks the <b>Agent Client Protocol</b> (ACP) as a custom command (an app setting); and it runs on this computer with the user's own login or key. The header shows the agent's name and version.</li>
+      <li>The agent works through the app's tools (MCP): read the project, select a gap, switch workspace or compare mode, write or draft prompts, generate and choose candidates. Each call is a card; the workspace follows what the agent selects.</li>
+      <li>Changes to the project wait for <b>Allow / Deny</b>. The agent's own requests (shell, files, web) are always asked, and the app offers it no file system or terminal access.</li>
+      <li>Auto-approve skips the question for the app's change tools only. <b>Stop turn</b> cancels the current answer; <b>Stop agent</b> ends the session.</li>
+    </ol>
+    <div class="d"><b>Design note:</b> the core is the ACP client and gives the agent a limited token: no delete or discard tools.</div>
+  </div>
+</div>
+</section>
+
+<script>
+(() => {
+  // Fill shared fragments. (Do not name a global "top": it clashes with window.top.)
+  const topHtml = document.getElementById("topbar").innerHTML;
+  const stripHtml = document.getElementById("strip").innerHTML;
+  document.querySelectorAll("[data-top]").forEach((el) => {
+    el.innerHTML = topHtml;
+    el.querySelector(`[data-ws="${el.dataset.top}"]`)?.classList.add("on");
+  });
+  document.querySelectorAll("[data-strip]").forEach((el) => (el.innerHTML = stripHtml));
+  // Markers inside shared fragments only belong to the Fill screen's notes.
+  document.querySelectorAll(".screen:not(#s-fill) [data-fill-only]").forEach((m) => m.remove());
+  // Tabs (and the workspace switcher / Jobs button inside the wireframes).
+  const show = (s) => {
+    document.querySelectorAll(".screen").forEach((x) => x.classList.toggle("on", x.id === "s-" + s));
+    document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.s === s));
+    history.replaceState(null, "", "#" + s);
+  };
+  document.getElementById("tabs").addEventListener("click", (e) => e.target.dataset.s && show(e.target.dataset.s));
+  document.addEventListener("click", (e) => {
+    const fillView = e.target.closest("[data-fill-view]");
+    if (fillView) show(fillView.dataset.fillView);
+    const ws = e.target.closest("[data-ws]");
+    if (ws) show(ws.dataset.ws);
+    if (e.target.closest("[data-jobs]")) show("jobs");
+    if (e.target.closest("[data-assistant]")) show("assistant");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat || e.code !== "KeyA") return;
+    const active = document.querySelector(".screen.on")?.id;
+    if (active !== "s-fill" && active !== "s-fill-advanced") return;
+    e.preventDefault();
+    show(active === "s-fill" ? "fill-advanced" : "fill");
+  });
+  if (location.hash) show(location.hash.slice(1));
+})();
+</script>
+</body>
+</html>

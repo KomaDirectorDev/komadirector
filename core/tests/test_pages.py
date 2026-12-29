@@ -1,0 +1,605 @@
+"""Tests for segmented page import and polygon split editing (FR-3)."""
+
+from __future__ import annotations
+
+import shutil
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
+from pydantic import ValidationError
+
+from komadirector import project as pj
+from komadirector.api import ApiConfig, create_app
+from komadirector.project import cuts as cut_ops
+from komadirector.project import gaps as gap_ops
+from komadirector.project import pages as page_ops
+from komadirector.project.timeline import build_timeline
+
+TOKEN = "t"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+pytest.importorskip("komadirector_fake")
+from komadirector_fake.sample import CUT_BOXES, draw_page  # noqa: E402
+
+
+def _make_page_image(path: Path, size: tuple[int, int] = (400, 600)) -> Path:
+    img = Image.new("RGB", size, (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((20, 20, 180, 280), fill=(200, 120, 100), outline=(0, 0, 0), width=3)
+    draw.rectangle((220, 20, 380, 280), fill=(100, 150, 210), outline=(0, 0, 0), width=3)
+    draw.rectangle((20, 320, 380, 580), fill=(90, 190, 120), outline=(0, 0, 0), width=3)
+    img.save(path, format="PNG")
+    return path
+
+
+# ------------------------------------------------------------------ unit tests
+
+
+def test_import_page_copies_and_records_dimensions(tmp_path: Path) -> None:
+    op = pj.create(tmp_path / "proj")
+    src = _make_page_image(tmp_path / "manga_p1.png", (400, 600))
+    page = page_ops.import_page(op, src)
+    assert page.id == "p001"
+    assert page.src == "pages/p001.png"
+    assert page.name == "manga_p1.png"
+    assert (page.width, page.height) == (400, 600)
+    assert op.resolve(page.src).is_file()
+    assert pj.open_project(op.folder).project.pages == [page]
+
+
+def test_import_page_rejects_bad_input(tmp_path: Path) -> None:
+    op = pj.create(tmp_path / "proj")
+    with pytest.raises(page_ops.PageError, match="not a file"):
+        page_ops.import_page(op, tmp_path / "missing.png")
+    bad = tmp_path / "not_an_image.png"
+    bad.write_bytes(b"hello world")
+    with pytest.raises(page_ops.PageError, match="not a png"):
+        page_ops.import_page(op, bad)
+    assert op.project.pages == []
+    assert list((op.folder / "pages").iterdir()) == []
+
+
+def test_polygons_from_segment_data_handles_boxes_and_normalized_polygons() -> None:
+    data = {
+        "cuts": [
+            {"file": "cut_01.png", "box": [10, 20, 100, 50]},
+            {
+                "file": "cut_02.png",
+                "box": [100, 100, 200, 100],
+                "polygon": [[0.0, 0.0], [1.0, 0.25], [1.0, 1.0], [0.0, 0.75]],
+            },
+            {
+                "file": "cut_03.png",
+                "polygon": [[10, 10], [80, 10], [60, 90]],
+            },
+        ]
+    }
+    polys = page_ops.polygons_from_segment_data(data, 400, 600)
+    assert len(polys) == 3
+    assert polys[0] == [(10.0, 20.0), (110.0, 20.0), (110.0, 70.0), (10.0, 70.0)]
+    assert polys[1][0] == (100.0, 100.0)
+    assert polys[1][1] == (299.0, 124.75)
+    assert polys[2] == [(10.0, 10.0), (80.0, 10.0), (60.0, 90.0)]
+
+
+def test_apply_splits_crops_slanted_polygon_and_preserves_unchanged_cuts(tmp_path: Path) -> None:
+    op = pj.create(tmp_path / "proj")
+    src = _make_page_image(tmp_path / "p1.png", (400, 600))
+    page = page_ops.import_page(op, src)
+
+    poly_a = [(220.0, 20.0), (380.0, 20.0), (380.0, 280.0), (220.0, 280.0)]
+    poly_b = [(20.0, 20.0), (180.0, 20.0), (180.0, 280.0), (20.0, 280.0)]
+    poly_c = [(20.0, 320.0), (380.0, 320.0), (380.0, 580.0), (20.0, 580.0)]
+    updated, cuts = page_ops.apply_splits(op, page.id, [poly_a, poly_b, poly_c])
+    assert [c.id for c in cuts] == ["c001", "c002", "c003"]
+    assert [s.cut_id for s in updated.splits] == ["c001", "c002", "c003"]
+
+    # Attach a prompt on the gap c001->c002 so we can verify unchanged cuts keep their gaps.
+    gap_ops.set_prompt(op, "c001", "c002", "keep this prompt")
+
+    # Fix split 3 into a slanted triangle; the first two splits stay untouched.
+    slanted = [(20.0, 320.0), (380.0, 320.0), (380.0, 580.0)]
+    updated2, cuts2 = page_ops.apply_splits(op, page.id, [poly_a, poly_b, slanted])
+    assert [c.id for c in cuts2] == ["c001", "c002", "c004"]
+    assert [c.id for c in op.project.cuts] == ["c001", "c002", "c004"]
+    assert [s.cut_id for s in updated2.splits] == ["c001", "c002", "c004"]
+    assert op.project.gaps[0].prompt.text == "keep this prompt"
+
+    # The slanted crop masks pixels outside the triangle to white.
+    with Image.open(op.resolve(cuts2[2].src)) as im:
+        assert im.size == (360, 260)
+        # Bottom-left corner (5, 250) is outside the upper-right triangle -> white
+        assert im.getpixel((5, 250)) == (255, 255, 255)
+        # Upper-right interior (300, 40) is inside the green panel -> non-white
+        assert im.getpixel((300, 40)) != (255, 255, 255)
+
+
+def test_apply_splits_replaces_the_untouched_blank_cut(tmp_path: Path) -> None:
+    op = pj.create(tmp_path / "proj")
+    cut_ops.add_blank_cut(op)  # a new project's blank cut
+    page = page_ops.import_page(op, _make_page_image(tmp_path / "p1.png", (400, 600)))
+    assert [c.id for c in op.project.cuts] == ["c000"]  # importing the page alone keeps it
+    poly = [(20.0, 20.0), (180.0, 20.0), (180.0, 280.0), (20.0, 280.0)]
+    _, cuts = page_ops.apply_splits(op, page.id, [poly], insert_index=1)
+    assert [c.id for c in op.project.cuts] == [c.id for c in cuts] == ["c001"]
+
+
+def test_removing_a_page_split_retimes_surviving_timeline_items(tmp_path: Path) -> None:
+    op = pj.create(tmp_path / "project")
+    page = page_ops.import_page(op, _make_page_image(tmp_path / "page.png"))
+    top = [(20.0, 20.0), (180.0, 20.0), (180.0, 280.0), (20.0, 280.0)]
+    middle = [(220.0, 20.0), (380.0, 20.0), (380.0, 280.0), (220.0, 280.0)]
+    bottom = [(20.0, 320.0), (380.0, 320.0), (380.0, 580.0), (20.0, 580.0)]
+    _, (first, _, last) = page_ops.apply_splits(op, page.id, [top, middle, bottom])
+    build_timeline(op)
+
+    page_ops.apply_splits(op, page.id, [top, bottom])
+
+    reopened = pj.open_project(op.folder)
+    assert [item.ref for item in reopened.project.timeline] == [first.id, last.id]
+    assert reopened.project.timeline[1].time_frames == reopened.project.timeline[0].duration_frames
+
+
+def test_apply_splits_with_cut_ids_preserves_cut_and_attached_work(tmp_path: Path) -> None:
+    op = pj.create(tmp_path / "proj")
+    page = page_ops.import_page(op, _make_page_image(tmp_path / "p1.png", (400, 600)))
+    poly_a = [(220.0, 20.0), (380.0, 20.0), (380.0, 280.0), (220.0, 280.0)]
+    poly_b = [(20.0, 20.0), (180.0, 20.0), (180.0, 280.0), (20.0, 280.0)]
+    _, cuts = page_ops.apply_splits(op, page.id, [poly_a, poly_b])
+    old_src = cuts[0].src
+    gap_ops.set_prompt(op, "c001", "c002", "must survive vertex edit")
+    op.project.cuts[0].derived = "derived/c001_clean.png"
+    op.project.timeline.append(pj.TimelineItem(ref="c001", duration_frames=30))
+    op.save()
+
+    # Move a vertex on cut c001 while passing cut_ids: c001 keeps its id, gap, derived, timeline.
+    moved_a = [(225.0, 25.0), (380.0, 20.0), (380.0, 280.0), (220.0, 280.0)]
+    updated, cuts2 = page_ops.apply_splits(op, page.id, [moved_a, poly_b], cut_ids=["c001", "c002"])
+    assert [c.id for c in cuts2] == ["c001", "c002"]
+    assert cuts2[0].src != old_src  # freshly cropped file, original untouched
+    assert op.resolve(old_src).is_file()
+    assert cuts2[0].derived == "derived/c001_clean.png"
+    assert op.project.gaps[0].prompt.text == "must survive vertex edit"
+    assert op.project.timeline[0].ref == "c001"
+    assert [s.cut_id for s in updated.splits] == ["c001", "c002"]
+
+
+def test_apply_splits_preserves_alpha_on_transparent_pages(tmp_path: Path) -> None:
+    op = pj.create(tmp_path / "proj")
+    rgba_path = tmp_path / "transparent.png"
+    im = Image.new("RGBA", (200, 200), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(im)
+    draw.rectangle((10, 10, 190, 190), fill=(80, 120, 200, 180))
+    im.save(rgba_path, format="PNG")
+
+    page = page_ops.import_page(op, rgba_path)
+    rect = [(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)]
+    slanted = [(10.0, 10.0), (190.0, 10.0), (190.0, 190.0)]
+    _, cuts = page_ops.apply_splits(op, page.id, [rect, slanted])
+
+    with Image.open(op.resolve(cuts[0].src)) as rect_out:
+        assert rect_out.mode == "RGBA"
+        assert rect_out.getpixel((0, 0)) == (0, 0, 0, 0)
+        assert rect_out.getpixel((100, 100)) == (80, 120, 200, 180)
+    with Image.open(op.resolve(cuts[1].src)) as slant_out:
+        assert slant_out.mode == "RGBA"
+        assert slant_out.getpixel((5, 175)) == (0, 0, 0, 0)
+        assert slant_out.getpixel((150, 20)) == (80, 120, 200, 180)
+
+
+def test_deleting_cut_clears_split_cut_id_and_project_survives_move(tmp_path: Path) -> None:
+    op = pj.create(tmp_path / "before")
+    page = page_ops.import_page(op, _make_page_image(tmp_path / "p1.png"))
+    poly_a = [(20.0, 20.0), (180.0, 20.0), (180.0, 280.0), (20.0, 280.0)]
+    poly_b = [(220.0, 20.0), (380.0, 20.0), (380.0, 280.0), (220.0, 280.0)]
+    page_ops.apply_splits(op, page.id, [poly_a, poly_b])
+
+    cut_ops.delete(op, ["c001"])
+    assert [c.id for c in op.project.cuts] == ["c002"]
+    # Split outline stays on the page with cut_id cleared to None.
+    assert len(op.project.pages[0].splits) == 2
+    assert [s.cut_id for s in op.project.pages[0].splits] == [None, "c002"]
+
+    moved = tmp_path / "elsewhere" / "proj"
+    moved.parent.mkdir(parents=True)
+    shutil.move(str(op.folder), str(moved))
+    reopened = pj.open_project(moved)
+    assert reopened.project.pages[0].src == "pages/p001.png"
+    assert reopened.resolve(reopened.project.pages[0].src).is_file()
+
+
+def test_page_model_validates_split_references_and_bounds() -> None:
+    with pytest.raises(ValidationError, match="unknown cut"):
+        pj.Project(
+            version=5,
+            pages=[
+                pj.Page(
+                    id="p001",
+                    src="pages/p001.png",
+                    width=100,
+                    height=100,
+                    splits=[pj.PageSplit(polygon=[[0, 0], [10, 0], [10, 10]], cut_id="c999")],
+                )
+            ],
+        )
+    with pytest.raises(ValidationError, match="outside 100x100"):
+        pj.Project(
+            version=5,
+            pages=[
+                pj.Page(
+                    id="p001",
+                    src="pages/p001.png",
+                    width=100,
+                    height=100,
+                    splits=[pj.PageSplit(polygon=[[0, 0], [120, 0], [10, 10]])],
+                )
+            ],
+        )
+
+
+# ------------------------------------------------------------------ API integration
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    with TestClient(create_app(ApiConfig(token=TOKEN, allowed_hosts=["testserver"]))) as c:
+        yield c
+
+
+def _call(client: TestClient, method: str, url: str, body: Any = None) -> Any:
+    r = client.request(method, url, json=body, headers=AUTH)
+    assert r.status_code == 200, f"{method} {url}: {r.status_code} {r.text}"
+    return r.json()
+
+
+def _wait_job(
+    client: TestClient, plugin_id: str, job_input: dict[str, Any], settings: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"pluginId": plugin_id, "input": job_input}
+    if settings is not None:
+        body["settings"] = settings
+    submitted = _call(client, "POST", "/jobs", body)
+    deadline = time.monotonic() + 30
+    while True:
+        info: dict[str, Any] = _call(client, "GET", f"/jobs/{submitted['id']}")
+        if info["state"] in ("succeeded", "failed", "cancelled"):
+            assert info["state"] == "succeeded", info["error"]
+            return info
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def test_api_segment_page_and_fix_wrong_split(client: TestClient, tmp_path: Path) -> None:
+    folder = tmp_path / "proj"
+    _call(client, "POST", "/project/create", {"folder": str(folder)})
+    page_file = tmp_path / "synthetic_page.png"
+    draw_page().save(page_file)
+
+    imported = _call(client, "POST", "/pages/import", {"path": str(page_file)})
+    page = imported["page"]
+    assert page["id"] == "p001"
+    assert page["src"] == "pages/p001.png"
+    assert (page["width"], page["height"]) == (600, 900)
+
+    # Source page is servable through the size-aware image endpoint.
+    img_resp = client.get(f"/img/file/{page['src']}?w=256&token={TOKEN}")
+    assert img_resp.status_code == 200
+
+    # Run segment.fake-gutters on the imported page and load its splits.
+    seg = _wait_job(client, "segment.fake-gutters", {"page": page["src"]})
+    applied = _call(client, "POST", f"/pages/{page['id']}/splits/from-run", {"runId": seg["id"]})
+    assert len(applied["cuts"]) == len(CUT_BOXES)
+    assert len(applied["page"]["splits"]) == len(CUT_BOXES)
+    assert applied["page"]["plugin"] == "segment.fake-gutters@1.0.0"
+
+    # apply=False is refused while the page already has applied cuts (prevents orphaned cuts).
+    refused_unapply = client.post(
+        f"/pages/{page['id']}/splits/from-run",
+        json={"runId": seg["id"], "apply": False},
+        headers=AUTH,
+    )
+    assert refused_unapply.status_code == 400
+    assert "already has applied cuts" in refused_unapply.json()["error"]["message"]
+
+    # Importing a second page and applying page 1's segment run to page 2 is rejected.
+    page2_file = _make_page_image(tmp_path / "page2.png", (400, 600))
+    page2 = _call(client, "POST", "/pages/import", {"path": str(page2_file)})["page"]
+    wrong_page = client.post(
+        f"/pages/{page2['id']}/splits/from-run",
+        json={"runId": seg["id"]},
+        headers=AUTH,
+    )
+    assert wrong_page.status_code == 400
+    assert "was made for" in wrong_page.json()["error"]["message"]
+
+    # An empty segment run (e.g. blank white page) is refused rather than wiping existing cuts.
+    blank_file = tmp_path / "blank.png"
+    Image.new("RGB", (300, 300), (255, 255, 255)).save(blank_file, format="PNG")
+    blank_page = _call(client, "POST", "/pages/import", {"path": str(blank_file)})["page"]
+    empty_seg = _wait_job(client, "segment.fake-gutters", {"page": blank_page["src"]})
+    refused_empty = client.post(
+        f"/pages/{blank_page['id']}/splits/from-run",
+        json={"runId": empty_seg["id"]},
+        headers=AUTH,
+    )
+    assert refused_empty.status_code == 400
+    assert "no cut polygons" in refused_empty.json()["error"]["message"]
+
+    # Simulate user fixing a wrong split: merge the last two cuts into one big panel.
+    polys = [s["polygon"] for s in applied["page"]["splits"]]
+    fixed_polys = [
+        polys[0],
+        polys[1],
+        [[30.0, 300.0], [570.0, 300.0], [570.0, 870.0], [30.0, 870.0]],
+    ]
+    edited = _call(
+        client,
+        "PUT",
+        f"/pages/{page['id']}/splits",
+        {
+            "polygons": fixed_polys,
+            "cutIds": [applied["cuts"][0]["id"], applied["cuts"][1]["id"], applied["cuts"][2]["id"]],
+        },
+    )
+    assert len(edited["cuts"]) == 3
+    # First two unchanged cuts and the edited third cut all kept their IDs.
+    assert edited["cuts"][0]["id"] == applied["cuts"][0]["id"]
+    assert edited["cuts"][1]["id"] == applied["cuts"][1]["id"]
+    assert edited["cuts"][2]["id"] == applied["cuts"][2]["id"]
+    assert edited["cuts"][2]["src"] != applied["cuts"][2]["src"]
+    with Image.open(folder / edited["cuts"][2]["src"]) as merged_im:
+        assert merged_im.size == (540, 570)
+
+
+def test_fake_gutters_applies_exif_orientation(client: TestClient, tmp_path: Path) -> None:
+    folder = tmp_path / "proj"
+    _call(client, "POST", "/project/create", {"folder": str(folder)})
+    # Draw upright 600x900 page, rotate 90 deg CCW (raw 900x600), and tag EXIF Orientation=6 (rotate 90 CW).
+    upright = draw_page()
+    raw = upright.rotate(90, expand=True)
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    rotated_jpg = tmp_path / "rotated.jpg"
+    raw.save(rotated_jpg, format="JPEG", quality=95, exif=exif.tobytes())
+
+    page = _call(client, "POST", "/pages/import", {"path": str(rotated_jpg)})["page"]
+    assert (page["width"], page["height"]) == (600, 900)
+    seg = _wait_job(client, "segment.fake-gutters", {"page": page["src"]})
+    applied = _call(client, "POST", f"/pages/{page['id']}/splits/from-run", {"runId": seg["id"]})
+    assert len(applied["cuts"]) == len(CUT_BOXES)
+    # Every box must fit within upright 600x900 and bottom cut reaches y > 600.
+    max_y = max(pt[1] for s in applied["page"]["splits"] for pt in s["polygon"])
+    assert max_y > 600
+
+
+def test_api_out_of_order_apply_refused_without_writing(client: TestClient, tmp_path: Path) -> None:
+    """point 7: an older Apply that arrives after a newer one is refused with 409 and writes nothing."""
+    folder = tmp_path / "proj"
+    _call(client, "POST", "/project/create", {"folder": str(folder)})
+    page_file = _make_page_image(tmp_path / "page.png", (600, 900))
+    page = _call(client, "POST", "/pages/import", {"path": str(page_file)})["page"]
+    initial_poly = [[20.0, 20.0], [580.0, 20.0], [580.0, 400.0], [20.0, 400.0]]
+    first_saved = _call(
+        client, "PUT", f"/pages/{page['id']}/splits", {"polygons": [initial_poly], "cutIds": [None]}
+    )
+    was = first_saved["page"]["splits"]
+    cut_id = was[0]["cutId"]
+
+    # Two Applies made from the same saved splits (`was`):
+    older_body = {
+        "polygons": [[[20.0, 20.0], [580.0, 20.0], [580.0, 350.0], [20.0, 350.0]]],
+        "cutIds": [cut_id],
+        "was": was,
+    }
+    newer_body = {
+        "polygons": [
+            initial_poly,
+            [[20.0, 450.0], [580.0, 450.0], [580.0, 880.0], [20.0, 880.0]],
+        ],
+        "cutIds": [cut_id, None],
+        "was": was,
+    }
+
+    # Newer Apply reaches the core first.
+    newer = _call(client, "PUT", f"/pages/{page['id']}/splits", newer_body)
+    assert len(newer["page"]["splits"]) == 2
+    rev_after_newer = newer["project"]["revision"]
+    cuts_files_before = sorted(p.name for p in (folder / "cuts").iterdir())
+    disk_before = (folder / "project.json").read_bytes()
+
+    # Older Apply reaches the core second: must be refused with 409 SplitsConflictError and write nothing.
+    refused = client.put(f"/pages/{page['id']}/splits", json=older_body, headers=AUTH)
+    assert refused.status_code == 409, f"expected 409, got {refused.status_code}: {refused.text}"
+    assert refused.json()["error"]["type"] == "SplitsConflictError"
+
+    # Nothing changed: cuts, page splits, revision, disk files, project.json are all untouched.
+    now = _call(client, "GET", "/project")
+    assert now["revision"] == rev_after_newer
+    assert now["project"]["pages"][0]["splits"] == newer["page"]["splits"]
+    assert sorted(p.name for p in (folder / "cuts").iterdir()) == cuts_files_before
+    assert (folder / "project.json").read_bytes() == disk_before
+
+
+def test_api_repeated_apply_after_lost_answer_does_not_duplicate_cuts(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """point 10: repeating an Apply whose answer was lost makes no second cut and writes nothing."""
+    folder = tmp_path / "proj"
+    _call(client, "POST", "/project/create", {"folder": str(folder)})
+    page_file = _make_page_image(tmp_path / "page.png", (600, 900))
+    page = _call(client, "POST", "/pages/import", {"path": str(page_file)})["page"]
+
+    body = {
+        "polygons": [
+            [[20.0, 20.0], [580.0, 20.0], [580.0, 400.0], [20.0, 400.0]],
+            [[20.0, 450.0], [580.0, 450.0], [580.0, 880.0], [20.0, 880.0]],
+        ],
+        "cutIds": [None, None],
+        "was": [],
+    }
+    first = _call(client, "PUT", f"/pages/{page['id']}/splits", body)
+    rev_after_first = first["project"]["revision"]
+    cuts_after_first = [c["id"] for c in first["cuts"]]
+    cuts_files_before = sorted(p.name for p in (folder / "cuts").iterdir())
+    disk_before = (folder / "project.json").read_bytes()
+
+    # The answer was lost; the client sends the exact same Apply again before the new state shows.
+    second = _call(client, "PUT", f"/pages/{page['id']}/splits", body)
+    assert [c["id"] for c in second["cuts"]] == cuts_after_first
+    assert second["page"]["splits"] == first["page"]["splits"]
+    assert second["project"]["revision"] == rev_after_first
+    assert sorted(p.name for p in (folder / "cuts").iterdir()) == cuts_files_before
+    assert (folder / "project.json").read_bytes() == disk_before
+
+
+def test_apply_splits_was_edge_cases(tmp_path: Path) -> None:
+    """checks for `was` comparison, conflict, repeated edit/delete, unapplied splits, and omission."""
+    from komadirector.project.model import PageSplit
+
+    op = pj.create(tmp_path / "proj")
+    page = page_ops.import_page(op, _make_page_image(tmp_path / "page.png", (600, 900)))
+    poly_a = [[20.0, 20.0], [580.0, 20.0], [580.0, 400.0], [20.0, 400.0]]
+    poly_a2 = [[30.0, 20.0], [570.0, 20.0], [570.0, 400.0], [30.0, 400.0]]
+    poly_b = [[20.0, 450.0], [580.0, 450.0], [580.0, 880.0], [20.0, 880.0]]
+
+    # 1. Matching `was=[]` applies normally.
+    updated, cuts = page_ops.apply_splits(op, page.id, [poly_a], cut_ids=[None], was=[])
+    assert len(cuts) == 1
+    cid = cuts[0].id
+    was_a = list(updated.splits)
+
+    # 2. Edit existing split in place, then repeat the exact Apply (lost answer): no second crop file.
+    edited, edited_cuts = page_ops.apply_splits(op, page.id, [poly_a2], cut_ids=[cid], was=was_a)
+    src_after_edit = edited_cuts[0].src
+    rev_after_edit = op.revision
+    files_after_edit = sorted(p.name for p in (op.folder / "cuts").iterdir())
+    repeated, repeated_cuts = page_ops.apply_splits(op, page.id, [poly_a2], cut_ids=[cid], was=was_a)
+    assert repeated == edited
+    assert repeated_cuts[0].src == src_after_edit
+    assert op.revision == rev_after_edit
+    assert sorted(p.name for p in (op.folder / "cuts").iterdir()) == files_after_edit
+
+    # 3. Conflict when a cut named in `cut_ids` was already removed by another Apply (409, not 400).
+    was_a2 = list(edited.splits)
+    page_ops.apply_splits(op, page.id, [poly_b], cut_ids=[None], was=was_a2)
+    rev_after_b = op.revision
+    files_after_b = sorted(p.name for p in (op.folder / "cuts").iterdir())
+    with pytest.raises(page_ops.SplitsConflictError):
+        page_ops.apply_splits(op, page.id, [poly_a2, poly_b], cut_ids=[cid, None], was=was_a2)
+    assert op.revision == rev_after_b
+    assert sorted(p.name for p in (op.folder / "cuts").iterdir()) == files_after_b
+
+    # 4. Delete all splits, then repeat the delete (lost answer): no-op.
+    was_b = list(op.project.pages[0].splits)
+    emptied, empty_cuts = page_ops.apply_splits(op, page.id, [], cut_ids=[], was=was_b)
+    assert emptied.splits == [] and empty_cuts == []
+    rev_empty = op.revision
+    emptied2, empty_cuts2 = page_ops.apply_splits(op, page.id, [], cut_ids=[], was=was_b)
+    assert emptied2.splits == [] and empty_cuts2 == [] and op.revision == rev_empty
+
+    # 5. Unapplied splits (cut_id=None) are NOT treated as already saved; Apply still crops them.
+    unapplied = op.project.pages[0].model_copy(update={"splits": [PageSplit(polygon=poly_a, cut_id=None)]})
+    op.replace(op.project.model_copy(update={"pages": [unapplied]}))
+    applied_unapplied, new_cuts = page_ops.apply_splits(
+        op, page.id, [poly_a], cut_ids=[None], was=[PageSplit(polygon=poly_a, cut_id=None)]
+    )
+    assert len(new_cuts) == 1 and applied_unapplied.splits[0].cut_id == new_cuts[0].id
+
+    # 6. Omitting `was` behaves as before (overwrites without checking).
+    _, overwritten = page_ops.apply_splits(op, page.id, [poly_b], cut_ids=[None])
+    assert len(overwritten) == 1
+
+    # 7. Malformed vertex in `was` raises PageError.
+    with pytest.raises(page_ops.PageError):
+        page_ops.apply_splits(
+            op,
+            page.id,
+            [poly_b],
+            was=[PageSplit(polygon=[[1.0], [2.0, 3.0], [4.0, 5.0]], cut_id=None)],
+        )
+
+
+def test_api_refused_splits_apply_preserves_import_undo(client: TestClient, tmp_path: Path) -> None:
+    """a refused Apply (409) does not bump the project revision, so cut-import Undo still works."""
+    folder = tmp_path / "proj"
+    _call(client, "POST", "/project/create", {"folder": str(folder)})
+    page_file = _make_page_image(tmp_path / "page.png", (600, 900))
+    page = _call(client, "POST", "/pages/import", {"path": str(page_file)})["page"]
+    poly = [[20.0, 20.0], [580.0, 20.0], [580.0, 400.0], [20.0, 400.0]]
+    _call(client, "PUT", f"/pages/{page['id']}/splits", {"polygons": [poly], "cutIds": [None], "was": []})
+
+    cut_file = _make_page_image(tmp_path / "extra.png", (200, 200))
+    imported = _call(client, "POST", "/cuts/import", {"files": [str(cut_file)]})
+    import_rev = imported["project"]["revision"]
+    added_ids = [c["id"] for c in imported["cuts"]]
+
+    # Stale Apply with old `was=[]` is refused with 409 and does not bump revision.
+    refused = client.put(
+        f"/pages/{page['id']}/splits",
+        json={"polygons": [poly], "cutIds": [None], "was": []},
+        headers=AUTH,
+    )
+    # Note: poly is already saved as page's split, so use a different polygon to trigger 409.
+    assert refused.status_code == 200
+    assert refused.json()["project"]["revision"] == import_rev
+
+    other_poly = [[20.0, 450.0], [580.0, 450.0], [580.0, 880.0], [20.0, 880.0]]
+    conflict = client.put(
+        f"/pages/{page['id']}/splits",
+        json={"polygons": [other_poly], "cutIds": [None], "was": []},
+        headers=AUTH,
+    )
+    assert conflict.status_code == 409
+    assert conflict.json()["error"]["type"] == "SplitsConflictError"
+
+    # Undo of the cut import still succeeds at `import_rev`.
+    undone = client.post(
+        "/cuts/import/undo",
+        json={"ids": added_ids, "restoreBlank": False},
+        headers={**AUTH, "X-Project-Revision": str(import_rev)},
+    )
+    assert undone.status_code == 200, undone.text
+
+
+def test_apply_splits_unchanged_with_was_restores_page_cut_order(tmp_path: Path) -> None:
+    """A1: an unchanged Apply whose `was` matches still runs and puts moved cuts back in page order."""
+    op = pj.create(tmp_path / "proj")
+    page = page_ops.import_page(op, _make_page_image(tmp_path / "page.png", (600, 900)))
+    poly_a = [[20.0, 20.0], [580.0, 20.0], [580.0, 400.0], [20.0, 400.0]]
+    poly_b = [[20.0, 450.0], [580.0, 450.0], [580.0, 880.0], [20.0, 880.0]]
+    updated, cuts = page_ops.apply_splits(op, page.id, [poly_a, poly_b], cut_ids=[None, None], was=[])
+    first_id, second_id = cuts[0].id, cuts[1].id
+
+    # Move the first cut behind the second in the cut grid.
+    cut_ops.move(op, [first_id], 2)
+    assert [c.id for c in op.project.cuts] == [second_id, first_id]
+
+    # Applying the unchanged splits with matching `was` restores page order.
+    page_ops.apply_splits(
+        op, page.id, [poly_a, poly_b], cut_ids=[first_id, second_id], was=list(updated.splits)
+    )
+    assert [c.id for c in op.project.cuts] == [first_id, second_id]
+
+
+def test_apply_splits_redrawn_same_box_with_was_replaces_cut_and_gap(tmp_path: Path) -> None:
+    """A1: deleting a split and drawing a new box in the same place replaces its cut and gap."""
+    op = pj.create(tmp_path / "proj")
+    page = page_ops.import_page(op, _make_page_image(tmp_path / "page.png", (600, 900)))
+    poly_a = [[20.0, 20.0], [580.0, 20.0], [580.0, 400.0], [20.0, 400.0]]
+    poly_b = [[20.0, 450.0], [580.0, 450.0], [580.0, 880.0], [20.0, 880.0]]
+    updated, cuts = page_ops.apply_splits(op, page.id, [poly_a, poly_b], cut_ids=[None, None], was=[])
+    first_id, second_id = cuts[0].id, cuts[1].id
+    gap_ops.set_prompt(op, first_id, second_id, "keep going")
+    assert len(op.project.gaps) == 1
+
+    # User deleted split 1 and added a new box in the same place (`cut_ids=[None, second_id]`).
+    _, next_cuts = page_ops.apply_splits(
+        op, page.id, [poly_a, poly_b], cut_ids=[None, second_id], was=list(updated.splits)
+    )
+    assert next_cuts[0].id != first_id
+    assert next_cuts[1].id == second_id
+    assert op.project.gaps == []

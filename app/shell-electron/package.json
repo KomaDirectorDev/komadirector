@@ -1,0 +1,38 @@
+{
+  "name": "@komadirector/shell-electron",
+  "version": "0.1.0",
+  "license": "UNLICENSED",
+  "private": true,
+  "description": "Electron main process and preload implementing the shell contract",
+  "type": "module",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json && tsc -p test/tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/build.mts",
+    "start": "electron .",
+    "test:electron": "npm run build && node --test --test-concurrency=6 \"test/*.test.ts\"",
+    "test:electron:coverage": "npm run build && node --test --test-concurrency=6 --experimental-test-coverage --test-coverage-lines=39 --test-coverage-branches=76 --test-coverage-functions=24 --test-coverage-exclude=test/** \"test/*.test.ts\"",
+    "demo": "node scripts/record-demos.mts",
+    "test": "node --test \"test/installer-*.test.ts\" test/log.test.ts test/redact.test.ts test/diagnostic.test.ts test/secrets-unreadable.test.ts",
+    "package": "node scripts/package.mts",
+    "test:update-local": "node scripts/update-local-test.mts"
+  },
+  "dependencies": {
+    "@komadirector/shell-contract": "0.1.0",
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "@komadirector/core-client": "0.1.0",
+    "@types/node": "^24.19.4",
+    "@types/pngjs": "^6.0.5",
+    "electron": "^45.6.1",
+    "electron-builder": "26.18.1",
+    "esbuild": "^0.28.2",
+    "playwright-core": "1.63.0",
+    "pngjs": "^7.0.0",
+    "typescript": "~5.9.3"
+  },
+  "exports": {
+    "./core": "./src/core.ts"
+  }
+}

@@ -1,0 +1,111 @@
+site_name: KomaDirector
+site_description: Local-first desktop tool for arranging cuts, generating in-between keyframes with swappable plugins, and rendering timelines into video.
+repo_name: KomaDirectorDev/komadirector
+repo_url: https://github.com/KomaDirectorDev/komadirector
+docs_dir: docs
+site_dir: site
+
+theme:
+  name: material
+  favicon: assets/komadirector-32.png
+  logo: assets/komadirector-mono-white.svg
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+
+exclude_docs: |
+  AGENTS.md
+  requirements.txt
+  hooks.py
+  wireframes/**
+
+hooks:
+  - docs/hooks.py
+
+plugins:
+  - search
+  - mkdocstrings:
+      default_handler: python
+      handlers:
+        python:
+          paths:
+            - core/src
+            - plugins/acp/src
+            - plugins/builtin/src
+            - plugins/comfyui/src
+            - plugins/fake/src
+            - plugins/gemini/src
+            - plugins/waifu2x/src
+            - plugins/webcodecs/src
+          options:
+            allow_inspection: false
+            docstring_style: google
+            docstring_section_style: table
+            show_root_heading: true
+            show_source: false
+            merge_init_into_class: true
+            members_order: source
+            show_signature_annotations: true
+            separate_signature: true
+
+validation:
+  nav:
+    omitted_files: info
+    not_found: warn
+    absolute_links: warn
+  links:
+    not_found: warn
+    anchors: warn
+    unrecognized_links: warn
+    absolute_links: warn
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+
+nav:
+  - Home: index.md
+  - Guides:
+      - Project status: status.md
+      - Requirements: requirements.md
+      - Supported platforms: supported-platforms.md
+      - Development plan: plan.md
+      - Project format: project-format.md
+      - Plugin authoring: plugin-authoring.md
+      - Logging: logging.md
+      - Release guide: release.md
+      - Contributing & Docs: contributing.md
+  - Core API:
+      - Overview: api/core/index.md
+  - Plugin API:
+      - Overview: api/plugins/index.md
+  - App API:
+      - Overview: api/app/index.md

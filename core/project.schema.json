@@ -1,0 +1,1039 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "ClipUpscale": {
+      "additionalProperties": false,
+      "description": "An enlarged copy of a gap's clip: one output of an `upscale` run of that gap, made from the clip.\n\nExport uses it in place of the clip; the clip itself stays, so removing the copy plays the original.",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "plugin": {
+          "title": "Plugin",
+          "type": "string"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runid"
+        },
+        "frames": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frames"
+        },
+        "fps": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fps"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        }
+      },
+      "required": [
+        "path",
+        "plugin"
+      ],
+      "title": "ClipUpscale",
+      "type": "object"
+    },
+    "Cut": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "src": {
+          "title": "Src",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "derived": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Derived"
+        },
+        "preprocess": {
+          "items": {
+            "$ref": "#/$defs/PreprocessStep"
+          },
+          "title": "Preprocess",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "src"
+      ],
+      "title": "Cut",
+      "type": "object"
+    },
+    "Gap": {
+      "additionalProperties": false,
+      "description": "The gap between cut `after` and cut `before`.\n\nA gap belongs to that pair of cuts. It is active while the two are adjacent in the cut order;\nafter a reorder it is kept but inactive (its candidates no longer fit), and becomes active\nagain if the pair is adjacent again.",
+      "properties": {
+        "after": {
+          "minLength": 1,
+          "title": "After",
+          "type": "string"
+        },
+        "before": {
+          "minLength": 1,
+          "title": "Before",
+          "type": "string"
+        },
+        "prompt": {
+          "$ref": "#/$defs/Prompt"
+        },
+        "runs": {
+          "items": {
+            "$ref": "#/$defs/Run"
+          },
+          "title": "Runs",
+          "type": "array"
+        },
+        "chosen": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Chosen",
+          "type": "array"
+        },
+        "id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Id"
+        },
+        "parentId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentid"
+        },
+        "leftKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Leftkey"
+        },
+        "rightKey": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rightkey"
+        },
+        "children": {
+          "items": {
+            "$ref": "#/$defs/Gap"
+          },
+          "title": "Children",
+          "type": "array"
+        },
+        "intent": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Intent"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "intentKeyIds": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "title": "Intentkeyids",
+          "type": "array"
+        },
+        "pairNote": {
+          "anyOf": [
+            {
+              "enum": [
+                "boils",
+                "drifts",
+                "ok"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pairnote"
+        },
+        "gapClass": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GapClassInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "transition": {
+          "anyOf": [
+            {
+              "enum": [
+                "cut",
+                "fade",
+                "zoom"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Transition"
+        },
+        "clip": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GapClip"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "after",
+        "before"
+      ],
+      "title": "Gap",
+      "type": "object"
+    },
+    "GapClassInfo": {
+      "additionalProperties": false,
+      "description": "A gap's class and where it came from.",
+      "properties": {
+        "value": {
+          "enum": [
+            "same-shot",
+            "cut",
+            "large-motion"
+          ],
+          "title": "Value",
+          "type": "string"
+        },
+        "by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "By"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runid"
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "GapClassInfo",
+      "type": "object"
+    },
+    "GapClip": {
+      "additionalProperties": false,
+      "description": "The video clip that fills a gap (FR-15): one output of a motion run of that gap.\n\nFrame count, frame rate and size come from the motion plugin's result (`DATA_FRAMES`, ...) and are\nNone when the plugin did not report them. When the plugin is registered, they were checked against its\n`MotionLimits` when the clip was set. On the timeline it is a `clip` item.",
+      "properties": {
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "plugin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plugin"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runid"
+        },
+        "frames": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Frames"
+        },
+        "fps": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fps"
+        },
+        "width": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Width"
+        },
+        "height": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Height"
+        },
+        "upscaled": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClipUpscale"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "GapClip",
+      "type": "object"
+    },
+    "Intent": {
+      "additionalProperties": false,
+      "description": "What the author wants from a key or a gap, in their own words.\n\nSelf-contained and free of file paths, so it can be stored in a project file, sent over the wire\nand hashed into the cache key as plain JSON. A sketch is a file and therefore travels beside it, as\nthe `sketch` field of the role input.",
+      "properties": {
+        "description": {
+          "default": "",
+          "description": "Free-text description of the scene",
+          "title": "Description",
+          "type": "string"
+        },
+        "steps": {
+          "default": [],
+          "description": "Timed beats, in the order they happen",
+          "items": {
+            "$ref": "#/$defs/IntentStep"
+          },
+          "title": "Steps",
+          "type": "array"
+        },
+        "camera": {
+          "default": "",
+          "description": "Camera work, e.g. 'slow zoom in'",
+          "title": "Camera",
+          "type": "string"
+        },
+        "keep": {
+          "default": [],
+          "description": "Things that must stay as they are",
+          "items": {
+            "type": "string"
+          },
+          "title": "Keep",
+          "type": "array"
+        },
+        "avoid": {
+          "default": [],
+          "description": "Things that must not appear",
+          "items": {
+            "type": "string"
+          },
+          "title": "Avoid",
+          "type": "array"
+        }
+      },
+      "title": "Intent",
+      "type": "object"
+    },
+    "IntentStep": {
+      "additionalProperties": false,
+      "description": "One beat of what happens between two keys.",
+      "properties": {
+        "at": {
+          "description": "Position inside the gap: 0 = key A, 1 = key B",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "At",
+          "type": "number"
+        },
+        "text": {
+          "description": "What happens at that position",
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "at",
+        "text"
+      ],
+      "title": "IntentStep",
+      "type": "object"
+    },
+    "Key": {
+      "additionalProperties": false,
+      "description": "A cut or accepted run output located in its parent gap.",
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "default": "output",
+          "enum": [
+            "cut",
+            "output"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "source": {
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runid"
+        },
+        "parentGapId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parentgapid"
+        },
+        "depth": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Depth",
+          "type": "integer"
+        },
+        "timeFrames": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Timeframes",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "source"
+      ],
+      "title": "Key",
+      "type": "object"
+    },
+    "Page": {
+      "additionalProperties": false,
+      "description": "A source page imported for segmentation and split editing (FR-3).",
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "src": {
+          "title": "Src",
+          "type": "string"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Name"
+        },
+        "width": {
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "integer"
+        },
+        "height": {
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "plugin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plugin"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runid"
+        },
+        "splits": {
+          "items": {
+            "$ref": "#/$defs/PageSplit"
+          },
+          "title": "Splits",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "src",
+        "width",
+        "height"
+      ],
+      "title": "Page",
+      "type": "object"
+    },
+    "PageSplit": {
+      "additionalProperties": false,
+      "description": "One cut polygon on a segmented source page, in upright page pixel coordinates (FR-3).",
+      "properties": {
+        "polygon": {
+          "items": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          },
+          "minItems": 3,
+          "title": "Polygon",
+          "type": "array"
+        },
+        "cutId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cutid"
+        }
+      },
+      "required": [
+        "polygon"
+      ],
+      "title": "PageSplit",
+      "type": "object"
+    },
+    "PreprocessStep": {
+      "additionalProperties": false,
+      "description": "One preprocessing step in a cut's pipeline (FR-11).",
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "title": "Id",
+          "type": "string"
+        },
+        "pluginId": {
+          "minLength": 1,
+          "title": "Pluginid",
+          "type": "string"
+        },
+        "settings": {
+          "additionalProperties": true,
+          "title": "Settings",
+          "type": "object"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output"
+        },
+        "runId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Runid"
+        }
+      },
+      "required": [
+        "id",
+        "pluginId"
+      ],
+      "title": "PreprocessStep",
+      "type": "object"
+    },
+    "ProjectSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "width": {
+          "default": 1080,
+          "exclusiveMinimum": 0,
+          "title": "Width",
+          "type": "integer"
+        },
+        "height": {
+          "default": 1920,
+          "exclusiveMinimum": 0,
+          "title": "Height",
+          "type": "integer"
+        },
+        "fps": {
+          "default": 30,
+          "exclusiveMinimum": 0,
+          "title": "Fps",
+          "type": "integer"
+        }
+      },
+      "title": "ProjectSettings",
+      "type": "object"
+    },
+    "Prompt": {
+      "additionalProperties": false,
+      "description": "The texts a gap is generated from, written by the user or drafted by a prompt plugin.",
+      "properties": {
+        "text": {
+          "default": "",
+          "title": "Text",
+          "type": "string"
+        },
+        "by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "By"
+        },
+        "negative": {
+          "default": "",
+          "title": "Negative",
+          "type": "string"
+        }
+      },
+      "title": "Prompt",
+      "type": "object"
+    },
+    "Run": {
+      "additionalProperties": false,
+      "description": "One generation run (FR-19). The plugin is referenced as \"<id>@<version>\".",
+      "properties": {
+        "plugin": {
+          "minLength": 1,
+          "title": "Plugin",
+          "type": "string"
+        },
+        "settings": {
+          "additionalProperties": true,
+          "title": "Settings",
+          "type": "object"
+        },
+        "seed": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Seed"
+        },
+        "outputs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Outputs",
+          "type": "array"
+        },
+        "elapsedSec": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Elapsedsec"
+        }
+      },
+      "required": [
+        "plugin"
+      ],
+      "title": "Run",
+      "type": "object"
+    },
+    "TimelineItem": {
+      "additionalProperties": false,
+      "properties": {
+        "ref": {
+          "minLength": 1,
+          "title": "Ref",
+          "type": "string"
+        },
+        "durationFrames": {
+          "exclusiveMinimum": 0,
+          "title": "Durationframes",
+          "type": "integer"
+        },
+        "motion": {
+          "default": "static",
+          "title": "Motion",
+          "type": "string"
+        },
+        "transition": {
+          "default": "cut",
+          "title": "Transition",
+          "type": "string"
+        },
+        "focus": {
+          "anyOf": [
+            {
+              "items": {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Focus"
+        },
+        "timeFrames": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Timeframes",
+          "type": "integer"
+        },
+        "edited": {
+          "items": {
+            "enum": [
+              "durationFrames",
+              "motion",
+              "focus",
+              "transition",
+              "fit",
+              "retime"
+            ],
+            "type": "string"
+          },
+          "title": "Edited",
+          "type": "array"
+        },
+        "kind": {
+          "default": "image",
+          "enum": [
+            "image",
+            "clip"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "fit": {
+          "anyOf": [
+            {
+              "enum": [
+                "contain",
+                "cover"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Fit"
+        },
+        "retime": {
+          "anyOf": [
+            {
+              "enum": [
+                "stretch",
+                "hold"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retime"
+        }
+      },
+      "required": [
+        "ref",
+        "durationFrames"
+      ],
+      "title": "TimelineItem",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 11,
+      "description": "Format version. Older files are migrated when opened (docs/project-format.md).",
+      "title": "Version",
+      "type": "integer"
+    },
+    "settings": {
+      "$ref": "#/$defs/ProjectSettings"
+    },
+    "cuts": {
+      "items": {
+        "$ref": "#/$defs/Cut"
+      },
+      "title": "Cuts",
+      "type": "array"
+    },
+    "gaps": {
+      "items": {
+        "$ref": "#/$defs/Gap"
+      },
+      "title": "Gaps",
+      "type": "array"
+    },
+    "timeline": {
+      "items": {
+        "$ref": "#/$defs/TimelineItem"
+      },
+      "title": "Timeline",
+      "type": "array"
+    },
+    "keys": {
+      "items": {
+        "$ref": "#/$defs/Key"
+      },
+      "title": "Keys",
+      "type": "array"
+    },
+    "pages": {
+      "items": {
+        "$ref": "#/$defs/Page"
+      },
+      "title": "Pages",
+      "type": "array"
+    }
+  },
+  "required": [
+    "version"
+  ],
+  "title": "KomaDirector project.json",
+  "type": "object",
+  "description": "A KomaDirector project file, format v11. Generated from core/src/komadirector/project/model.py; the specification is docs/project-format.md."
+}

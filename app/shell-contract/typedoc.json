@@ -1,0 +1,4 @@
+{
+  "entryPoints": ["src/index.ts", "src/ipc.ts"],
+  "tsconfig": "tsconfig.json"
+}

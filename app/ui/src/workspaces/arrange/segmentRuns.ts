@@ -1,0 +1,153 @@
+/**
+ * The segmentations under way, by the page each was started on. A run and how it ended belong to that page, not
+ * to the page view: another page, the grid or another workspace can be shown when it ends. Another opening of a project
+ * ends them all (`reset`).
+ */
+import { CoreError } from "@komadirector/core-client";
+import { create } from "zustand";
+import type { Job } from "../../jobs/model.ts";
+import type { SettingsIssue } from "../../plugins/settingsSchema.ts";
+import { hasDraftAbout } from "../../state/projectDrafts.ts";
+import { taggedGapEnds } from "../fill/model.ts";
+import { type AttachedProject, type WorkKind, attachedTo } from "./attachedWork.ts";
+import { isCutPreprocessRunning } from "./preprocess.ts";
+
+/** What the page says when new work on its cuts, `found`, keeps the result out. */
+export const notApplied = (found: readonly string[]): string =>
+  `Not applied: work was added to cuts of this page while the segmentation ran (${found.join(", ")}). Run it again to replace them.`;
+
+/** What the page says when the result could not be compared with the newest project: nothing tells of new work then. */
+export const KEPT_CHANGING =
+  "Not applied: the project kept changing or could not be read again, so please split this page again.";
+
+/** The last segmentation of one page: under way, or why it did not end well. */
+export interface PageRun {
+  /** The plugin, while the page waits for its result; null once it has ended. */
+  running: string | null;
+  error: string | null;
+  /** The settings the plugin refused; nothing ran then. */
+  issues: readonly SettingsIssue[];
+}
+
+const NO_RUN: PageRun = { running: null, error: null, issues: [] };
+
+/** How often the result is written when the project keeps changing meanwhile, before the page gives up. */
+const TRIES = 5;
+
+/** The roles whose finished job the core puts into its gap, if that still exists. */
+const FILLS_GAP: readonly Job["role"][] = ["generate", "motion", "upscale"];
+
+/** The parts of a project a segmentation can replace. */
+export interface SegmentedProject extends AttachedProject {
+  pages: readonly { id: string; splits: readonly { cutId: string | null }[] }[];
+}
+
+/** What one segmentation needs from the core. */
+export interface SegmentSteps {
+  /** The project it was started in as it is now; null once another one is shown. */
+  project(): (SegmentedProject & { revision: number }) | null;
+  check(): Promise<{ ok: true; settings: Record<string, unknown> } | { ok: false; issues: readonly SettingsIssue[] }>;
+  /** Submits the job and answers its ID. */
+  submit(settings: Record<string, unknown>): Promise<string>;
+  wait(jobId: string, signal: AbortSignal): Promise<{ id: string; state: string; error?: string | null }>;
+  /** The project's jobs as the core has them now. */
+  jobs(): Promise<readonly Pick<Job, "role" | "state" | "tag">[]>;
+  /** Writes the result to the page, if the project is still at `revision`. */
+  apply(runId: string, revision: number): Promise<unknown>;
+  /** Reads the project again after the core refused `apply` because there is a newer one. */
+  reread(): Promise<unknown>;
+}
+
+/** What is attached to the cuts of `pageId`, which a new segmentation of that page takes away with them. */
+function attachedToPage(pageId: string, project: SegmentedProject) {
+  const splits = project.pages.find((page) => page.id === pageId)?.splits ?? [];
+  return attachedTo(splits.flatMap((split) => split.cutId ?? []), project);
+}
+
+/** The kinds of work the cuts of `pageId` have in `now` and did not have in `before`, when the user agreed to replace them. */
+export function gainedWork(pageId: string, before: SegmentedProject, now: SegmentedProject): WorkKind[] {
+  const known = attachedToPage(pageId, before).work;
+  return [...new Set([...attachedToPage(pageId, now).work].filter(([work]) => !known.has(work)).map(([, kind]) => kind))];
+}
+
+/** Whether a job still to end makes something for a gap at one of `places`, or for a cut there: without them, the core would put it nowhere. */
+export function makesFor(places: ReadonlySet<string>, jobs: readonly Pick<Job, "role" | "state" | "tag">[]): boolean {
+  return [...places].some((id) => isCutPreprocessRunning(jobs, id)) || jobs.some((job) =>
+    (job.state === "queued" || job.state === "running") && FILLS_GAP.includes(job.role) && taggedGapEnds(job.tag).some((end) => places.has(end)));
+}
+
+interface SegmentRuns {
+  pages: Readonly<Record<string, PageRun>>;
+  /** Segments `pageId`, as the user asked with `before` on screen, and writes the result to it. Never rejects: the page says why it failed. */
+  start(pageId: string, pluginId: string, before: SegmentedProject, steps: SegmentSteps): Promise<void>;
+  /** Takes away how the last run of `pageId` ended; one under way stays. */
+  dismiss(pageId: string): void;
+  /** Forgets everything, and no run still under way writes or says anything: another opening, or no core. */
+  reset(): void;
+}
+
+let opened = new AbortController();
+
+/** The segmentations of the project opening on screen. */
+export const useSegmentRuns = create<SegmentRuns>((set, get) => ({
+  pages: {},
+  start: async (pageId, pluginId, before, steps) => {
+    if (get().pages[pageId]?.running) return;
+    const { signal } = opened;
+    const end = (how: Partial<PageRun>, log: string) => {
+      if (signal.aborted) return;
+      console.info(`splits: the segmentation of page ${pageId} ${log}`);
+      set(({ pages }) => ({ pages: { ...pages, [pageId]: { ...NO_RUN, ...how } } }));
+    };
+    set(({ pages }) => ({ pages: { ...pages, [pageId]: { ...NO_RUN, running: pluginId } } }));
+    /** Whether the project is not the one on screen any more; the page is free then too. */
+    const left = () => {
+      if (!signal.aborted && steps.project()) return false;
+      end({}, "ended in a project no longer shown; its result is ignored");
+      return true;
+    };
+    try {
+      const check = await steps.check();
+      if (left()) return;
+      if (!check.ok) return end({ issues: check.issues }, "did not start: its settings were refused");
+      const finished = await steps.wait(await steps.submit(check.settings), signal);
+      if (left()) return;
+      if (finished.state !== "succeeded") return end({ error: finished.error ?? `Segmentation ${finished.state}` }, `ended as ${finished.state}`);
+      for (let tries = 1; tries <= TRIES; tries += 1) {
+        const now = steps.project()!;
+        // The jobs are asked for after the project was taken: one that has ended since made a newer project.
+        const jobs = await steps.jobs();
+        if (left()) return;
+        const { places } = attachedToPage(pageId, now);
+        const found = [
+          ...gainedWork(pageId, before, now),
+          ...(makesFor(places, jobs) ? ["a job that has not finished"] : []),
+          ...(hasDraftAbout(places) ? ["input that is not saved"] : []),
+        ];
+        if (found.length > 0) {
+          return end({ error: notApplied(found) }, `is not applied: its cuts got new work meanwhile (${found.join(", ")})`);
+        }
+        try {
+          await steps.apply(finished.id, now.revision);
+          return end({}, "is applied");
+        } catch (error) {
+          if (!(error instanceof CoreError && error.type === "ProjectChangedError")) throw error;
+        }
+        await steps.reread();
+      }
+      end({ error: KEPT_CHANGING }, "is not applied: the project kept changing or could not be read again");
+    } catch (error) {
+      end({ error: error instanceof Error ? error.message : String(error) }, "failed");
+    }
+  },
+  dismiss: (pageId) => set(({ pages }) => {
+    const run = pages[pageId];
+    if (!run || (run.error === null && run.issues.length === 0)) return {};
+    return { pages: { ...pages, [pageId]: NO_RUN } };
+  }),
+  reset: () => {
+    opened.abort();
+    opened = new AbortController();
+    set({ pages: {} });
+  },
+}));

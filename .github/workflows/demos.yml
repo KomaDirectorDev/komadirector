@@ -1,0 +1,79 @@
+# Records feature demo videos (app/shell-electron/scripts/record-demos.mts) by driving the real
+# Electron app, UI, and Python core, and keeps them as a workflow artifact. Manual dispatch only;
+# media are never committed to the repository.
+name: Demos
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: Runner to record on
+        type: choice
+        options: [windows-latest, ubuntu-latest, macos-latest]
+        default: windows-latest
+      only:
+        description: Comma-separated scenarios (empty = all; "arrange" always runs because it makes the project)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "24"
+
+jobs:
+  record:
+    name: record (${{ inputs.os }})
+    runs-on: ${{ inputs.os }}
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: core/uv.lock
+      - name: Install core
+        working-directory: core
+        run: uv sync --locked
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install
+        run: |
+          npm ci
+          node node_modules/electron/install.js
+      - name: Playwright's ffmpeg
+        run: npm exec -w @komadirector/shell-electron -- playwright-core install ffmpeg
+      - name: Fonts (Linux), so text and symbols do not render as boxes
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fonts-noto-core fonts-noto-color-emoji
+      - name: Build (UI and Electron shell)
+        run: npm run build
+      - name: Record
+        if: runner.os == 'Linux'
+        env:
+          ONLY: ${{ inputs.only }}
+        run: xvfb-run -a --server-args="-screen 0 1600x1000x24" npm run demo -w @komadirector/shell-electron -- ${ONLY:+--only "$ONLY"}
+      - name: Record
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          ONLY: ${{ inputs.only }}
+        run: npm run demo -w @komadirector/shell-electron -- ${ONLY:+--only "$ONLY"}
+      - name: Upload recordings, checkpoint screenshots and results.json
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: demos-${{ runner.os }}-${{ github.sha }}
+          path: app/shell-electron/demo-out/
+          retention-days: 30
+          if-no-files-found: error

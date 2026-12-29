@@ -1,0 +1,66 @@
+{
+  "$schema": "https://typedoc.org/schema.json",
+  "name": "KomaDirector App API",
+  "entryPointStrategy": "packages",
+  "entryPoints": [
+    "core-client",
+    "shell-contract",
+    "shell-mock",
+    "shell-electron",
+    "timeline-frame",
+    "render-webcodecs",
+    "ui"
+  ],
+  "plugin": ["typedoc-plugin-markdown"],
+  "out": "../docs/api/app",
+  "cleanOutputDir": true,
+  "readme": "none",
+  "entryFileName": "index.md",
+  "outputFileStrategy": "modules",
+  "hidePageHeader": true,
+  "hideBreadcrumbs": true,
+  "useCodeBlocks": true,
+  "useHTMLAnchors": true,
+  "excludePrivate": true,
+  "excludeInternal": true,
+  "excludeExternals": true,
+  "validation": {
+    "notExported": false,
+    "invalidLink": true,
+    "notDocumented": false
+  },
+  "treatWarningsAsErrors": true,
+  "treatValidationWarningsAsErrors": true,
+  "packageOptions": {
+    "readme": "none",
+    "exclude": [
+      "**/test/**",
+      "**/testing/**",
+      "**/scripts/**",
+      "**/dist/**",
+      "**/generated/**",
+      "**/vite.config.ts"
+    ],
+    "excludePrivate": true,
+    "excludeInternal": true,
+    "excludeExternals": true,
+    "blockTags": [
+      "@default",
+      "@defaultValue",
+      "@deprecated",
+      "@description",
+      "@example",
+      "@param",
+      "@remarks",
+      "@returns",
+      "@see",
+      "@throws",
+      "@typeParam"
+    ],
+    "validation": {
+      "notExported": false,
+      "invalidLink": true,
+      "notDocumented": false
+    }
+  }
+}

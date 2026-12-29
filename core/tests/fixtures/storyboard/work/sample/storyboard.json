@@ -1,0 +1,215 @@
+{
+  "jobId": "sample",
+  "fps": 30,
+  "width": 1080,
+  "height": 1920,
+  "panels": [
+    {
+      "id": "p001_c01",
+      "src": "work/sample/crops/p001_c01.png",
+      "durationFrames": 86,
+      "motion": "tilt_down",
+      "focus": [
+        0.4981,
+        0.502
+      ],
+      "shake": false,
+      "transition": "fade",
+      "polygon": null
+    },
+    {
+      "id": "p001_c02",
+      "src": "work/sample/crops/p001_c02.png",
+      "durationFrames": 68,
+      "motion": "zoom_in",
+      "focus": [
+        0.4993,
+        0.5032
+      ],
+      "shake": false,
+      "transition": "cut",
+      "polygon": null
+    },
+    {
+      "id": "p001_c03",
+      "src": "work/sample/crops/p001_c03.png",
+      "durationFrames": 68,
+      "motion": "zoom_in",
+      "focus": [
+        0.4993,
+        0.5031
+      ],
+      "shake": false,
+      "transition": "cut",
+      "polygon": null
+    },
+    {
+      "id": "p001_c04",
+      "src": "work/sample/crops/p001_c04.png",
+      "durationFrames": 89,
+      "motion": "pan_rtl",
+      "focus": [
+        0.4996,
+        0.5017
+      ],
+      "shake": false,
+      "transition": "cut",
+      "polygon": null
+    },
+    {
+      "id": "p002_c01",
+      "src": "work/sample/crops/p002_c01.png",
+      "durationFrames": 86,
+      "motion": "pan_rtl",
+      "focus": [
+        0.5357,
+        0.5956
+      ],
+      "shake": false,
+      "transition": "fade",
+      "polygon": [
+        [
+          0.0,
+          0.0045
+        ],
+        [
+          0.0027,
+          1.0
+        ],
+        [
+          1.0,
+          0.7553
+        ],
+        [
+          0.9973,
+          0.0
+        ]
+      ]
+    },
+    {
+      "id": "p002_c02",
+      "src": "work/sample/crops/p002_c02.png",
+      "durationFrames": 82,
+      "motion": "tilt_down",
+      "focus": [
+        0.3738,
+        0.4473
+      ],
+      "shake": false,
+      "transition": "cut",
+      "polygon": [
+        [
+          0.9984,
+          0.0009
+        ],
+        [
+          0.2093,
+          0.0657
+        ],
+        [
+          0.0016,
+          0.9991
+        ],
+        [
+          0.9984,
+          0.9991
+        ]
+      ]
+    },
+    {
+      "id": "p002_c03",
+      "src": "work/sample/crops/p002_c03.png",
+      "durationFrames": 79,
+      "motion": "tilt_down",
+      "focus": [
+        0.6149,
+        0.5304
+      ],
+      "shake": false,
+      "transition": "cut",
+      "polygon": [
+        [
+          0.9983,
+          0.001
+        ],
+        [
+          0.0017,
+          0.0865
+        ],
+        [
+          0.0017,
+          0.999
+        ],
+        [
+          0.7838,
+          0.999
+        ]
+      ]
+    },
+    {
+      "id": "p003_c01",
+      "src": "work/sample/crops/p003_c01.png",
+      "durationFrames": 85,
+      "motion": "pan_rtl",
+      "focus": [
+        0.4991,
+        0.5027
+      ],
+      "shake": false,
+      "transition": "fade",
+      "polygon": null
+    },
+    {
+      "id": "p003_c02",
+      "src": "work/sample/crops/p003_c02.png",
+      "durationFrames": 86,
+      "motion": "zoom_in",
+      "focus": [
+        0.4995,
+        0.5035
+      ],
+      "shake": true,
+      "transition": "cut",
+      "polygon": null
+    },
+    {
+      "id": "p003_c03",
+      "src": "work/sample/crops/p003_c03.png",
+      "durationFrames": 73,
+      "motion": "tilt_down",
+      "focus": [
+        0.499,
+        0.5023
+      ],
+      "shake": false,
+      "transition": "cut",
+      "polygon": null
+    },
+    {
+      "id": "p003_c04",
+      "src": "work/sample/crops/p003_c04.png",
+      "durationFrames": 73,
+      "motion": "zoom_in",
+      "focus": [
+        0.4992,
+        0.5015
+      ],
+      "shake": false,
+      "transition": "cut",
+      "polygon": null
+    },
+    {
+      "id": "p003_c05",
+      "src": "work/sample/crops/p003_c05.png",
+      "durationFrames": 85,
+      "motion": "pan_rtl",
+      "focus": [
+        0.4995,
+        0.5025
+      ],
+      "shake": false,
+      "transition": "cut",
+      "polygon": null
+    }
+  ]
+}

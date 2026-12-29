@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Hardened-runtime entitlements for KomaDirector, used for the app and for every nested binary,
+  including the core sidecar's Python (resources/core/bin/python3*, its .dylib and .so files).
+  - allow-jit: V8 in Electron's processes.
+  - allow-unsigned-executable-memory: CPython's ctypes and libffi closures in the core and plugins.
+  - disable-library-validation: the core loads extension modules that we did not sign: plugin
+    environments are created on the user's machine (`python -m komadirector plugins install`)
+    from wheels signed by their authors or not at all.
+  No sandbox, no camera, microphone or network-server entitlements: the core listens on 127.0.0.1
+  only, which the hardened runtime allows without an entitlement.
+-->
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+  <true/>
+  <key>com.apple.security.cs.disable-library-validation</key>
+  <true/>
+</dict>
+</plist>

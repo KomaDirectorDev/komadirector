@@ -1,0 +1,750 @@
+<!doctype html>
+<!--
+  KomaDirector scenario wireframes, one frame per step.
+  Low fidelity, like ui.html (which shows each screen on its own). Open in a browser.
+  Self-contained: no external assets and no scripts.
+  Scenario 1 screenshots: docs/wireframes/scenario/.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>KomaDirector — first export and return to a saved project</title>
+<style>
+  :root { --ink:#333; --line:#999; --soft:#e8e8e8; --softer:#f4f4f4; --accent:#2a6fdb; --warn:#c77700; --ok:#2e8b57; --err:#c0392b; --gap:#8e44ad; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 12px/1.4 system-ui, "Segoe UI", sans-serif; color: var(--ink); background: #d9d9d9; }
+  h1 { font-size: 16px; margin: 14px 16px 0; }
+  .sub { margin: 2px 16px 0; color: #555; max-width: 1400px; }
+  a { color: var(--accent); }
+
+  /* Overview */
+  .overview { margin: 12px 16px; padding: 12px 14px; background: #fff; border: 1px solid #999; width: 1408px; }
+  .overview h2 { font-size: 14px; margin: 0 0 8px; }
+  .flow { display: flex; align-items: stretch; gap: 0; }
+  .flow .box { flex: 1; border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; background: var(--softer); min-height: 92px; }
+  .flow .box.opt { border-style: dashed; background: #fbf8ff; }
+  .flow .box b { display: block; margin-bottom: 2px; }
+  .flow .arrow { flex: none; width: 22px; display: flex; align-items: center; justify-content: center; font-size: 16px; color: #666; }
+  .legend { display: flex; gap: 14px; margin-top: 10px; flex-wrap: wrap; align-items: center; }
+  .decided { margin-top: 10px; padding: 8px; background: #eef8ee; border: 1px solid #8bc48b; }
+
+  /* Steps */
+  .step { display: flex; gap: 16px; padding: 0 16px; align-items: flex-start; }
+  .next { margin: 6px 0 10px 16px; width: 960px; text-align: center; font-size: 13px; color: #555; }
+  .next b { color: var(--ink); }
+
+  /* Mini app frame (960×560) */
+  .app { width: 960px; height: 560px; background: #fff; border: 1px solid #777; display: grid; position: relative; flex: none; overflow: hidden;
+         grid-template-rows: 34px 1fr; grid-template-columns: 1fr 260px; grid-template-areas: "top top" "center right"; }
+  .app.fill { grid-template-columns: 170px 1fr 260px; grid-template-areas: "top top top" "left center right"; }
+  .app.timeline { grid-template-rows: 34px 1fr 150px; grid-template-areas: "top top" "center right" "bottom right"; }
+  .top { grid-area: top; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; padding: 0 8px; background: var(--softer); }
+  .left { grid-area: left; border-right: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; }
+  .center { grid-area: center; overflow: hidden; display: flex; flex-direction: column; position: relative; }
+  .right { grid-area: right; border-left: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; }
+  .bottom { grid-area: bottom; border-top: 1px solid var(--line); overflow: hidden; display: flex; flex-direction: column; }
+  .ph { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: #666; padding: 5px 8px; border-bottom: 1px solid var(--soft); background: var(--softer); display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+
+  .btn { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); border-radius: 3px; padding: 1px 7px; background: #fff; white-space: nowrap; }
+  .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .btn.dim { color: #aaa; border-color: #ccc; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+  .seg span { padding: 1px 9px; border-right: 1px solid var(--line); }
+  .seg span:last-child { border-right: 0; }
+  .seg span.on { background: var(--ink); color: #fff; }
+  .seg.ws { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; } .seg.ws span { justify-content: center; text-align: center; }
+  .spacer { flex: 1; }
+  .pill { border-radius: 10px; padding: 0 7px; font-size: 10px; border: 1px solid var(--line); background: #fff; white-space: nowrap; }
+  .pill.ok { border-color: var(--ok); color: var(--ok); }
+  .pill.warn { border-color: var(--warn); color: var(--warn); }
+  .pill.run { border-color: var(--accent); color: var(--accent); }
+  .pill.err { border-color: var(--err); color: var(--err); }
+  .pill.gap { border-color: var(--gap); color: var(--gap); }
+  .muted { color: #888; }
+
+  .img { position: relative; background: var(--soft); border: 1px solid var(--line);
+         background-image: linear-gradient(to top right, transparent calc(50% - .5px), #bbb, transparent calc(50% + .5px)),
+                           linear-gradient(to bottom right, transparent calc(50% - .5px), #bbb, transparent calc(50% + .5px)); }
+  .img.blank { background: #fff; background-image: none; border: 1px dashed #aaa; }
+  .img .cap { position: absolute; left: 3px; bottom: 2px; font-size: 10px; background: rgba(255,255,255,.85); padding: 0 3px; }
+  .img.sel { outline: 3px solid var(--accent); outline-offset: 1px; }
+  .img.chosen::after { content: "✓"; position: absolute; right: 3px; top: 1px; color: var(--ok); font-weight: 700; font-size: 13px; }
+  .img.pending { background-image: none; display: flex; align-items: center; justify-content: center; color: var(--accent); font-size: 10px; }
+
+  .grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; padding: 10px; }
+  .grid .img { height: 130px; }
+  .grid .meta { display: flex; justify-content: space-between; font-size: 10px; margin-top: 2px; }
+  .toolbar { display: flex; gap: 6px; align-items: center; padding: 6px 10px; border-bottom: 1px solid var(--soft); flex-wrap: wrap; }
+  .banner { margin: 6px 10px 0; padding: 4px 8px; border: 1px solid #8bc48b; background: #eef8ee; display: flex; gap: 8px; align-items: center; }
+  .banner.err { border-color: #e0a19a; background: #fdf0ee; }
+  .banner.warn { border-color: #f0c36d; background: #fff7e6; }
+  .hint { margin: 10px; padding: 18px; border: 2px dashed #bbb; border-radius: 6px; text-align: center; color: #777; }
+  .drop { position: absolute; inset: 0; background: rgba(42,111,219,.12); border: 3px dashed var(--accent); display: flex; align-items: center; justify-content: center; font-size: 15px; color: var(--accent); font-weight: 600; }
+  .dropline { position: absolute; width: 3px; background: var(--accent); }
+  .dragging { opacity: .45; }
+
+  .field { padding: 5px 8px; }
+  .field label { display: block; font-size: 10px; color: #666; margin-bottom: 2px; }
+  .input { border: 1px solid var(--line); border-radius: 3px; padding: 2px 6px; background: #fff; min-height: 20px; }
+  .input.area { min-height: 50px; color: #555; }
+  .bar { height: 5px; background: var(--soft); border-radius: 3px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); }
+  .row { display: flex; gap: 6px; align-items: center; padding: 4px 10px; flex-wrap: wrap; }
+
+  .strip { padding: 6px; display: flex; flex-direction: column; gap: 3px; }
+  .strip .cut { display: flex; gap: 6px; align-items: center; font-size: 11px; }
+  .strip .cut .img { width: 40px; height: 56px; flex: none; }
+  .strip .gp { margin-left: 16px; padding: 2px 5px; border: 1px dashed var(--line); border-radius: 3px; font-size: 10px; display: flex; gap: 4px; align-items: center; }
+  .strip .gp.sel { border: 2px solid var(--accent); background: #eef4ff; }
+  .tri { display: grid; grid-template-columns: 1fr 1.2fr 1fr; gap: 10px; padding: 8px 12px 2px; height: 220px; }
+  .tri .img { height: 100%; }
+  .lbl { text-align: center; font-size: 10px; color: #666; }
+  .cands { display: flex; gap: 8px; padding: 6px 12px; }
+  .cands .img { width: 70px; height: 96px; flex: none; }
+  .seed { position: absolute; left: 3px; top: 2px; font-size: 9px; background: #fff; border: 1px solid var(--line); padding: 0 2px; }
+
+  .track { display: flex; gap: 2px; height: 52px; margin: 6px 10px; }
+  .clip { border: 1px solid var(--line); background: var(--soft); font-size: 10px; padding: 2px 3px; position: relative; }
+  .clip.ib { background: #eef4ff; border-color: #8fb0e8; }
+  .clip.sel { outline: 2px solid var(--accent); }
+  .tr { width: 9px; flex: none; align-self: center; height: 20px; background: repeating-linear-gradient(45deg,#ccc 0 3px,#fff 3px 6px); border: 1px solid var(--line); }
+  .preview { flex: 1; margin: 10px; display: flex; align-items: center; justify-content: center; background: #222; color: #ccc; position: relative; }
+  .preview .img { width: 150px; height: 230px; }
+
+  .dock { position: absolute; top: 34px; right: 0; bottom: 0; width: 330px; background: #fff; border-left: 2px solid #555; display: flex; flex-direction: column; }
+  .chat { flex: 1; padding: 8px; display: flex; flex-direction: column; gap: 6px; overflow: hidden; }
+  .chat .user { align-self: flex-end; max-width: 85%; background: #e8f0fe; border: 1px solid #c9d8f5; padding: 4px 7px; border-radius: 8px 8px 2px 8px; }
+  .chat .card { border: 1px solid var(--line); border-radius: 4px; padding: 4px 7px; }
+  .chat .card.ask { border-color: #f0b44c; background: #fff8ea; }
+  .chat .mono { font-family: ui-monospace, monospace; font-size: 10px; color: #777; }
+  .chat .tool { font-size: 11px; color: #555; padding: 0 4px; display: flex; gap: 4px; align-items: center; white-space: nowrap; overflow: hidden; }
+  .chat .tool .ic { width: 12px; text-align: center; flex: none; }
+  .chat .agent { padding: 0 2px; }
+  .chat .planrow { font-size: 11px; color: #555; border: 1px dashed var(--line); border-radius: 4px; padding: 1px 6px; display: flex; gap: 4px; align-items: center; }
+  .chip { display: inline-flex; align-items: center; gap: 3px; border: 1px solid #9bb5e3; background: #f3f7ff; border-radius: 3px; padding: 0 5px; font-size: 10px; white-space: nowrap; }
+  .chip .img { width: 12px; height: 16px; }
+  .editor { border-top: 1px solid var(--line); padding: 6px 8px; display: flex; gap: 6px; align-items: flex-end; }
+  .editor .box { flex: 1; height: 44px; border: 1px solid #999; padding: 4px; color: #999; }
+  .editor.target { outline: 2px dashed var(--accent); outline-offset: -3px; background: #eef4ff; }
+  .editor.target .box { color: var(--ink); background: #fff; }
+  .dockbar { border-top: 1px solid var(--soft); padding: 4px 6px; display: flex; gap: 4px; align-items: center; font-size: 10px; background: var(--softer); }
+  .dockbar .btn { padding: 0 5px; font-size: 10px; }
+  .menu { position: absolute; background: #fff; border: 1px solid #555; box-shadow: 0 6px 18px rgba(0,0,0,.25); font-size: 11px; }
+  .menu .mt { padding: 4px 8px; border-bottom: 1px solid var(--soft); color: #666; font-size: 10px; text-transform: uppercase; letter-spacing: .04em; }
+  .menu .mi { padding: 4px 8px; border-bottom: 1px solid var(--soft); display: grid; grid-template-columns: 92px 1fr; gap: 4px; }
+  .menu .mi:last-child { border-bottom: 0; }
+  .menu .mi.on { background: #eef4ff; }
+  .ghost { position: absolute; display: flex; gap: 3px; padding: 3px; background: rgba(255,255,255,.8); border: 1px solid var(--accent); border-radius: 3px; opacity: .85; }
+  .ghost .img { width: 26px; height: 36px; }
+
+  .overlay { position: absolute; inset: 34px 0 0 0; background: rgba(30,30,30,.5); display: flex; align-items: center; justify-content: center; }
+  .dialog { background: #fff; border: 1px solid #555; width: 470px; box-shadow: 0 8px 24px rgba(0,0,0,.3); }
+  .dialog .dt { padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--softer); font-weight: 600; }
+  .dialog .db { padding: 10px; display: flex; flex-direction: column; gap: 6px; }
+  .dialog .df { padding: 8px 10px; border-top: 1px solid var(--soft); display: flex; gap: 6px; justify-content: flex-end; }
+  .tree { border: 1px solid var(--line); height: 120px; padding: 4px 6px; color: #555; font-size: 11px; }
+  .tree div.on { background: #eef4ff; }
+
+  /* Markers */
+  .m { display: inline-flex; flex: none; width: 17px; height: 17px; border-radius: 50%; background: #e4572e; color: #fff; font-weight: 700; font-size: 10px; align-items: center; justify-content: center; vertical-align: middle; text-transform: none; letter-spacing: 0; }
+  .m.e { background: #6c757d; }  /* empty state */
+  .m.w { background: var(--accent); }  /* wait */
+  .m.x { background: var(--err); }  /* error */
+
+  /* Notes */
+  .notes { width: 432px; flex: none; background: #fff; border: 1px solid #999; padding: 10px 12px; }
+  .notes h2 { font-size: 14px; margin: 0 0 4px; }
+  .notes .scr { color: #555; margin-bottom: 6px; }
+  .notes ol { padding-left: 18px; margin: 4px 0 6px; }
+  .notes li { margin-bottom: 4px; }
+  .notes li::marker { color: #e4572e; font-weight: 700; }
+  .notes table { border-collapse: collapse; width: 100%; margin-top: 4px; }
+  .notes td { border-top: 1px solid var(--soft); padding: 4px 4px; vertical-align: top; }
+  .notes td:first-child { width: 72px; white-space: nowrap; }
+  .notes .today { margin-top: 8px; padding: 6px 8px; background: #f6f0fb; border: 1px solid #c9a7e0; }
+  .notes .today.ok { background: #eef8ee; border-color: #8bc48b; }
+  .ret { font-weight: 600; white-space: nowrap; }
+</style>
+</head>
+<body>
+<h1>KomaDirector — first export and return to a saved project (design example)</h1>
+<div class="sub">
+  Low-fidelity design example, 960×560 per frame. The screens themselves are in <a href="ui.html">ui.html</a>; this page illustrates the order a user goes through them and what happens between them.
+  Each step shows the screen, the user's action and what changes,
+  with its <span class="m e">E</span> empty state, <span class="m w">W</span> wait and <span class="m x">X</span> error, and where the user goes next.
+  "Today" describes current app behavior. The end-to-end test follows the paths available in the app.
+</div>
+
+<div class="overview" id="overview">
+  <h2>Scenario 1 · From launch to the final video</h2>
+  <div class="flow">
+    <a class="box" href="#step-1"><b>1. Launch</b>Untitled project with one blank cut, in Arrange.<br><span class="pill ok">works</span></a>
+    <div class="arrow">→</div>
+    <a class="box" href="#step-2"><b>2. Bring in cuts</b>Import or drop images, a folder, a zip or a storyboard; they replace the blank cut.<br><span class="pill ok">works</span></a>
+    <div class="arrow">→</div>
+    <a class="box" href="#step-3"><b>3. Arrange</b>Check the reading order, reorder, delete.<br><span class="pill ok">works</span></a>
+    <div class="arrow">→</div>
+    <a class="box" href="#step-4"><b>4. Fill, per gap</b>Prompt, candidates over several seeds, compare, choose in-betweens. Jobs show progress.<br><span class="pill ok">works</span></a>
+    <div class="arrow">→</div>
+    <a class="box opt" href="#step-5"><b>5. Assistant (optional)</b>Asked in plain words, the agent does steps 2–4 with the app's tools; approvals follow the permission mode.<br><span class="pill ok">works</span></a>
+    <div class="arrow">→</div>
+    <a class="box" href="#step-6"><b>6. Timeline</b>Cuts and chosen in-betweens in order; durations, transitions, preview.<br><span class="pill ok">works</span></a>
+    <div class="arrow">→</div>
+    <a class="box" href="#step-7"><b>7. Export</b>Render the video, then use Save video as… and open its folder.<br><span class="pill ok">works</span></a>
+    <div class="arrow">→</div>
+    <a class="box" href="#step-8"><b>8. Save as</b>Give the untitled project a place.<br><span class="pill ok">works</span></a>
+  </div>
+  <div class="legend">
+    <span><span class="m">1</span> action / change</span>
+    <span><span class="m e">E</span> empty state</span>
+    <span><span class="m w">W</span> wait (job running)</span>
+    <span><span class="m x">X</span> error</span>
+    <span><span class="pill ok">works</span> implemented in the app (design example)</span>
+    <span>Step 5 is optional (dashed): the user can let the assistant do steps 2–4, or do them by hand, or mix both.</span>
+  </div>
+  <div class="decided">Save as is available at any earlier step. It is drawn last because an untitled project works all the way to a video first. <a href="#scenario-2">Continue to scenario 2</a>.</div>
+</div>
+
+<!-- ============================================ 1. LAUNCH ============================================ -->
+<div class="step" id="step-1">
+  <div class="app">
+    <div class="top"><b>KomaDirector</b><span><span class="m">1</span> <b>Untitled</b></span><span class="btn">Save as…</span>
+      <div class="seg ws"><span class="on">Arrange</span><span>Fill</span><span>Timeline</span></div><span class="spacer"></span>
+      <span class="btn">Jobs</span><span class="btn">Plugins <span class="pill ok">● 6 ready</span></span><span class="btn">Assistant</span><span class="btn">⚙</span></div>
+    <div class="center">
+      <div class="toolbar"><b>1 cut</b><span class="muted">·</span><span class="muted">Import</span><span class="btn">Images…</span><span class="btn">Folder…</span><span class="btn">Zip…</span><span class="btn">Storyboard…</span><span class="btn">Split page…</span></div>
+      <div class="grid">
+        <div><div class="img blank sel" style="height:170px"><span class="cap">blank · 1080×1920</span></div><div class="meta"><span><span class="m">2</span> 1 · blank</span><span class="muted">untouched</span></div></div>
+      </div>
+      <div class="hint"><span class="m e">E</span> Drop images, a folder, a zip or a storyboard anywhere — they replace the blank cut.<br><span class="muted">Fill needs 2 cuts to make a gap; Timeline already shows the blank cut.</span></div>
+    </div>
+    <div class="right"><div class="ph">Selected cut</div>
+      <div class="field"><label>Image</label><div class="input">blank (white) · 1080×1920</div></div>
+      <div class="field"><label>Project</label><div class="input">Untitled · <span class="muted">not saved yet</span></div></div>
+      <div class="field"><span class="btn">Duplicate</span> <span class="btn">Delete</span></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>1. Launch</h2>
+    <div class="scr">Screen: Arrange (main window), right after the app starts.</div>
+    <ol>
+      <li>The user starts the app. With no project to reopen, the core creates an <b>untitled project</b> in the app data folder; the top bar shows <b>Untitled</b> and <b>Save as…</b>. Import, the assistant, Fill and Timeline work at once.</li>
+      <li>The project starts with <b>one blank cut</b> (white PNG the size of the project canvas, 1080×1920 by default), so the first screen is not empty (F2). It opens in <b>Arrange</b>, where cuts come in.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>The blank cut and the drop hint are the empty state. Fill says it needs a second cut and offers Import; it never sends the user to a dead end.</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>The core starting: the frame shows "Starting core…" with the core's state (exists today).</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>The core does not start: message and Retry (exists) → <span class="ret">back to 1</span>. The untitled folder cannot be created: "No project open" with New / Open / Recent → <span class="ret">back to 1</span>. An untitled project left by a crash is offered on the next launch → <span class="ret">its last step</span>.</td></tr>
+    </table>
+    <div class="today"><b>Today:</b> works as drawn. Launch opens an untitled project in the app data folder with Save as…, one blank cut, in Arrange; <b>New…</b> creates a fresh untitled project the same way without asking for a folder; Fill with fewer than 2 cuts offers Import and takes drops. An untitled project with content left by a crash or shelved by Open/Recent reopens first on the next launch (ahead of the last saved project). With a saved project in Recent and no shelved untitled work, launch reopens it instead (<a href="#scenario-2">scenario 2</a>).</div>
+  </div>
+</div>
+<div class="next">↓ <b>Step 2.</b> The user brings in their cuts.</div>
+
+<!-- ============================================ 2. BRING IN CUTS ============================================ -->
+<div class="step" id="step-2">
+  <div class="app">
+    <div class="top"><b>KomaDirector</b><b>Untitled</b><span class="btn">Save as…</span>
+      <div class="seg ws"><span class="on">Arrange</span><span>Fill</span><span>Timeline</span></div><span class="spacer"></span>
+      <span class="btn">Jobs <span class="pill run">1 running</span></span><span class="btn">Plugins <span class="pill ok">● 6 ready</span></span><span class="btn">Assistant</span><span class="btn">⚙</span></div>
+    <div class="center">
+      <div class="toolbar"><b>12 cuts</b><span class="muted">·</span><span class="muted">Import</span><span class="btn">Images…</span><span class="btn">Folder…</span><span class="btn">Zip…</span><span class="btn">Storyboard…</span><span class="btn">Split page…</span></div>
+      <div class="banner"><span class="m">2</span> Imported 12 cuts from <b>ep01/</b> · the blank cut was replaced <span class="spacer"></span><span class="btn">Undo</span></div>
+      <div class="banner err"><span class="m x">X</span> 2 files could not be read: <span class="muted">notes.txt (not an image), c013.psd (unsupported)</span> <span class="spacer"></span><span class="btn">Details</span></div>
+      <div class="grid">
+        <div><div class="img"><span class="cap">c001</span></div><div class="meta"><span>1</span><span class="muted">c001.png</span></div></div>
+        <div><div class="img"><span class="cap">c002</span></div><div class="meta"><span>2</span><span class="muted">c002.png</span></div></div>
+        <div><div class="img"><span class="cap">c003</span></div><div class="meta"><span>3</span><span class="muted">c003.png</span></div></div>
+        <div><div class="img"><span class="cap">c004</span></div><div class="meta"><span>4</span><span class="muted">c004.png</span></div></div>
+        <div><div class="img pending"><span><span class="m w">W</span> loading</span></div><div class="meta"><span>5</span><span class="muted">c005.png</span></div></div>
+        <div><div class="img pending">…</div><div class="meta"><span>6</span><span class="muted">c006.png</span></div></div>
+      </div>
+      <div class="drop" style="inset:auto 10px 10px 10px;height:110px"><span><span class="m">1</span> Drop to import 3 images (after c012)</span></div>
+    </div>
+    <div class="right"><div class="ph">Import</div>
+      <div class="field"><label>From</label><div class="input">Images, a folder, a zip or a storyboard.json (with its inbetween_plan.json)</div></div>
+      <div class="field"><label>Order</label><div class="input">by file name (natural sort); a storyboard keeps its own order and gap prompts</div></div>
+      <div class="field"><label>Page images</label><div class="input">Split page… finds the panels (segment plugin)</div></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>2. Bring in cuts</h2>
+    <div class="scr">Screen: Arrange, or any workspace for a drop.</div>
+    <ol>
+      <li>The user imports images, a folder, a zip or a storyboard from the toolbar, or <b>drops</b> them on the window (any workspace switches to Arrange to show them). Dropped on the assistant dock instead, they are attached to the message, not imported (step 5).</li>
+      <li>The cuts appear in file order. While the blank cut is <b>untouched</b>, the import <b>replaces</b> it instead of leaving it in front; a touched blank cut stays like any other cut.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>Step 1's blank cut and drop hint.</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>Large folders and zips: cuts appear as they are copied; thumbnails load as they scroll into view. A storyboard import is a job in the queue.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>Unreadable or unsupported files are listed; the readable ones are imported. A storyboard without its plan, or a broken zip, imports nothing and says why → <span class="ret">back to 2</span>.</td></tr>
+    </table>
+    <div class="today ok"><b>Today:</b> works as drawn. Images… / Folder… / Zip… / Storyboard… / Split page… work in Arrange, and a drop on any workspace imports and switches to Arrange. A new project's untouched blank cut is replaced by an import, a storyboard or a page split. After an import Arrange says how many cuts came in and from where, says when the blank cut was replaced, and offers Undo until the project changes; files that could not be read are skipped and listed with the reason, under Details.</div>
+  </div>
+</div>
+<div class="next">↓ <b>Step 3.</b> The user checks the order before filling gaps.</div>
+
+<!-- ============================================ 3. ARRANGE ============================================ -->
+<div class="step" id="step-3">
+  <div class="app">
+    <div class="top"><b>KomaDirector</b><b>Untitled</b><span class="btn">Save as…</span>
+      <div class="seg ws"><span class="on">Arrange</span><span>Fill</span><span>Timeline</span></div><span class="spacer"></span>
+      <span class="btn">Jobs</span><span class="btn">Plugins <span class="pill ok">● 6 ready</span></span><span class="btn">Assistant</span><span class="btn">⚙</span></div>
+    <div class="center">
+      <div class="toolbar"><b>12 cuts</b><span class="muted">· 2 selected</span><span class="spacer"></span><span class="btn">Duplicate</span><span class="btn">Delete</span><span class="btn primary">Fill gaps →</span></div>
+      <div class="grid" style="position:relative">
+        <div><div class="img"><span class="cap">c001</span></div><div class="meta"><span>1</span><span class="muted">c001.png</span></div></div>
+        <div><div class="img"><span class="cap">c002</span></div><div class="meta"><span>2</span><span class="muted">c002.png</span></div></div>
+        <div class="dragging"><div class="img sel"><span class="cap">c005</span></div><div class="meta"><span>5</span><span class="muted">c005.png</span></div></div>
+        <div class="dragging"><div class="img sel"><span class="cap">c006</span></div><div class="meta"><span>6</span><span class="muted">c006.png</span></div></div>
+        <div><div class="img"><span class="cap">c003</span></div><div class="meta"><span>3</span><span class="muted">c003.png</span></div></div>
+        <div><div class="img"><span class="cap">c004</span></div><div class="meta"><span>4</span><span class="muted">c004.png</span></div></div>
+        <div><div class="img"><span class="cap">c007</span></div><div class="meta"><span>7</span><span class="muted">c007.png</span></div></div>
+        <div><div class="img"><span class="cap">c008</span></div><div class="meta"><span>8</span><span class="muted">c008.png</span></div></div>
+        <span class="dropline" style="left:325px;top:10px;height:150px"></span>
+      </div>
+      <div class="row"><span class="m">1</span> Drag (or Alt+←/→) moves the selected cuts; Shift/Ctrl+click selects several. <span class="m">2</span> Delete removes them.</div>
+    </div>
+    <div class="right"><div class="ph">Selected cut</div>
+      <div class="img" style="height:200px;margin:8px"><span class="cap">c005 · 1080×1920</span></div>
+      <div class="field"><label>Source</label><div class="input">cuts/c005.png</div></div>
+      <div class="field"><span class="btn">Duplicate</span> <span class="btn">Delete</span> <span class="btn">Edit split</span></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>3. Arrange</h2>
+    <div class="scr">Screen: Arrange cut grid.</div>
+    <ol>
+      <li>The user checks the reading order and moves cuts by drag or keyboard (Alt+arrow).</li>
+      <li>Deletes cuts that do not belong; duplicates one to hold a shot longer. The gaps between neighbouring cuts follow the order. <b>Fill gaps →</b> goes to step 4.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>Fewer than 2 cuts: "Add at least one more cut to make a gap" with Import → <span class="ret">back to 2</span>.</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>Split page runs a segment job (Jobs shows it); the new cuts appear when it ends.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>A move or delete the core refuses (the project changed meanwhile): message, the grid reloads the core's order → <span class="ret">stay on 3</span>. A cut whose image is missing shows a broken thumbnail; restore the missing file in the project folder or delete the cut and import a replacement → <span class="ret">stay on 3</span>.</td></tr>
+    </table>
+    <div class="today ok"><b>Today:</b> works — drag and keyboard reorder, multi-select, duplicate, Delete, split page. <b>Fill gaps →</b> goes to Fill on the first gap with nothing chosen.</div>
+  </div>
+</div>
+<div class="next">↓ <b>Step 4.</b> The user fills each gap (or asks the assistant, step 5).</div>
+
+<!-- ============================================ 4. FILL ============================================ -->
+<div class="step" id="step-4">
+  <div class="app fill">
+    <div class="top"><b>KomaDirector</b><b>Untitled</b><span class="btn">Save as…</span>
+      <div class="seg ws"><span>Arrange</span><span class="on">Fill</span><span>Timeline</span></div><span class="spacer"></span>
+      <span class="btn">Jobs <span class="pill run">4 running</span></span><span class="btn">Plugins <span class="pill ok">● 6 ready</span></span><span class="btn">Assistant</span><span class="btn">⚙</span></div>
+    <div class="left"><div class="ph">Cuts and gaps <span>12 · 11</span></div>
+      <div class="strip">
+        <div class="cut"><div class="img"><span class="cap">c001</span></div>c001</div>
+        <div class="gp"><span class="pill ok">✓ 2</span>chosen</div>
+        <div class="cut"><div class="img"><span class="cap">c002</span></div>c002</div>
+        <div class="gp sel"><span class="m">1</span><span class="pill run">⟳ 4</span></div>
+        <div class="cut"><div class="img"><span class="cap">c005</span></div>c005</div>
+        <div class="gp"><span class="muted">empty</span></div>
+        <div class="cut"><div class="img"><span class="cap">c006</span></div>c006</div>
+      </div>
+    </div>
+    <div class="center">
+      <div class="ph"><span>Gap c002 → c005</span><span class="seg"><span class="on">Side by side</span><span>Flip</span><span>Onion</span></span></div>
+      <div class="tri">
+        <div style="display:flex;flex-direction:column"><div class="img" style="flex:1"><span class="cap">A · c002</span></div></div>
+        <div style="display:flex;flex-direction:column"><div class="img sel" style="flex:1"><span class="cap">candidate · seed 43</span></div></div>
+        <div style="display:flex;flex-direction:column"><div class="img" style="flex:1"><span class="cap">B · c005</span></div></div>
+      </div>
+      <div class="row"><span class="m">3</span><b>Candidates</b> <span class="muted">generate.fake-blend · 4 seeds</span></div>
+      <div class="cands">
+        <div class="img chosen"><span class="seed">42</span></div>
+        <div class="img sel"><span class="seed">43</span></div>
+        <div class="img pending"><span><span class="m w">W</span> 60%</span></div>
+        <div class="img pending"><span class="muted">queued</span></div>
+        <span style="align-self:center" class="row"><span class="btn">✓ Choose</span><span class="btn">☆ Keep</span><span class="btn">✕ Discard</span></span>
+      </div>
+      <div class="row"><span class="m">4</span><b>Chosen</b> <span class="muted">(play order)</span>
+        <div class="img" style="width:34px;height:46px"></div><div class="img" style="width:34px;height:46px"></div><span class="muted">drag to reorder</span></div>
+    </div>
+    <div class="right"><div class="ph">Gap</div>
+      <div class="field"><label><span class="m">2</span> What happens between the cuts</label><div class="input area">She turns from the window toward the door.</div></div>
+      <div class="field"><span class="btn">Draft prompt</span> <span class="muted">prompt.template</span></div>
+      <div class="field"><label>Engine</label><div class="input">generate.fake-blend ▾</div></div>
+      <div class="field"><div style="display:flex;gap:6px"><div class="input" style="flex:1">Count 4</div><div class="input" style="flex:1">Seed 42</div></div></div>
+      <div class="field"><span class="btn primary">Generate</span> <span class="btn">Advanced</span></div>
+      <div class="banner err" style="margin:6px 8px"><span class="m x">X</span><span>Run 3 failed: plugin offline <span class="btn">Retry</span></span></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>4. Fill, per gap</h2>
+    <div class="scr">Screen: Fill (cut strip, gap workbench, inspector). Details in ui.html "Fill".</div>
+    <ol>
+      <li>The user picks a gap in the strip (the first unfilled gap is selected on entry).</li>
+      <li>Writes what happens between the cuts, or drafts a prompt with a prompt plugin.</li>
+      <li>Generates candidates over several seeds; compares side by side, flip or onion skin; keeps or discards.</li>
+      <li>Chooses one or more in-betweens and orders them. The strip shows the gap as filled; the next gap follows.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>No gaps (fewer than 2 cuts): Import → <span class="ret">back to 2</span>. No generate plugin ready: the Plugins drawer says why (offline, needs a key) → <span class="ret">stay on 4</span>.</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>Each seed is a job: placeholders with progress in the tray, the count in the top bar's Jobs. The user may switch gaps or workspaces meanwhile; results land in their gap.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>A failed or cancelled run shows its reason on the run with Retry; the other seeds still arrive → <span class="ret">stay on 4, same gap</span>. Missing key or offline plugin → Plugins drawer → <span class="ret">back to 4</span>.</td></tr>
+    </table>
+    <div class="today ok"><b>Today:</b> works — gap selection, intent and prompt drafting, multi-seed candidates, compare modes, keep / discard / choose with order, job drawer.</div>
+  </div>
+</div>
+<div class="next">↓ <b>Step 5</b> (optional): the assistant does steps 2–4 on request. Otherwise go on to <b>step 6</b>.</div>
+
+<!-- ============================================ 5. ASSISTANT ============================================ -->
+<div class="step" id="step-5">
+  <div class="app fill">
+    <div class="top"><b>KomaDirector</b><b>Untitled</b><span class="btn">Save as…</span>
+      <div class="seg ws"><span>Arrange</span><span class="on">Fill</span><span>Timeline</span></div><span class="spacer"></span>
+      <span class="btn">Jobs <span class="pill run">4 running</span></span><span class="btn">Plugins</span><span class="btn" style="background:#eef4ff">Assistant ◧</span><span class="btn">⚙</span></div>
+    <div class="left"><div class="ph">Cuts and gaps</div>
+      <div class="strip">
+        <div class="cut"><div class="img"><span class="cap">c001</span></div>c001</div>
+        <div class="gp"><span class="pill ok">✓ 1</span></div>
+        <div class="cut"><div class="img sel"><span class="cap">c002</span></div>c002</div>
+        <div class="gp sel"><span class="pill run">⟳ 4</span></div>
+        <div class="cut"><div class="img sel"><span class="cap">c005</span></div>c005</div>
+      </div>
+    </div>
+    <div class="center"><div class="ph">Gap c002 → c005 <span class="muted">(selected by the agent)</span></div>
+      <div class="tri" style="width:330px"><div class="img"></div><div class="img"></div><div class="img"></div></div></div>
+    <div class="dock">
+      <div class="ph"><span>Fill the empty gaps</span><span><span class="btn">+</span> <span class="btn">History</span> <span class="btn">⋯</span></span></div>
+      <div class="chat">
+        <div class="user"><span class="m">1</span> <span class="chip">▣ ep01/ · 12 images</span><br>Import these and fill the gaps between them.</div>
+        <div class="planrow"><span class="m">2</span> ▸ Plan <span class="muted">· written by the agent · 3 items</span></div>
+        <div class="tool"><span class="ic">▸</span><span class="ic" style="color:var(--ok)">✓</span>import_cuts ep01/ · 12 cuts</div>
+        <div class="tool"><span class="ic">▸</span><span class="ic" style="color:var(--ok)">✓</span>draft_gap_prompt · 11 gaps</div>
+        <div class="agent">Imported 12 cuts and drafted 11 prompts. Next: 4 candidates per gap.</div>
+        <div class="card ask"><span class="m">3</span> <b>Change the project:</b> generate_candidates<div class="mono">c002 → c005 · generate.fake-blend · 4 seeds</div><span class="btn">Allow once</span> <span class="btn">Always allow</span> <span class="btn">Deny</span></div>
+        <div class="tool"><span class="m w">W</span><span class="ic" style="color:var(--accent)">⟳</span>generate_candidates c001 → c002 · 2/4</div>
+        <div class="tool"><span class="m x">X</span><span class="ic" style="color:var(--err)">✕</span>generate_candidates c005 → c006 · plugin offline</div>
+      </div>
+      <div class="editor target"><span class="box"><span class="m">4</span> <span class="chip"><span class="img"></span>c002</span> <span class="chip"><span class="img"></span>c005</span> fill the gap between these two</span><span class="btn">Stop</span></div>
+      <div class="dockbar"><span class="m">5</span><span class="btn">Agent ▾</span><span class="btn" style="background:#eef4ff">Manual ▾</span><span class="btn">model ▾</span><span class="btn">effort ▾</span><span class="spacer"></span><span class="muted">12k</span></div>
+    </div>
+    <div class="ghost" style="left:552px;top:420px;flex-direction:column;align-items:center"><div style="display:flex;gap:3px"><div class="img"></div><div class="img"></div></div><span style="font-size:10px;color:var(--accent)">2 cuts</span></div>
+    <div class="menu" style="left:182px;bottom:10px;width:322px">
+      <div class="mt"><span class="m">5</span> Permission mode (menu open)</div>
+      <div class="mi on"><b>● Manual</b><span>ask for every project change (default)</span></div>
+      <div class="mi"><b>○ Accept edits</b><span>allow reversible edits (order, prompts, choose); ask for import, delete, costly generation</span></div>
+      <div class="mi"><b>○ Plan</b><span>read only: shows a plan; approve, then it runs as Manual or Auto</span></div>
+      <div class="mi"><b>○ Auto</b><span>allow all app tools for this project; never external access or keys</span></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>5. Assistant (optional)</h2>
+    <div class="scr">Screen: the assistant dock beside any workspace (F3, Zed-style).</div>
+    <ol>
+      <li>The user talks in plain words; the agent picks the app's tools itself (no import / prompt / candidates / choose steps to tick). Images, a folder or a zip <b>dropped on the dock</b> become chips the agent can read and import ("import these"); dropped elsewhere they are imported directly (step 2).</li>
+      <li>A plan shows only when the agent writes one, collapsed. Tool calls are collapsed one-line rows (✓ ⟳ ✕); a click shows arguments and result. The workspace follows what the agent selects.</li>
+      <li>Only changes that need approval stand out, as cards with <b>Allow once / Always allow / Deny</b> and the exact call. The user can take over by hand at any time.</li>
+      <li>Cuts dragged from the cut strip into the dock become chips in the message: "fill the gap between these two".</li>
+      <li>Bottom bar: agent, <b>permission mode</b> (menu drawn open) and the agent's <b>model</b> and <b>effort</b>. No "Bypass permissions" mode: approvals are bound to what the user saw, and a bypass would undo that. Model and effort show only when the connected ACP agent offers them; they belong to the agent, not to the app.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>No agent configured: "Add an agent" (in Settings) instead of a setup form. Model and effort are hidden unless the agent offers them.</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>The running tool's row shows ⟳ and progress; Send becomes Stop. In Plan mode nothing changes until the user approves the plan.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>A tool fails or is denied: its row says so and the agent continues or asks. The agent exits: a notice in the thread, Restart → the user continues by hand <span class="ret">on the step the agent was on (2–4)</span>.</td></tr>
+    </table>
+    <div class="today"><b>Today:</b> works as drawn: a dock beside any workspace that stays open with Jobs, collapsed tool rows, approval cards, the permission modes Manual / Accept edits / Plan / Auto, and the agent's model and effort when it offers them; "Add an agent" when none is set. Images, folders and zips dropped on the dock and cuts dragged from the strip become chips. <code>import_cuts</code> imports files, a folder or a zip by path after the user sees every image, and a message with attached images offers "Add these as cuts" (the user's own import, no approval). The end-to-end test opens the dock; a scripted agent covers the rest in <code>app/ui/test/e2e/assistant.test.ts</code>.</div>
+  </div>
+</div>
+<div class="next">↓ <b>Step 6.</b> The user goes to Timeline.</div>
+
+<!-- ============================================ 6. TIMELINE ============================================ -->
+<div class="step" id="step-6">
+  <div class="app timeline">
+    <div class="top"><b>KomaDirector</b><b>Untitled</b><span class="btn">Save as…</span>
+      <div class="seg ws"><span>Arrange</span><span>Fill</span><span class="on">Timeline</span></div><span class="spacer"></span>
+      <span class="btn">Jobs</span><span class="btn">Plugins</span><span class="btn">Assistant</span><span class="btn">⚙</span></div>
+    <div class="center">
+      <div class="banner warn"><span class="m">1</span> Built from 12 cuts and 9 chosen in-betweens. <span class="m">3</span> 2 in-betweens chosen since the last build. <span class="spacer"></span><span class="btn">Rebuild</span></div>
+      <div class="preview"><div class="img"><span class="cap">c002 → c005 · 2/2</span></div><span style="position:absolute;bottom:6px;left:10px">▶ 00:07.2 / 00:31.0 · 30 fps</span></div>
+    </div>
+    <div class="bottom"><div class="ph">Main track <span class="muted">cuts and in-betweens in order</span></div>
+      <div class="track">
+        <div class="clip" style="width:90px">c001<br><span class="muted">3.0 s · pan</span></div><div class="tr"></div>
+        <div class="clip ib" style="width:30px">ib</div><div class="clip ib" style="width:30px">ib</div><div class="tr"></div>
+        <div class="clip" style="width:60px">c002</div><div class="tr"></div>
+        <div class="clip ib sel" style="width:30px">ib</div><div class="clip ib" style="width:30px">ib</div><div class="tr"></div>
+        <div class="clip" style="width:70px">c005</div><div class="tr"></div>
+        <div class="clip" style="width:70px">c006</div><span class="muted" style="align-self:center">fade</span><div class="tr"></div>
+        <div class="clip" style="width:80px">c007</div><div class="clip" style="width:80px">…</div>
+      </div>
+    </div>
+    <div class="right"><div class="ph"><span><span class="m">2</span> Item</span></div>
+      <div class="field"><label>Duration</label><div class="input">0.25 s <span class="muted">(inside gap c002 → c005 · moves the next key)</span></div></div>
+      <div class="field"><label>Motion</label><div class="input">none ▾</div></div>
+      <div class="field"><label>Transition in</label><div class="input">cut ▾ <span class="muted">(from the gap)</span></div></div>
+      <div class="field"><label>Focus</label><div class="input">centre</div></div>
+      <div class="ph" style="margin-top:8px">Export <span class="muted">step 7</span></div>
+      <div class="field"><span class="btn primary">Render video…</span></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>6. Timeline</h2>
+    <div class="scr">Screen: Timeline (preview, main track, inspector).</div>
+    <ol>
+      <li>The timeline is <b>already built</b> from the cuts and the chosen in-betweens, in order (<code>docs/plan.md</code> §7 item 1).</li>
+      <li>The user sets durations, motion, focus and transitions per item, and previews (Space plays). <b>Timeline sets the lengths, keys set positions inside their gap:</b> changing a cut's duration (or a gap's length) moves everything after it, and keys move with their gap. Changing an in-between's duration moves only the next key or chosen image in the same gap, so the gap keeps its length; Fill shows that key at its new position. A key cannot be moved out of its gap or past its neighbours.</li>
+      <li>When cuts or chosen images change after the build, the timeline says it is out of date; Rebuild keeps the user's edits and says which ones it dropped.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>No in-betweens chosen: the timeline holds the cuts only (valid; transitions fill the gaps). No cuts → <span class="ret">back to 2</span>.</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>Building (short); the preview loads the visible frames at screen size.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>Build fails or an image is missing: the message names the cut or gap → <span class="ret">back to 3 (cut) or 4 (gap)</span>. An edit refused because the timeline changed meanwhile: reload → <span class="ret">stay on 6</span>.</td></tr>
+    </table>
+    <div class="today ok"><b>Today</b> · works. The inspector, preview, rebuild with dropped-edit report and auto-build on first open work, and the timeline follows the timing model below: cut and gap-length edits ripple while keys keep their offsets inside their gap, edits inside a gap move only the next boundary, the core refuses key moves or gap shortenings that put a key outside its gap or out of order (naming the key), non-key chosen images share their leaf span evenly, Fill measures offsets from the left cut's end and clamps Make key, and the inspector notes what an in-gap duration edit moves.</div>
+    <div class="decided"><b>Timing model: where time is set.</b> The Timeline sets each cut's duration and each gap's length (a gap runs from the end of its left cut to the start of its right cut); a key sets only its position inside its gap, as an offset from the gap's start. Rules: a cut or gap-length edit moves everything after it; an edit inside a gap moves only the next boundary in that gap; keys stay inside their gap and in order (the core refuses a move that breaks this); chosen images that are not keys share their gap's span, evenly by default. Details: <code>docs/plan.md</code> §7.</div>
+  </div>
+</div>
+<div class="next">↓ <b>Step 7.</b> The user renders the video.</div>
+
+<!-- ============================================ 7. EXPORT ============================================ -->
+<div class="step" id="step-7">
+  <div class="app timeline">
+    <div class="top"><b>KomaDirector</b><b>Untitled</b><span class="btn">Save as…</span>
+      <div class="seg ws"><span>Arrange</span><span>Fill</span><span class="on">Timeline</span></div><span class="spacer"></span>
+      <span class="btn">Jobs <span class="pill run">1 running</span></span><span class="btn">Plugins</span><span class="btn">Assistant</span><span class="btn">⚙</span></div>
+    <div class="center"><div class="preview"><div class="img"></div></div></div>
+    <div class="bottom"><div class="ph">Main track</div>
+      <div class="track"><div class="clip" style="width:90px">c001</div><div class="clip ib" style="width:30px"></div><div class="clip" style="width:60px">c002</div><div class="clip ib" style="width:30px"></div><div class="clip" style="width:70px">c005</div><div class="clip" style="width:300px">…</div></div>
+    </div>
+    <div class="right"><div class="ph"><span><span class="m">1</span> Export</span></div>
+      <div class="field"><label>Render plugin</label><div class="input">render.webcodecs ▾ <span class="pill ok">ready</span></div></div>
+      <div class="field"><label>Size</label><div class="input">1080×1920 (project) ▾</div></div>
+      <div class="field"><label>fps</label><div class="input">30</div></div>
+      <div class="field"><span class="btn primary">Render video</span> <span class="btn">Settings ▸</span></div>
+      <div class="field"><label><span class="m w">W</span> While rendering · frame 520 / 930</label><div class="bar"><i style="width:56%"></i></div> <span class="btn" style="margin-top:4px">Cancel</span></div>
+      <div class="banner" style="margin:4px 8px"><span class="m">2</span><span>Render succeeded<br><span class="btn">Save video as…</span></span></div>
+      <div class="banner" style="margin:4px 8px"><span class="m">3</span><span>Saved · ep01.mp4<br><span class="btn">Show in folder</span> <span class="btn">Open</span></span></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>7. Export</h2>
+    <div class="scr">Screen: Timeline, Export panel (role: render).</div>
+    <ol>
+      <li>Choose the render plugin (default <code>render.webcodecs</code>, H.264 MP4), size and FPS, then select <b>Render video</b>. The core runs the render as a job.</li>
+      <li>When the render succeeds, select <b>Save video as…</b>. The picker uses the finished video's extension. To replace an existing file, select that exact file and confirm in the picker.</li>
+      <li>Use <b>Show in folder</b> or <b>Open</b> on the saved copy. The run record keeps plugin, version, settings and time (principle 6).</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>No timeline: Render video is disabled with "Build the timeline first" → <span class="ret">back to 6</span>. No render plugin ready: Plugins drawer → <span class="ret">stay on 7</span>.</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>Progress and Cancel in the panel and in Jobs; the user may keep working, and the render uses the timeline as it was when started.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>If rendering fails, review the reason and try <b>Render video</b> again. For a missing image, return to step 6 (or 3 / 4 for its cut or gap). If saving fails, use <b>Save video as…</b> again with a writable destination and the rendered extension.</td></tr>
+    </table>
+    <div class="today"><b>Today.</b> The render finishes in <code>runs/&lt;id&gt;/</code>. After the picker returns a path, <code>POST /timeline/export/{job_id}/save</code> saves a copy to that exact path. The core rejects a mismatched extension and keeps the existing files intact. Cancelling the picker or a save error leaves the completed render available for another save attempt. The panel remembers the last successful destination per project for the session.</div>
+  </div>
+</div>
+<div class="next">↓ <b>Step 8.</b> The user keeps the project.</div>
+
+<!-- ============================================ 8. SAVE AS ============================================ -->
+<div class="step" id="step-8">
+  <div class="app">
+    <div class="top"><b>KomaDirector</b><b>Untitled</b><span class="btn primary"><span class="m" style="margin-right:2px">1</span> Save as…</span>
+      <div class="seg ws"><span>Arrange</span><span>Fill</span><span class="on">Timeline</span></div><span class="spacer"></span>
+      <span class="btn">Jobs</span><span class="btn">Plugins</span><span class="btn">Assistant</span><span class="btn">⚙</span></div>
+    <div class="center"></div>
+    <div class="right"></div>
+    <div class="overlay">
+      <div style="display:flex;gap:18px;align-items:flex-start">
+        <div class="dialog">
+          <div class="dt">Save project as (native dialog)</div>
+          <div class="db">
+            <div class="tree"><div>Documents</div><div>&nbsp;&nbsp;Comics</div><div class="on">&nbsp;&nbsp;&nbsp;&nbsp;ep01-project</div></div>
+            <div class="field" style="padding:0"><label>Folder name</label><div class="input">ep01-project</div></div>
+          </div>
+          <div class="df"><span class="btn">Cancel</span><span class="btn primary">Save</span></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div class="dialog" style="width:300px">
+            <div class="dt"><span class="m">2</span> After Save</div>
+            <div class="db">Top bar: <b>ep01-project</b> (Save as is disabled); window title follows. Save as copies the project to the chosen local folder, switches to the copy, and marks the original saved (relative paths keep working, principle 5). The original remains in app data. Added to Recent.</div>
+          </div>
+          <div class="dialog" style="width:300px">
+            <div class="dt"><span class="m">3</span> Quit with an untitled project</div>
+            <div class="db">Save changes to "Untitled" before closing?</div>
+            <div class="df"><span class="btn">Cancel</span><span class="btn">Don't save</span><span class="btn primary">Save as…</span></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>8. Save as</h2>
+    <div class="scr">Screen: native save dialog over any workspace.</div>
+    <ol>
+      <li>The user chooses <b>Save as…</b> (top bar or File menu, any time) and picks a folder.</li>
+      <li>Save as copies the untitled project to the chosen local folder, switches to the copy, and marks the original saved (the original remains in app data); the top bar and window title show its name, and it joins Recent. Untitled projects never appear in Recent.</li>
+      <li><b>Save</b> (Ctrl+S / Cmd+S) on an untitled project is the same as Save as. On a saved project it saves what is being typed, waits for edits on their way and says "Saved.", or says what is not saved. Without a project both are disabled.</li>
+      <li>Closing, quitting, or starting a <b>New…</b> project over an untitled project with content asks Save as / Don't save / Cancel. An empty untitled project closes or is replaced without asking. Opening another project shelves an untitled project with content and shows a notice with <b>Reopen Untitled</b>. When several are kept, the notice and the no-project screen list them; the next launch opens the newest one.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>—</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>Copying a large project (many runs) shows progress; unfinished jobs can be confirmed for cancellation, while new or unconfirmed jobs prevent saving.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>The folder is not writable or already holds a project: message, dialog again; the project stays untitled and nothing is lost → <span class="ret">back to 8</span>. Cancel → <span class="ret">the step the user was on</span>.</td></tr>
+    </table>
+    <div class="today"><b>Today</b> · works: Save as copies the project to the chosen local folder, switches to the copy and marks the original saved. The original remains in app data. The app reports copy progress and can ask to cancel unfinished jobs; new or unconfirmed jobs can prevent saving. Closing, quitting or pressing <b>New…</b> over an untitled project with content asks first, and Open/Recent show a notice with <b>Reopen Untitled</b> when shelving one. <a href="#scenario-2">Scenario 2</a> starts with that saved project.</div>
+  </div>
+</div>
+<div class="next" style="margin-bottom:24px">End of scenario 1: a finished video (step 7) and a saved project (step 8).</div>
+
+<div class="overview" id="scenario-2">
+  <h2>Scenario 2 · Reopen a saved project and render again</h2>
+  <div class="flow">
+    <a class="box" href="#return-1"><b>1. Reopen</b>Launch reopens the last project, or pick one from Recent.<br><span class="pill ok">works</span></a>
+    <div class="arrow">→</div>
+    <a class="box" href="#return-2"><b>2. Resume</b>Return to the workspace and gap where you stopped.<br><span class="pill ok">works</span></a>
+    <div class="arrow">→</div>
+    <a class="box" href="#return-3"><b>3. Revise</b>Remove one of the chosen in-betweens in Fill.<br><span class="pill ok">works</span></a>
+    <div class="arrow">→</div>
+    <a class="box" href="#return-4"><b>4. Rebuild</b>Timeline and Export show the out-of-date warning.<br><span class="pill ok">works</span></a>
+    <div class="arrow">→</div>
+    <a class="box" href="#return-5"><b>5. Export again</b>Render the updated timeline, then save it as a new video file.<br><span class="pill ok">works</span></a>
+  </div>
+</div>
+
+<div class="step" id="return-1">
+  <div class="app">
+    <div class="top"><b>KomaDirector</b><b>No project</b><span class="spacer"></span><span class="btn">⚙</span></div>
+    <div class="center">
+      <div class="toolbar"><b>No project open</b><span class="btn">New project…</span><span class="btn">Open project…</span></div>
+      <div class="ph">Recent</div>
+      <div class="row"><span class="m">1</span><span class="btn primary">ep01-project</span><span class="muted">Documents / Comics</span></div>
+      <div class="row"><span class="m x">X</span><span class="btn dim">ep00-project</span><span class="muted">Project folder missing</span></div>
+    </div>
+    <div class="right"><div class="ph">On launch</div><div class="field"><span class="m w">W</span> Opening ep01-project…</div></div>
+  </div>
+  <div class="notes">
+    <h2>1. Reopen the project</h2>
+    <div class="scr">Screen: launch or No project open → Recent.</div>
+    <ol>
+      <li>Launch reopens the last saved project if its folder is available.</li>
+      <li>Choose another saved project from Recent on the No project open screen, or use Open project… to browse to its folder.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>No last project or Recent entries → start with Untitled (<a href="#step-1">scenario 1</a>), or browse to an existing project.</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>Show which project is opening while its data loads.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>Folder missing → mark the Recent entry as missing. If it moved, browse to the new folder. An unreadable project shows the open error → <a href="#return-1">choose again</a>.</td></tr>
+    </table>
+    <div class="today ok"><b>Today</b> · works. Launch reopens the last saved project; Settings › General › "Reopen the last project on launch" (on by default) turns it off. An untitled project with content left behind opens first, so nothing unsaved is hidden. When the last folder is missing or does not open, launch starts an untitled project and Recent marks the entry missing. File → Close Project opens the screen drawn here; Recent lists full folder paths and disables entries marked missing.</div>
+  </div>
+</div>
+<div class="next">↓ <b>Step 2.</b> See where you left off.</div>
+
+<div class="step" id="return-2">
+  <div class="app fill">
+    <div class="top"><b>KomaDirector</b><b>ep01-project</b><div class="seg ws"><span>Arrange</span><span class="on">Fill</span><span>Timeline</span></div><span class="spacer"></span><span class="btn">Jobs</span><span class="btn">Plugins</span><span class="btn">Assistant</span></div>
+    <div class="left"><div class="ph">Cut strip</div><div class="strip"><div class="cut"><div class="img"></div>c002</div><div class="gp sel"><span class="m">1</span> c002 → c005</div><div class="cut"><div class="img"></div>c005</div></div></div>
+    <div class="center">
+      <div class="ph">Gap c002 → c005</div>
+      <div class="tri"><div class="img"><span class="cap">c002</span></div><div class="img chosen"><span class="cap">In-between A</span></div><div class="img"><span class="cap">c005</span></div></div>
+      <div class="ph">Chosen · 2</div>
+      <div class="cands"><div class="img chosen"><span class="cap">A</span></div><div class="img chosen"><span class="cap">B</span></div></div>
+    </div>
+    <div class="right"><div class="ph">Prompt</div><div class="field"><div class="input area">Continue the turn toward the window.</div></div></div>
+  </div>
+  <div class="notes">
+    <h2>2. Resume where you stopped</h2>
+    <div class="scr">Screen: last workspace, here Fill with the saved gap selected.</div>
+    <ol>
+      <li>The title shows the saved project. Restore the workspace and, in Fill, the last selected gap if that pair still exists.</li>
+      <li>The gap shows its saved positive prompt, chosen images and run history.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>Last gap no longer exists → select the first available gap. Fewer than two cuts → Arrange to bring in cuts (<a href="#step-2">scenario 1, step 2</a>).</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>Show the cut and gap labels while their thumbnails and previews load.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>Cut image missing → identify its cut and file. Restore the image in the project folder or go to Arrange to import a replacement → return to Fill.</td></tr>
+    </table>
+    <div class="today"><b>Today</b> · The workspace and selected gap are remembered per project in the app settings and come back when it opens; a gap that is gone falls back to the first one. The prompt and the negative prompt are saved with the gap and restored; candidate stars are session-only UI state and are not restored after a restart. Missing media can appear as a broken image in Fill.</div>
+  </div>
+</div>
+<div class="next">↓ <b>Step 3.</b> Change what's in the gap.</div>
+
+<div class="step" id="return-3">
+  <div class="app fill">
+    <div class="top"><b>KomaDirector</b><b>ep01-project</b><div class="seg ws"><span>Arrange</span><span class="on">Fill</span><span>Timeline</span></div><span class="spacer"></span><span class="btn">Jobs</span><span class="btn">Plugins</span><span class="btn">Assistant</span></div>
+    <div class="left"><div class="ph">Cut strip</div><div class="strip"><div class="cut"><div class="img"></div>c002</div><div class="gp sel">c002 → c005</div><div class="cut"><div class="img"></div>c005</div></div></div>
+    <div class="center">
+      <div class="ph">Gap c002 → c005</div>
+      <div class="tri"><div class="img"><span class="cap">c002</span></div><div class="img chosen"><span class="cap">Keep B</span></div><div class="img"><span class="cap">c005</span></div></div>
+      <div class="ph">Chosen · 2</div>
+      <div class="cands"><div><div class="img chosen"><span class="cap">A</span></div><span class="m">1</span> <span class="btn">Remove</span></div><div class="img chosen"><span class="cap">B</span></div></div>
+    </div>
+    <div class="right"><div class="ph">Generate</div><div class="field"><span class="btn">Generate more</span></div></div>
+  </div>
+  <div class="notes">
+    <h2>3. Change an in-between</h2>
+    <div class="scr">Screen: Fill, chosen strip.</div>
+    <ol>
+      <li>Compare the saved images, then remove A from the chosen strip. B remains in the gap.</li>
+      <li>The gap change is saved to the project. Open Timeline to update the track.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>No chosen in-betweens → choose from the gap's saved candidates or generate more (<a href="#step-4">scenario 1, step 4</a>).</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>While saving, keep the current choices visible. If generating, show progress and Cancel in Jobs.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>Original generation plugin is no longer installed → keep using the saved images. For new candidates, pick an available plugin or reinstall the original one. If saving fails, show the reason and keep the previous choices → <a href="#return-3">retry</a>.</td></tr>
+    </table>
+  </div>
+</div>
+<div class="next">↓ <b>Step 4.</b> The last built timeline still contains A.</div>
+
+<div class="step" id="return-4">
+  <div class="app timeline">
+    <div class="top"><b>KomaDirector</b><b>ep01-project</b><div class="seg ws"><span>Arrange</span><span>Fill</span><span class="on">Timeline</span></div><span class="spacer"></span><span class="btn">Jobs</span><span class="btn">Plugins</span></div>
+    <div class="center"><div class="banner warn"><span class="m">1</span> The timeline is out of date. <span class="btn primary">Rebuild</span></div><div class="preview"><div class="img"></div></div></div>
+    <div class="bottom"><div class="ph">Main track · last build</div><div class="track"><div class="clip" style="width:90px">c002</div><div class="clip ib" style="width:30px">A</div><div class="clip ib" style="width:30px">B</div><div class="clip" style="width:90px">c005</div></div></div>
+    <div class="right"><div class="ph">Export</div><div class="banner warn">Timeline out of date <span class="btn">Rebuild</span></div><div class="field"><span class="btn">Render video</span></div></div>
+  </div>
+  <div class="notes">
+    <h2>4. Rebuild the out-of-date timeline</h2>
+    <div class="scr">Screen: Timeline and Export.</div>
+    <ol>
+      <li>Both places warn that the track was built before the Fill change. The previous track is still visible.</li>
+      <li>Use Rebuild in either place. The new track has B between the cuts. Rebuild keeps edits on retained items and lists any edits it dropped.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>If the project has never had a timeline, opening Timeline builds one when there are cuts. With no cuts → Arrange.</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>Show Building… until the rebuilt track and preview are ready.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>Show the rebuild error and allow retry. If a source image is missing, restore it and return here (<a href="#return-2">step 2</a>).</td></tr>
+    </table>
+    <div class="today"><b>Today</b> · Rebuild and both warnings are available. Render on the stale timeline asks whether to render the previous track as it is.</div>
+  </div>
+</div>
+<div class="next">↓ <b>Step 5.</b> Render the revised video.</div>
+
+<div class="step" id="return-5">
+  <div class="app timeline">
+    <div class="top"><b>KomaDirector</b><b>ep01-project</b><div class="seg ws"><span>Arrange</span><span>Fill</span><span class="on">Timeline</span></div><span class="spacer"></span><span class="btn">Jobs</span><span class="btn">Plugins</span></div>
+    <div class="center"><div class="preview"><div class="img"></div></div></div>
+    <div class="bottom"><div class="ph">Main track</div><div class="track"><div class="clip" style="width:90px">c002</div><div class="clip ib" style="width:30px">B</div><div class="clip" style="width:90px">c005</div></div></div>
+    <div class="right">
+      <div class="ph">Export</div>
+      <div class="field"><label>Render plugin</label><div class="input">render.webcodecs ▾ <span class="pill ok">ready</span></div></div>
+      <div class="field"><label>Size</label><div class="input">1080×1920 (project) ▾</div></div>
+      <div class="field"><label>FPS</label><div class="input">30</div></div>
+      <div class="field"><span class="m">1</span> <span class="btn primary">Render video</span></div>
+      <div class="banner"><span class="m">2</span><span>Render succeeded<br><span class="btn">Save video as…</span></span></div>
+      <div class="banner"><span class="m">3</span><span>Saved · ep01-revised.mp4<br><span class="btn">Show in folder</span> <span class="btn">Open</span></span></div>
+    </div>
+  </div>
+  <div class="notes">
+    <h2>5. Export again</h2>
+    <div class="scr">Screen: Timeline, Export panel.</div>
+    <ol>
+      <li>Choose a render plugin, check size and FPS, and select <b>Render video</b> to render the rebuilt track.</li>
+      <li>After the render succeeds, select <b>Save video as…</b> and choose <code>ep01-revised.mp4</code> to keep the first video. The picker uses the rendered extension and any replacement requires selecting and confirming the exact file.</li>
+      <li>Open or reveal the saved revised video.</li>
+    </ol>
+    <table>
+      <tr><td><span class="m e">E</span> Empty</td><td>No built timeline → <a href="#return-4">build it</a>. No render plugins → open Plugins to install or enable one.</td></tr>
+      <tr><td><span class="m w">W</span> Wait</td><td>Show render progress and Cancel in Export and Jobs.</td></tr>
+      <tr><td><span class="m x">X</span> Error</td><td>If the previous render plugin is no longer installed, choose another or reinstall it. For a missing image, restore it (<a href="#return-2">step 2</a>). If the save fails or you cancel the picker, use <b>Save video as…</b> again on the completed render.</td></tr>
+    </table>
+    <div class="today"><b>Today</b> · After a restart, Export starts with a default available renderer and default settings. The new render supplies the extension for the save picker.</div>
+  </div>
+</div>
+<div class="next" style="margin-bottom:24px">End of scenario 2 · The saved project has a revised gap and a second video.</div>
+</body>
+</html>

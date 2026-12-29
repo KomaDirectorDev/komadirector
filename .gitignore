@@ -1,0 +1,31 @@
+LOCAL.md
+node_modules/
+dist/
+target/
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+# User project data and caches
+projects/
+cache/
+renders/
+
+
+# Demo recordings (app/shell-electron/scripts/record-demos.mts); CI keeps them as artifacts
+app/shell-electron/demo-out/
+
+# Test coverage data
+.coverage
+.coverage.*
+coverage/
+
+# UI test failures: screenshots and page logs (CI uploads them)
+app/ui/test-results/
+
+# Core sidecar bundle builds (core/packaging/build-bundle.ps1)
+build/
+
+# Generated API documentation and built MkDocs site
+site/
+docs/api/app/

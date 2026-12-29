@@ -1,0 +1,39 @@
+{
+  "version": 10,
+  "settings": {
+    "width": 1080,
+    "height": 1920,
+    "fps": 30
+  },
+  "cuts": [
+    {
+      "id": "c001",
+      "src": "cuts/c001.png",
+      "name": "p1.png",
+      "preprocess": []
+    },
+    {
+      "id": "c002",
+      "src": "cuts/c002.png",
+      "name": "p2.png",
+      "preprocess": []
+    }
+  ],
+  "gaps": [
+    {
+      "after": "c001",
+      "before": "c002",
+      "prompt": {
+        "text": "she turns to the door",
+        "by": "prompt.template@1.0.0"
+      },
+      "runs": [],
+      "chosen": [],
+      "children": [],
+      "intentKeyIds": []
+    }
+  ],
+  "timeline": [],
+  "keys": [],
+  "pages": []
+}

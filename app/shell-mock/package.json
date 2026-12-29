@@ -1,0 +1,24 @@
+{
+  "name": "@komadirector/shell-mock",
+  "version": "0.1.0",
+  "license": "UNLICENSED",
+  "private": true,
+  "description": "Browser implementation of the shell contract for development and tests (no native features)",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\"",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=88 --test-coverage-branches=83 --test-coverage-functions=82 --test-coverage-exclude=test/** \"test/*.test.ts\""
+  },
+  "dependencies": {
+    "@komadirector/shell-contract": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "~5.9.3",
+    "@komadirector/shell-electron": "0.1.0"
+  }
+}

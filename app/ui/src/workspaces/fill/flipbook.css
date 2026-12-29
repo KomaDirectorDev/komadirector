@@ -1,0 +1,29 @@
+.fill-center {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.flipbook-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--toolbar-gap);
+  padding: var(--toolbar-padding);
+}
+
+.flipbook-stage {
+  display: block;
+  width: min(100%, 512px);
+  max-height: 60vh;
+  object-fit: contain;
+  background: var(--thumb-bg);
+  align-self: center;
+}
+
+.flipbook-workbench {
+  overflow: auto;
+  padding: 0 var(--space-4) var(--space-4);
+}

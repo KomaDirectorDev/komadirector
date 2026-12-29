@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "id": "000000000002",
+  "pluginId": "motion.fake-fixed-size",
+  "pluginVersion": "1.0.0",
+  "role": "motion",
+  "tag": "gap c001→c002",
+  "state": "succeeded",
+  "error": null,
+  "settings": {
+    "background": 0
+  },
+  "seed": 1002,
+  "input": {
+    "cut_a": "cuts/c001.png",
+    "cut_b": "cuts/c002.png",
+    "middle": [],
+    "duration_frames": 8,
+    "fps": 8,
+    "prompt": "",
+    "negative_prompt": "",
+    "intent": null,
+    "timing": null,
+    "references": [],
+    "neighbor_before": null,
+    "neighbor_after": null
+  },
+  "inputHashes": {
+    "cuts/c001.png": "fcaf28cd29367298b68bf93f5ca13582993def63a81f47ed10b514669d0a3cad",
+    "cuts/c002.png": "87a2c5cf74a49645907b3267a7022bb773ce183a06f50b21c677b752d13bce46"
+  },
+  "outputs": [
+    "runs/000000000002/clip.gif"
+  ],
+  "data": {
+    "frames": 8,
+    "fps": 8,
+    "width": 64,
+    "height": 40,
+    "prompt": "",
+    "intent": "",
+    "time_sec": null
+  },
+  "model": "motion.fake-fixed-size@1.0.0",
+  "modelLicence": {
+    "status": "none",
+    "name": null,
+    "url": null,
+    "nonCommercial": null,
+    "noServiceUse": null,
+    "attributionRequired": null,
+    "notes": null
+  },
+  "cacheKey": "f2ccd1624fd1bf86342789b82a932f9f658a310e6662ebf2524ce8113b79501d",
+  "cachedFrom": null,
+  "createdAt": "2026-01-01T00:00:03Z",
+  "startedAt": "2026-01-01T00:00:03Z",
+  "finishedAt": "2026-01-01T00:00:04Z",
+  "elapsedSec": 0.02,
+  "coreVersion": "0.1.0",
+  "contractVersion": "2",
+  "stage": "final",
+  "follows": null,
+  "settingsDiff": {},
+  "route": {
+    "gap": [
+      "c001",
+      "c002"
+    ],
+    "gapClass": null,
+    "suggested": null,
+    "chosen": "motion.fake-fixed-size",
+    "followed": null
+  }
+}

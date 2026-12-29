@@ -1,0 +1,166 @@
+{
+  "1": {
+    "class_type": "CheckpointLoaderSimple",
+    "inputs": {
+      "ckpt_name": "sd_xl_base_1.0.safetensors"
+    },
+    "_meta": {
+      "title": "Load Checkpoint"
+    }
+  },
+  "2": {
+    "class_type": "LoraLoader",
+    "inputs": {
+      "model": ["1", 0],
+      "clip": ["1", 1],
+      "lora_name": "none",
+      "strength_model": 0.0,
+      "strength_clip": 0.0
+    },
+    "_meta": {
+      "title": "Load Optional LoRA"
+    }
+  },
+  "3": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "",
+      "clip": ["2", 1]
+    },
+    "_meta": {
+      "title": "Positive Prompt"
+    }
+  },
+  "4": {
+    "class_type": "CLIPTextEncode",
+    "inputs": {
+      "text": "",
+      "clip": ["2", 1]
+    },
+    "_meta": {
+      "title": "Negative Prompt"
+    }
+  },
+  "5": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "cut_a.png"
+    },
+    "_meta": {
+      "title": "Load Base or Cut A"
+    }
+  },
+  "6": {
+    "class_type": "LoadImage",
+    "inputs": {
+      "image": "cut_b.png"
+    },
+    "_meta": {
+      "title": "Load Cut B Reference"
+    }
+  },
+  "7": {
+    "class_type": "ImageBlend",
+    "inputs": {
+      "image1": ["5", 0],
+      "image2": ["6", 0],
+      "blend_factor": 0.5,
+      "blend_mode": "normal"
+    },
+    "_meta": {
+      "title": "Blend Reference Cuts"
+    }
+  },
+  "8": {
+    "class_type": "VAEEncode",
+    "inputs": {
+      "pixels": ["7", 0],
+      "vae": ["1", 2]
+    },
+    "_meta": {
+      "title": "VAE Encode"
+    }
+  },
+  "9": {
+    "class_type": "LoadImageMask",
+    "inputs": {
+      "image": "mask.png",
+      "channel": "red"
+    },
+    "_meta": {
+      "title": "Load Inpaint Mask"
+    }
+  },
+  "10": {
+    "class_type": "SetLatentNoiseMask",
+    "inputs": {
+      "samples": ["8", 0],
+      "mask": ["9", 0]
+    },
+    "_meta": {
+      "title": "Apply Mask to Latent"
+    }
+  },
+  "11": {
+    "class_type": "ControlNetLoader",
+    "inputs": {
+      "control_net_name": "none"
+    },
+    "_meta": {
+      "title": "Load Optional ControlNet"
+    }
+  },
+  "12": {
+    "class_type": "ControlNetApplyAdvanced",
+    "inputs": {
+      "positive": ["3", 0],
+      "negative": ["4", 0],
+      "control_net": ["11", 0],
+      "image": ["5", 0],
+      "strength": 0.0,
+      "start_percent": 0.0,
+      "end_percent": 1.0
+    },
+    "_meta": {
+      "title": "Apply Optional ControlNet"
+    }
+  },
+  "13": {
+    "class_type": "KSampler",
+    "inputs": {
+      "model": ["2", 0],
+      "positive": ["12", 0],
+      "negative": ["12", 1],
+      "latent_image": ["10", 0],
+      "seed": 0,
+      "steps": 25,
+      "cfg": 7.0,
+      "sampler_name": "dpmpp_2m",
+      "scheduler": "karras",
+      "denoise": 0.65
+    },
+    "_meta": {
+      "title": "KSampler"
+    }
+  },
+  "14": {
+    "class_type": "VAEDecode",
+    "inputs": {
+      "samples": ["13", 0],
+      "vae": ["1", 2]
+    },
+    "_meta": {
+      "title": "VAE Decode"
+    }
+  },
+  "15": {
+    "class_type": "SaveImage",
+    "inputs": {
+      "images": ["14", 0],
+      "filename_prefix": "komadirector_i2i"
+    },
+    "_meta": {
+      "title": "Save Image"
+    }
+  }
+}

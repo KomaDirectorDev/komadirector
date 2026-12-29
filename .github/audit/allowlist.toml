@@ -1,0 +1,61 @@
+# Advisories the dependency audit (.github/scripts/audit.py) accepts for now.
+#
+# Each entry names the ecosystem ("npm" or "pypi"), the package, the advisory ids (GHSA, PYSEC, CVE;
+# an advisory matches when its id or one of its aliases is listed), why it does not apply or cannot
+# be fixed yet, and an expiry date. The audit fails once an entry has expired: review it then, and
+# either fix the dependency and delete the entry or renew it with a new reason and date (at most 90
+# days ahead). Ids that are no longer reported are flagged as warnings: delete them.
+# Only high and critical advisories fail the audit, so only they need an entry; moderate and low ones
+# are listed in the run summary.
+
+[[advisory]]
+ecosystem = "npm"
+package = "tar"
+# Allowlisted until electron-builder 27 is stable.
+reason = """
+tar 7.5.24 is used only by build tooling: electron-builder 26.18.1 (app-builder-lib, tar ^7.5.7) and
+its @electron/rebuild -> node-gyp 12 (tar ^7.5.4); nothing in the app ships it. It extracts only
+archives those tools download over HTTPS from their own release hosts (and node-gyp never runs: the
+app has no native modules). Every fix is in tar 8, which only electron-builder 27 (alpha) accepts;
+forcing tar 8 under ^7 ranges is an untested major upgrade of the installer build.
+"""
+expires = 2027-03-11
+ids = [
+  "GHSA-25mm-r35j-6hgm",
+  "GHSA-343g-5v7x-x325",
+  "GHSA-3wwj-8j6r-q339",
+  "GHSA-4pf9-5fpx-xmr6",
+  "GHSA-5qxq-cgm8-6j7r",
+  "GHSA-6wwr-g865-f46r",
+  "GHSA-72fp-85cc-g945",
+  "GHSA-7c32-79xj-j3jp",
+  "GHSA-9239-v992-p74f",
+  "GHSA-98v3-7xjr-fg83",
+  "GHSA-9hmx-4f52-v64x",
+  "GHSA-ffhw-4r4q-5cwv",
+  "GHSA-gvrf-jx37-rjv5",
+  "GHSA-hqgx-p3r3-2cfg",
+  "GHSA-jmj2-9c5q-vw73",
+  "GHSA-mhqm-9wj8-w7r4",
+  "GHSA-mpg7-vg3p-wc3m",
+  "GHSA-p96f-8xj2-g85p",
+  "GHSA-qv2w-fc3h-pm27",
+  "GHSA-rgjp-p5j7-w36x",
+  "GHSA-wpwg-r92p-fjjh",
+  "GHSA-xm6h-2993-3ch9",
+]
+
+[[advisory]]
+ecosystem = "npm"
+package = "plist"
+# Decided 2026-12-23: allowlist, revisit together with tar when electron-builder 27 is stable.
+reason = """
+plist 3.1.0 has no binary parser: the advisory is about parseBinary, first shipped in plist 5.0.0, but
+its range covers every version below 5.0.1. plist is a development dependency used only by build
+tooling on macOS (app-builder-lib 26.18.1 pins 3.1.0; @electron/osx-sign and @electron/universal want
+^3); nothing in the app ships it, and it reads only the app bundle being built, our entitlements and
+the output of Apple's tools. electron-builder 27 (alpha) still pins 3.1.0, and forcing plist 5 or 6
+(ESM only) under 3.x ranges cannot be checked: the macOS installer cannot be built yet.
+"""
+expires = 2027-03-11
+ids = ["GHSA-rwwr-mcmf-whxp"]

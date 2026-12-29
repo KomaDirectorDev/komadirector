@@ -1,0 +1,208 @@
+{
+  "schema_version": 1,
+  "id": "generate.comfyui-i2i",
+  "version": "0.1.0",
+  "role": "generate",
+  "name": "ComfyUI Image-to-Image Keys",
+  "description": "Generate in-between key images from Cut A, Cut B and an optional base/mask on ComfyUI, exposing denoise strength, Cut B reference weight, optional LoRA and optional ControlNet.",
+  "capabilities": ["two_references", "img2img", "mask", "batch", "intent"],
+  "resource": "gpu",
+  "uses_seed": true,
+  "model_license": {
+    "name": "CreativeML OpenRAIL++-M (default SDXL Base 1.0; depends on selected checkpoint)",
+    "url": "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE.md",
+    "non_commercial": false,
+    "notes": "Default checkpoint placeholder is SDXL Base 1.0 (commercial use permitted under OpenRAIL++-M). Users may select any locally installed permissive checkpoint."
+  },
+  "parameters": {
+    "checkpoint": {
+      "type": "string",
+      "title": "Checkpoint Model",
+      "description": "Checkpoint filename installed in ComfyUI's models/checkpoints folder",
+      "default": "sd_xl_base_1.0.safetensors",
+      "targets": [{"node": "1", "input": "ckpt_name"}]
+    },
+    "denoise": {
+      "type": "number",
+      "title": "Denoise Strength",
+      "description": "Img2img strength from 0.0 (keep source unchanged) to 1.0 (full redraw)",
+      "default": 0.65,
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "targets": [{"node": "13", "input": "denoise"}]
+    },
+    "reference_b_weight": {
+      "type": "number",
+      "title": "Cut B Reference Weight",
+      "description": "Blend weight of Cut B relative to Cut A (or base image): 0.0 keeps Cut A/base, 1.0 follows Cut B",
+      "default": 0.5,
+      "minimum": 0.0,
+      "maximum": 1.0,
+      "targets": [{"node": "7", "input": "blend_factor"}]
+    },
+    "steps": {
+      "type": "integer",
+      "title": "Sampling Steps",
+      "description": "Number of diffusion denoising steps",
+      "default": 25,
+      "minimum": 1,
+      "maximum": 100,
+      "targets": [{"node": "13", "input": "steps"}]
+    },
+    "cfg": {
+      "type": "number",
+      "title": "CFG Scale",
+      "description": "Classifier-free guidance scale controlling prompt adherence",
+      "default": 7.0,
+      "minimum": 1.0,
+      "maximum": 20.0,
+      "targets": [{"node": "13", "input": "cfg"}]
+    },
+    "sampler_name": {
+      "type": "enum",
+      "title": "Sampler",
+      "description": "ComfyUI sampling algorithm",
+      "default": "dpmpp_2m",
+      "choices": ["euler", "euler_ancestral", "dpmpp_2m", "dpmpp_2m_sde", "dpmpp_sde", "uni_pc"],
+      "targets": [{"node": "13", "input": "sampler_name"}]
+    },
+    "scheduler": {
+      "type": "enum",
+      "title": "Scheduler",
+      "description": "Noise schedule for sampling steps",
+      "default": "karras",
+      "choices": ["normal", "karras", "exponential", "sgm_uniform", "simple"],
+      "targets": [{"node": "13", "input": "scheduler"}]
+    },
+    "lora_name": {
+      "type": "string",
+      "title": "LoRA Model",
+      "description": "Optional LoRA filename in models/loras ('none' disables LoRA)",
+      "default": "none",
+      "targets": [{"node": "2", "input": "lora_name"}]
+    },
+    "lora_strength": {
+      "type": "number",
+      "title": "LoRA Strength",
+      "description": "Strength of the optional LoRA applied to model and CLIP (0 disables LoRA)",
+      "default": 0.0,
+      "minimum": 0.0,
+      "maximum": 2.0,
+      "targets": [
+        {"node": "2", "input": "strength_model"},
+        {"node": "2", "input": "strength_clip"}
+      ]
+    },
+    "controlnet_name": {
+      "type": "string",
+      "title": "ControlNet Model",
+      "description": "Optional ControlNet filename in models/controlnet ('none' disables ControlNet)",
+      "default": "none",
+      "targets": [{"node": "11", "input": "control_net_name"}]
+    },
+    "controlnet_strength": {
+      "type": "number",
+      "title": "ControlNet Strength",
+      "description": "Strength of optional ControlNet guidance applied from Cut A / base (0 disables ControlNet)",
+      "default": 0.0,
+      "minimum": 0.0,
+      "maximum": 2.0,
+      "targets": [{"node": "12", "input": "strength"}]
+    }
+  },
+  "inputs": {
+    "base_or_cut_a": {
+      "source": "base",
+      "fallback_source": "cut_a",
+      "required": true,
+      "targets": [{"node": "5", "input": "image"}]
+    },
+    "cut_b": {
+      "source": "cut_b",
+      "required": true,
+      "targets": [{"node": "6", "input": "image"}]
+    },
+    "mask": {
+      "source": "mask",
+      "required": false,
+      "is_mask": true,
+      "targets": [{"node": "9", "input": "image"}],
+      "when_missing": {
+        "rewire": [{"node": "13", "input": "latent_image", "value": ["8", 0]}],
+        "remove_nodes": ["9", "10"]
+      }
+    },
+    "prompt": {
+      "source": "prompt",
+      "fallback_source": "intent",
+      "required": false,
+      "fallback_value": "",
+      "targets": [{"node": "3", "input": "text"}]
+    },
+    "negative_prompt": {
+      "source": "negative_prompt",
+      "required": false,
+      "fallback_value": "",
+      "targets": [{"node": "4", "input": "text"}]
+    },
+    "seed": {
+      "source": "seed",
+      "required": false,
+      "fallback_value": 0,
+      "targets": [{"node": "13", "input": "seed"}]
+    }
+  },
+  "bypasses": [
+    {
+      "when_param_in": {
+        "lora_name": ["", "none"],
+        "lora_strength": [0, 0.0]
+      },
+      "rewire": [
+        {"node": "3", "input": "clip", "value": ["1", 1]},
+        {"node": "4", "input": "clip", "value": ["1", 1]},
+        {"node": "13", "input": "model", "value": ["1", 0]}
+      ],
+      "remove_nodes": ["2"]
+    },
+    {
+      "when_param_in": {
+        "controlnet_name": ["", "none"],
+        "controlnet_strength": [0, 0.0]
+      },
+      "rewire": [
+        {"node": "13", "input": "positive", "value": ["3", 0]},
+        {"node": "13", "input": "negative", "value": ["4", 0]}
+      ],
+      "remove_nodes": ["11", "12"]
+    }
+  ],
+  "models": [
+    {
+      "name": "checkpoint",
+      "node": "1",
+      "input": "ckpt_name",
+      "parameter": "checkpoint",
+      "optional": false,
+      "license": "CreativeML OpenRAIL++-M"
+    },
+    {
+      "name": "lora",
+      "node": "2",
+      "input": "lora_name",
+      "parameter": "lora_name",
+      "optional": true
+    },
+    {
+      "name": "controlnet",
+      "node": "11",
+      "input": "control_net_name",
+      "parameter": "controlnet_name",
+      "optional": true
+    }
+  ],
+  "outputs": {
+    "nodes": ["15"],
+    "media_keys": ["images"]
+  }
+}

@@ -1,0 +1,32 @@
+// Runs the UI tests of this folder (`npm run test:ui`): three test files at a time, then the ones that
+// measure time alone. Some files run several cores and pages themselves, so more than three can be up at once. Files
+// can run side by side (in Chromium and WebKit) because each has a core, a page server, a browser and folders of its
+// own (harness.ts).
+import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
+import path from "node:path";
+
+/**
+ * Files that another file's load could make fail:
+ * - memory-latency has a limit on a measured time;
+ * - timeline plays in real time and compares which items were shown. A player that is late skips frames, so a page that
+ *   stalls for about 0.3 s misses an item, and CI does not retry a failed comparison.
+ */
+const ALONE = ["memory-latency.test.ts", "timeline.test.ts"];
+
+const files = readdirSync(import.meta.dirname).filter((name) => name.endsWith(".test.ts")).sort();
+const missing = ALONE.filter((name) => !files.includes(name));
+if (missing.length > 0) throw new Error(`run.mts names files that do not exist: ${missing.join(", ")}`);
+
+/** Runs `names` with node:test and says whether all passed. */
+function run(names: string[], concurrency: number): boolean {
+  const args = ["--test", `--test-concurrency=${concurrency}`, ...names.map((name) => path.join(import.meta.dirname, name))];
+  const { status, error } = spawnSync(process.execPath, args, { stdio: "inherit" });
+  if (error) console.error(error);
+  return status === 0;
+}
+
+// Both always run, so a failure in the first does not hide the result of the second.
+const together = run(files.filter((name) => !ALONE.includes(name)), 3);
+const alone = run(ALONE, 1);
+process.exit(together && alone ? 0 : 1);
