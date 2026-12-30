@@ -105,8 +105,6 @@ export interface PendingUse {
   replaced: OfferText;
   /** Names this write, so that its answer ends no other one. */
   write: symbol;
-  /** True when a finished draft replaced the field automatically rather than from a button press. */
-  automatic?: boolean;
   /**
    * The newest text that arrived from outside while this use was under way, so a replaced text settled over it knows
    * it as another text (`Use this text`), not as the user's (`Put back`) (point 22).

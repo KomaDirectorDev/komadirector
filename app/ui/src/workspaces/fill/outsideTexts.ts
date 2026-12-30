@@ -67,13 +67,9 @@ export function showTypedFields(opening: string, read: ReadTyped): () => void {
 const writesTo = (opening: string, gap: string, field: PromptField, lost: boolean): NotedWrite[] =>
   [...ownWrites].filter((write) => write.lost === lost && write.opening === opening && write.gap === gap && write.unseen[field] !== undefined);
 
-/** Whether `by` matches `now.by` for `field` (`negative` writes do not carry `by` independently). */
-const sameWriter = (field: PromptField, by: string | null | undefined, now: SavedPrompt): boolean =>
-  field !== "text" || (by ?? null) === (now.by ?? null);
-
 /** Takes the text off the page's own write that brought it, if one did. */
 function takeOwn(opening: string, gap: string, field: PromptField, now: SavedPrompt): boolean {
-  const own = writesTo(opening, gap, field, false).find((write) => write.unseen[field] === now[field] && sameWriter(field, write.by, now));
+  const own = writesTo(opening, gap, field, false).find((write) => write.unseen[field] === now[field] && (field !== "text" || write.by === now.by));
   if (own) delete own.unseen[field];
   return own !== undefined;
 }
@@ -104,9 +100,6 @@ function promptsOf(gaps: Gaps, all = new Map<string, SavedPrompt>()): Map<string
  */
 type OutsideTexts = Map<string, string>;
 
-/** Sentinel for a line with no outside draft; `afterUse` in draftedTexts.ts treats empty `draft.value` as no draft. */
-const NO_DRAFT: OfferText = { value: "", by: null, meta: {} };
-
 /** Offers what a change from outside replaced in one gap. `imported`: the gap came with its cuts, so its text is no one's change. */
 function noteGap(opening: string, gap: string, was: SavedPrompt | undefined, now: SavedPrompt, outside: OutsideTexts, imported: boolean): void {
   const ui = useUi.getState();
@@ -120,21 +113,10 @@ function noteGap(opening: string, gap: string, was: SavedPrompt | undefined, now
     const fromOutside = outside.get(key) === before;
     outside.delete(key);
     if (imported || takeOwn(opening, gap, field, now)) continue;
+    changed.push(field);
     const held = heldText(opening, gap, field);
     // The user's own text can also come like this: typed the same, or saved by a request whose answer was lost.
-    const maybeOwn =
-      (held !== undefined && held.value === value && sameWriter(field, held.by, now)) ||
-      writesTo(opening, gap, field, true).some((write) => write.unseen[field] === value && sameWriter(field, write.by, now));
-    const openUse = ui.offeredDrafts.get(gap)?.[field]?.use;
-    // A pending use whose answer was lost matches this refresh: apply its metadata, and settle+retire if automatic.
-    if (maybeOwn && openUse !== undefined && openUse.used.text.value === value && sameWriter(field, openUse.used.text.by, now)) {
-      if (field === "text" && !held) ui.setDraftMeta(gap, openUse.used.text.meta);
-      if (openUse.automatic && !held) {
-        ui.changeOffers(gap, field, (offers) => afterNewDraft(endUse(offers, openUse.write, true, value), undefined));
-      }
-      continue;
-    }
-    changed.push(field);
+    const maybeOwn = held?.value === value || writesTo(opening, gap, field, true).some((write) => write.unseen[field] === value);
     if (!maybeOwn) outside.set(key, value);
     const recorded = ui.draftedNegative.get(gap);
     const savedBy = field === "text" ? (was?.by ?? null) : recorded && recorded.value === before ? recorded.by : null;
@@ -144,10 +126,9 @@ function noteGap(opening: string, gap: string, was: SavedPrompt | undefined, now
     };
     const by = isPluginDraft(now.by) ? now.by : null;
     const arrived: OfferText = { value, by, meta: {} };
-    const draft: OfferText = maybeOwn ? NO_DRAFT : arrived;
     const write = Symbol("outside");
     if (keepReplaced(replaced, value) && (held || !fromOutside)) {
-      ui.startOfferUse(gap, field, { used: { text: arrived, draft }, replaced, write });
+      ui.startOfferUse(gap, field, { used: { text: arrived, draft: arrived }, replaced, write });
       kept.push(field);
     }
     // A text of the user's that is still in the field stays there, and the new one is offered beside it, as Fill's own draft is.

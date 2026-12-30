@@ -7,7 +7,7 @@ import { type CoreKey, keys } from "../../src/core/coreLaunch.ts";
 import type { ProjectView } from "../../src/core/projectRead.ts";
 import { useUi } from "../../src/state/ui.ts";
 import { noteOwnWrite, showTypedFields, watchOutsideTexts } from "../../src/workspaces/fill/outsideTexts.ts";
-import { type OfferText, PROMPT_FIELDS, type PromptField, endUse, linesNow, offersDraft } from "../../src/workspaces/fill/draftedTexts.ts";
+import { PROMPT_FIELDS, type PromptField, endUse, linesNow, offersDraft } from "../../src/workspaces/fill/draftedTexts.ts";
 
 const BY = "prompt.test@1";
 const GAP = "a->b";
@@ -219,79 +219,6 @@ describe("a text saved from outside the page (point 21)", () => {
     assert.deepEqual(offered("negative", "not written"), ["-not typed"]);
     // A lost write of a project before plays no part any more.
     noteOwnWrite({ opening: "two", gap: GAP, texts: { text: "x" }, by: null })();
-  });
-
-  test("a Put back whose answer is lost before the project update keeps its draft and stays Put back", (t) => {
-    const { prompt } = page(t);
-    const ui = useUi.getState();
-    const draft: OfferText = { value: "drafted", by: BY, meta: {} };
-    const edited: OfferText = { value: "drafted and more", by: null, meta: {} };
-    const mine: OfferText = { value: MINE.text, by: null, meta: {} };
-    // User edited the draft, then put back MINE: `edited` is offered with Put back (draft is still `drafted`).
-    ui.changeOffers(GAP, "text", () => ({ lines: [{ text: edited, draft }] }));
-    // User clicks Put back on `edited`, and the PUT answer is lost before the project update arrives.
-    const used = useUi.getState().offeredDrafts.get(GAP)?.text?.lines[0];
-    assert.ok(used);
-    const write = Symbol("put back edited");
-    const over = noteOwnWrite({ opening: "one", gap: GAP, texts: { text: edited.value }, by: null });
-    ui.startOfferUse(GAP, "text", { used, replaced: mine, write });
-    over(true);
-    // Project update arrives with `edited`, then user clicks Put back on `mine`: `edited` stays Put back, not Use this text.
-    prompt({ ...MINE, text: edited.value });
-    assert.deepEqual(offered("text", edited.value), ["-mine"]);
-    const mineLine = linesNow(useUi.getState().offeredDrafts.get(GAP)!.text!, edited.value)[0];
-    assert.ok(mineLine);
-    const write2 = Symbol("put back mine");
-    const over2 = noteOwnWrite({ opening: "one", gap: GAP, texts: { text: MINE.text }, by: null });
-    ui.startOfferUse(GAP, "text", { used: mineLine, replaced: edited, write: write2 });
-    prompt(MINE);
-    over2();
-    ui.changeOffers(GAP, "text", (offers) => endUse(offers, write2, true, MINE.text));
-    assert.deepEqual(offered("text", MINE.text), [`-${edited.value}`]);
-  });
-
-  test("an automatic draft whose answer is lost retires an earlier offered draft on refresh", (t) => {
-    const { prompt } = page(t);
-    const ui = useUi.getState();
-    const old: OfferText = { value: "outdated", by: BY, meta: {} };
-    const newer: OfferText = { value: "fresh", by: BY, meta: { style: "new style" } };
-    ui.changeOffers(GAP, "text", () => ({ lines: [{ text: old, draft: old }] }));
-    ui.startOfferUse(GAP, "text", {
-      used: { text: newer, draft: newer },
-      replaced: { value: MINE.text, by: null, meta: {} },
-      write: Symbol("draft"),
-      automatic: true,
-    });
-    noteOwnWrite({ opening: "one", gap: GAP, texts: { text: newer.value }, by: BY })(true);
-    prompt({ ...MINE, text: newer.value, by: BY });
-    assert.deepEqual(offered("text", newer.value), [`-${MINE.text}`]);
-    assert.deepEqual(useUi.getState().draftMetadata.get(GAP), { style: "new style" });
-  });
-
-  test("a Put back whose answer is lost applies the restored text's metadata on refresh", (t) => {
-    const { prompt } = page(t, view([record(GAP, DRAFT)]));
-    const ui = useUi.getState();
-    const replaced: OfferText = { value: DRAFT.text, by: BY, meta: { style: "old style" } };
-    const used = { text: { value: MINE.text, by: null, meta: {} }, draft: replaced };
-    ui.setDraftMeta(GAP, replaced.meta);
-    ui.changeOffers(GAP, "text", () => ({ lines: [used] }));
-    ui.startOfferUse(GAP, "text", { used, replaced, write: Symbol("put back") });
-    noteOwnWrite({ opening: "one", gap: GAP, texts: { text: MINE.text }, by: null })(true);
-    prompt({ ...DRAFT, text: MINE.text, by: null });
-    assert.deepEqual(useUi.getState().draftMetadata.get(GAP), {});
-    assert.deepEqual(offered("text", MINE.text), [`+${DRAFT.text}`]);
-  });
-
-  test("a plugin draft reusing the text of a lost user write stays offered as a draft, not Put back", (t) => {
-    const { prompt } = page(t);
-    noteOwnWrite({ opening: "one", gap: GAP, texts: { text: "same" }, by: null })(true);
-    prompt({ ...MINE, text: "same" });
-    const over = noteOwnWrite({ opening: "one", gap: GAP, texts: { text: "later" }, by: null });
-    prompt({ ...MINE, text: "later" });
-    over();
-    prompt({ ...MINE, text: "same", by: BY });
-    putBack(prompt, "later", "same");
-    assert.deepEqual(offered("text", "later"), ["+same", "-mine"]);
   });
 
   test("the prompt of an imported gap is no change from outside: what replaces it offers it", (t) => {
