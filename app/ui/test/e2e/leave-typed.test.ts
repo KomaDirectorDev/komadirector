@@ -249,10 +249,17 @@ function definePart(name: string, part: number): void {
       const folder = await start();
       const files = await writeImages(path.join(env.work, "dropped"), 1);
       // Each file drop starts POST /cuts/import and ignores further drops while importing is true.
+      let cuts = 2;
       const drop = async () => {
         const imported = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/cuts/import"));
         await page.evaluate((f) => (globalThis as unknown as WithDriver).__komaDirectorMockDriver.dropFiles(f), files);
-        await imported;
+        const resp = await imported;
+        assert.equal(resp.status(), 200);
+        const body = (await resp.json()) as { project: { project: { cuts: unknown[] } } };
+        cuts += 1;
+        assert.equal(body.project.project.cuts.length, cuts);
+        // Let the page consume the response body, install the updated project, and clear `importing`.
+        await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
       };
       await showLength();
       await refuse(LENGTHS);
@@ -260,6 +267,7 @@ function definePart(name: string, part: number): void {
         await frames().fill("43");
         for (let n = 0; n < 2; n += 1) {
           await drop();
+          await page.getByTestId("timeline-out-of-date").waitFor();
           await says("failed", /^Not saved: No space left on device/);
           await page.waitForTimeout(AGAIN_AFTER_MS + 100);
           assert.equal(await frames().inputValue(), "43", `after drop ${n + 1}`);
@@ -269,6 +277,7 @@ function definePart(name: string, part: number): void {
       }
       await drop();
       await onWorkspace("arrange");
+      await page.getByTestId("cut-count").filter({ hasText: `${cuts} cuts` }).waitFor();
       assert.equal((await onDisk(folder)).length, 43);
     });
 

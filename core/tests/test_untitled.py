@@ -1472,20 +1472,18 @@ def test_save_as_mid_copy_enospc_cleans_only_own_staging_and_retry_succeeds(
                 staging_root = staging_root.parent
             link_path = staging_root / "outside-link"
             if not link_path.exists():
-                created = False
                 if sys.platform == "win32":
                     import _winapi
 
-                    with contextlib.suppress(OSError):
-                        _winapi.CreateJunction(str(outside), str(link_path))
-                        created = True
-                if not created:
-                    with contextlib.suppress(OSError):
-                        link_path.symlink_to(outside, target_is_directory=True)
+                    _winapi.CreateJunction(str(outside), str(link_path))
+                    assert link_path.is_junction(), f"expected Windows junction at {link_path}"
+                    assert link_path.resolve() == outside.resolve()
+                else:
+                    link_path.symlink_to(outside, target_is_directory=True)
+                    assert link_path.is_symlink(), f"expected symlink at {link_path}"
+                    assert link_path.resolve() == outside.resolve()
             raise OSError(errno.ENOSPC, "No space left on device")
         return real_copy_file(src, dst, **kwargs)
-
-    import contextlib
 
     monkeypatch.setattr(untitled, "_copy_file_chunked", enospc_after_one_file)
 

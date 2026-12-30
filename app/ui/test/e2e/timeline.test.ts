@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import type { Page, Request } from "playwright-core";
 import { PNG } from "pngjs";
+import { PROJECT_VIEWS_KEY, isProjectViews, viewFor } from "../../src/frame/resume-model.ts";
 import { BROWSERS, browserNames, openUi, projectWithCuts, startEnv, unrouteAndWait } from "./harness.ts";
 
 for (const name of browserNames) {
@@ -505,6 +506,16 @@ for (const name of browserNames) {
       const browser = await BROWSERS[name]!.launch({ headless: true });
       try {
         page = await openUi(browser, env);
+        // Save a non-initial workspace (Arrange) so reload deterministically proves useResumeView ran before clicking Timeline.
+        await page.getByTestId("workspace-arrange").click();
+        await page.getByTestId("cut-count").waitFor();
+        const savedViewDeadline = Date.now() + 10_000;
+        for (;;) {
+          const views: unknown = (await call(env.client.api.GET("/settings"))).values[PROJECT_VIEWS_KEY];
+          if (isProjectViews(views) && viewFor(views, folder)?.workspace === "arrange") break;
+          assert.ok(Date.now() < savedViewDeadline, "the core did not save the Arrange view");
+          await new Promise((r) => setTimeout(r, 50));
+        }
         // Count decoded bitmaps and their release, to check the preview frees what it decoded.
         await page.addInitScript(() => {
           const decode = globalThis.createImageBitmap.bind(globalThis);
@@ -520,12 +531,8 @@ for (const name of browserNames) {
             return bitmap;
           })) as typeof createImageBitmap;
         });
-        const settingsLoaded = page.waitForResponse((r) => r.url().endsWith("/settings") && r.request().method() === "GET");
         await page.reload();
-        // Wait for GET /settings and useResumeView so restoring the remembered Fill view cannot overwrite Timeline.
-        await settingsLoaded;
-        await page.getByTestId("cut-count").or(page.getByTestId("fill-workspace")).first().waitFor();
-        await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+        await page.locator("[data-testid=workspace-arrange][aria-pressed=true]").waitFor();
         const widths = new Set<number>();
         page.on("request", (request) => {
           const url = new URL(request.url());
