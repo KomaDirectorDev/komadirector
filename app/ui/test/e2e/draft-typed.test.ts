@@ -865,12 +865,15 @@ for (const name of browserNames) {
         return Boolean(body?.pluginId?.startsWith("generate."));
       });
       genReq.catch(() => undefined);
+      let genBody: { input?: { prompt?: string } };
       try {
         await offer.filter({ hasText: "newer for workspace" }).getByRole("button", { name: "Put back" }).click();
         await savedAs({ text: "newer for generate", by: null });
         await held.arrived;
         await page.getByTestId("generate-btn").click();
         held.release();
+        // Await the generate request before unrouteAndWait toggles Playwright network interception.
+        genBody = (await genReq).postDataJSON() as { input?: { prompt?: string } };
       } finally {
         await unrouteAndWait(page, held.release);
       }
@@ -878,7 +881,6 @@ for (const name of browserNames) {
       await until("put back text is in the box", async () => (await prompt().inputValue()) === "newer for workspace" || undefined);
       await offer.filter({ hasText: "newer for generate" }).getByRole("button", { name: "Put back" }).waitFor();
       assert.equal(await offer.count(), 1, "newer typed text is offered once after Generate");
-      const genBody = (await genReq).postDataJSON() as { input?: { prompt?: string } };
       assert.equal(genBody.input?.prompt, "newer for generate");
     });
 

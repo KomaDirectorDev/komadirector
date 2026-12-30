@@ -84,11 +84,16 @@ async function reloadHolding(page: Page, url: RegExp): Promise<{ heard: (...part
   let reads = 0;
   let answered = false;
   const streams: string[][] = [];
-  page.on("framenavigated", (frame) => {
-    if (frame === page.mainFrame()) reloaded = true;
+  // Mark the reload on the main-frame navigation request rather than `framenavigated`:
+  // `framenavigated` can arrive after the new document's first fetch hits `page.route`.
+  page.on("request", (req) => {
+    if (req.isNavigationRequest() && req.frame() === page.mainFrame()) {
+      reloaded = true;
+      streams.length = 0;
+    }
   });
   page.on("websocket", (socket) => {
-    if (!new URL(socket.url()).pathname.endsWith("/events")) return;
+    if (!reloaded || !new URL(socket.url()).pathname.endsWith("/events")) return;
     const received: string[] = [];
     streams.push(received);
     socket.on("framereceived", ({ payload }) => received.push(String(payload)));

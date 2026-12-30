@@ -520,7 +520,12 @@ for (const name of browserNames) {
             return bitmap;
           })) as typeof createImageBitmap;
         });
+        const settingsLoaded = page.waitForResponse((r) => r.url().endsWith("/settings") && r.request().method() === "GET");
         await page.reload();
+        // Wait for GET /settings and useResumeView so restoring the remembered Fill view cannot overwrite Timeline.
+        await settingsLoaded;
+        await page.getByTestId("cut-count").or(page.getByTestId("fill-workspace")).first().waitFor();
+        await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
         const widths = new Set<number>();
         page.on("request", (request) => {
           const url = new URL(request.url());
