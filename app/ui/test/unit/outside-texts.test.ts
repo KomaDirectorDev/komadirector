@@ -7,7 +7,7 @@ import { type CoreKey, keys } from "../../src/core/coreLaunch.ts";
 import type { ProjectView } from "../../src/core/projectRead.ts";
 import { useUi } from "../../src/state/ui.ts";
 import { noteOwnWrite, showTypedFields, watchOutsideTexts } from "../../src/workspaces/fill/outsideTexts.ts";
-import { PROMPT_FIELDS, type PromptField, endUse, linesNow, offersDraft } from "../../src/workspaces/fill/draftedTexts.ts";
+import { type OfferText, PROMPT_FIELDS, type PromptField, endUse, linesNow, offersDraft } from "../../src/workspaces/fill/draftedTexts.ts";
 
 const BY = "prompt.test@1";
 const GAP = "a->b";
@@ -219,6 +219,35 @@ describe("a text saved from outside the page (point 21)", () => {
     assert.deepEqual(offered("negative", "not written"), ["-not typed"]);
     // A lost write of a project before plays no part any more.
     noteOwnWrite({ opening: "two", gap: GAP, texts: { text: "x" }, by: null })();
+  });
+
+  test("a Put back whose answer is lost before the project update keeps its draft and stays Put back", (t) => {
+    const { prompt } = page(t);
+    const ui = useUi.getState();
+    const draft: OfferText = { value: "drafted", by: BY, meta: {} };
+    const edited: OfferText = { value: "drafted and more", by: null, meta: {} };
+    const mine: OfferText = { value: MINE.text, by: null, meta: {} };
+    // User edited the draft, then put back MINE: `edited` is offered with Put back (draft is still `drafted`).
+    ui.changeOffers(GAP, "text", () => ({ lines: [{ text: edited, draft }] }));
+    // User clicks Put back on `edited`, and the PUT answer is lost before the project update arrives.
+    const used = useUi.getState().offeredDrafts.get(GAP)?.text?.lines[0];
+    assert.ok(used);
+    const write = Symbol("put back edited");
+    const over = noteOwnWrite({ opening: "one", gap: GAP, texts: { text: edited.value }, by: null });
+    ui.startOfferUse(GAP, "text", { used, replaced: mine, write });
+    over(true);
+    // Project update arrives with `edited`, then user clicks Put back on `mine`: `edited` stays Put back, not Use this text.
+    prompt({ ...MINE, text: edited.value });
+    assert.deepEqual(offered("text", edited.value), ["-mine"]);
+    const mineLine = linesNow(useUi.getState().offeredDrafts.get(GAP)!.text!, edited.value)[0];
+    assert.ok(mineLine);
+    const write2 = Symbol("put back mine");
+    const over2 = noteOwnWrite({ opening: "one", gap: GAP, texts: { text: MINE.text }, by: null });
+    ui.startOfferUse(GAP, "text", { used: mineLine, replaced: edited, write: write2 });
+    prompt(MINE);
+    over2();
+    ui.changeOffers(GAP, "text", (offers) => endUse(offers, write2, true, MINE.text));
+    assert.deepEqual(offered("text", MINE.text), [`-${edited.value}`]);
   });
 
   test("the prompt of an imported gap is no change from outside: what replaces it offers it", (t) => {

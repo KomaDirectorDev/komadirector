@@ -100,6 +100,9 @@ function promptsOf(gaps: Gaps, all = new Map<string, SavedPrompt>()): Map<string
  */
 type OutsideTexts = Map<string, string>;
 
+/** Sentinel for a line with no outside draft; `afterUse` in draftedTexts.ts treats empty `draft.value` as no draft. */
+const NO_DRAFT: OfferText = { value: "", by: null, meta: {} };
+
 /** Offers what a change from outside replaced in one gap. `imported`: the gap came with its cuts, so its text is no one's change. */
 function noteGap(opening: string, gap: string, was: SavedPrompt | undefined, now: SavedPrompt, outside: OutsideTexts, imported: boolean): void {
   const ui = useUi.getState();
@@ -113,10 +116,20 @@ function noteGap(opening: string, gap: string, was: SavedPrompt | undefined, now
     const fromOutside = outside.get(key) === before;
     outside.delete(key);
     if (imported || takeOwn(opening, gap, field, now)) continue;
-    changed.push(field);
     const held = heldText(opening, gap, field);
     // The user's own text can also come like this: typed the same, or saved by a request whose answer was lost.
     const maybeOwn = held?.value === value || writesTo(opening, gap, field, true).some((write) => write.unseen[field] === value);
+    const openUse = ui.offeredDrafts.get(gap)?.[field]?.use;
+    // A Put back / Use this text whose answer was lost still has its own pending use open; keep it so its draft is not overwritten.
+    if (
+      maybeOwn &&
+      openUse !== undefined &&
+      openUse.used.text.value === value &&
+      (field !== "text" || (openUse.used.text.by ?? null) === (now.by ?? null))
+    ) {
+      continue;
+    }
+    changed.push(field);
     if (!maybeOwn) outside.set(key, value);
     const recorded = ui.draftedNegative.get(gap);
     const savedBy = field === "text" ? (was?.by ?? null) : recorded && recorded.value === before ? recorded.by : null;
@@ -126,9 +139,10 @@ function noteGap(opening: string, gap: string, was: SavedPrompt | undefined, now
     };
     const by = isPluginDraft(now.by) ? now.by : null;
     const arrived: OfferText = { value, by, meta: {} };
+    const draft: OfferText = maybeOwn ? NO_DRAFT : arrived;
     const write = Symbol("outside");
     if (keepReplaced(replaced, value) && (held || !fromOutside)) {
-      ui.startOfferUse(gap, field, { used: { text: arrived, draft: arrived }, replaced, write });
+      ui.startOfferUse(gap, field, { used: { text: arrived, draft }, replaced, write });
       kept.push(field);
     }
     // A text of the user's that is still in the field stays there, and the new one is offered beside it, as Fill's own draft is.
