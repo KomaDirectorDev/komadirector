@@ -310,5 +310,77 @@ for (const name of browserNames) {
         assert.equal(await intent().inputValue(), INTENT);
       });
     }
+
+    /** An untitled project with three cuts on screen, left in `workspace` with its second gap chosen and remembered. */
+    async function untitledOnSecondGap(workspace: WorkspaceId): Promise<{ untitled: string; view: ResumeView }> {
+      await call(env.client.api.POST("/project/untitled"));
+      await call(env.client.api.POST("/cuts/import", { body: { files: await writeImages(path.join(env.work, "untitled-images"), 3, "untitled") } }));
+      const { folder: untitled, project } = await call(env.client.api.GET("/project"));
+      ids = project.cuts.map((c) => c.id);
+      page = await openUi(browser, env);
+      await button("fill").click();
+      await page.getByTestId("gap-select").nth(1).click();
+      await showsGap(1);
+      await settleShownGap(env, page);
+      await button(workspace).click();
+      const view: ResumeView = { workspace, gap: [ids[1]!, ids[2]!] };
+      await untilRemembered(untitled, view);
+      return { untitled, view };
+    }
+    const showsProject = (of: string, name = path.basename(of)) => page.getByTestId("project-name").filter({ hasText: name }).waitFor();
+
+    test("a project never seen before does not take over the gap of the untitled project before it", async () => {
+      await call(env.client.api.POST("/project/close"));
+      await projectWithCuts(env, 3); // no page has it on screen
+      const { folder: unseen } = await call(env.client.api.GET("/project"));
+      const { untitled, view } = await untitledOnSecondGap("fill");
+      await call(env.client.api.POST("/project/open", { body: { folder: unseen } }));
+      await showsProject(unseen);
+      assert.deepEqual((await call(env.client.api.GET("/project"))).project.cuts.map((c) => c.id), ids, "both have the same cut ids");
+      await untilRemembered(unseen, { workspace: "fill", gap: null });
+      await shows("fill");
+      await showsGap(0);
+      assert.deepEqual(await remembered(untitled), view);
+    });
+
+    test("a new empty project after an untitled one gets a remembered view of its own", async () => {
+      await untitledOnSecondGap("timeline");
+      const fresh = path.join(env.work, `fresh-${Date.now()}`);
+      await call(env.client.api.POST("/project/create", { body: { folder: fresh } }));
+      await showsProject(fresh);
+      await shows("arrange");
+      await untilRemembered(fresh, { workspace: "arrange", gap: null });
+    });
+
+    test("an untitled project opened again gets its own view", async () => {
+      const { untitled, view } = await untitledOnSecondGap("timeline");
+      const other = path.join(env.work, `between-${Date.now()}`);
+      await call(env.client.api.POST("/project/create", { body: { folder: other } }));
+      await showsProject(other);
+      await shows("arrange");
+      await call(env.client.api.POST("/project/open", { body: { folder: untitled } }));
+      await showsProject(untitled, "Untitled");
+      await shows("timeline");
+      assert.deepEqual(await remembered(untitled), view);
+      await button("fill").click();
+      await showsGap(1);
+    });
+
+    test("Save as of an untitled project keeps its view and gap, before and after the window starts again", async () => {
+      const { untitled, view } = await untitledOnSecondGap("fill");
+      await page.reload();
+      await showsGap(1);
+      const target = path.join(env.work, `kept-${Date.now()}`);
+      await call(env.client.api.POST("/project/save-as", { body: { folder: untitled, target } }));
+      await showsProject(target);
+      await untilRemembered(target, view);
+      await shows("fill");
+      await showsGap(1);
+      await page.reload();
+      await showsProject(target);
+      await showsGap(1);
+      await shows("fill");
+      assert.deepEqual(await remembered(target), view);
+    });
   });
 }

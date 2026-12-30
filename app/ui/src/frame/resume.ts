@@ -28,8 +28,6 @@ export function useResumeView(project: ProjectView | null): void {
   const shown = useRef<{ opening: string | undefined; folder: string } | null>(null);
   /** The folder the open project was copied from by Save as, until the copy has its view. */
   const copiedFrom = useRef<string | null>(null);
-  /** The untitled project open before this one: its view carries over. */
-  const untitledBefore = useRef<string | null>(null);
 
   const store = (next: ResumeView) => {
     if (folder !== null && !sameView(viewFor(views, folder), next)) setViews(rememberView(views, folder, next));
@@ -43,7 +41,6 @@ export function useResumeView(project: ProjectView | null): void {
       restored.current = null;
       shown.current = null;
       copiedFrom.current = null;
-      untitledBefore.current = null;
       return;
     }
     if (shown.current?.opening !== opening) copiedFrom.current = null;
@@ -58,11 +55,8 @@ export function useResumeView(project: ProjectView | null): void {
       return;
     }
     if (restored.current === folder) return ui.settleView("app"); // opened again: the workspace on screen is the remembered one
-    const carried = untitledBefore.current !== null ? viewFor(views, untitledBefore.current) : null;
-    untitledBefore.current = project?.untitled ? folder : null;
-    const source = copiedFrom.current;
+    const saved = viewFor(views, copiedFrom.current ?? folder);
     copiedFrom.current = null;
-    const saved = source !== null ? viewFor(views, source) : (viewFor(views, folder) ?? carried);
     const keeps = ui.viewSettled || !saved; // a project seen for the first time starts with the view on screen
     if (!keeps && !canResume) {
       restored.current = folder;
