@@ -145,7 +145,16 @@ jobs:
       - name: Type check
         run: uv run mypy
       - name: Test with coverage (core, plugins, and OpenAPI staleness check)
-        run: uv run pytest -n 4 --dist worksteal --cov --durations=30 --durations-min=1
+        if: runner.os != 'Windows'
+        run: |
+          uv run pytest -n 4 --dist worksteal --cov --cov-fail-under=0 --durations=30 --durations-min=1 --ignore=tests/test_workflow_queue.py
+          uv run pytest --cov --cov-append --durations=10 --durations-min=1 tests/test_workflow_queue.py
+      - name: Test with coverage (core, plugins, and OpenAPI staleness check)
+        if: runner.os == 'Windows'
+        run: |
+          uv run pytest -n 2 --dist worksteal --cov --cov-fail-under=0 --durations=30 --durations-min=1 --ignore=tests/test_workflow_queue.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run pytest --cov --cov-append --durations=10 --durations-min=1 tests/test_workflow_queue.py
       - name: Check full auth and approval coverage
         run: uv run python tools/check_approval_coverage.py
       - name: Example plugins (type check and tests)

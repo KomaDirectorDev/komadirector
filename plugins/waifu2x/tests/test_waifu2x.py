@@ -6,6 +6,7 @@ import hashlib
 import io
 import itertools
 import json
+import os
 import sys
 import threading
 import time
@@ -51,10 +52,18 @@ def calls(log: Path) -> list[list[str]]:
     return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
 
 
+def _direct_python() -> str:
+    """Bypass the Windows venv launcher shim so `proc.kill()` stops the real Python child directly."""
+    if sys.platform != "win32" or sys.prefix == sys.base_prefix:
+        return sys.executable
+    os.environ["__PYVENV_LAUNCHER__"] = sys.executable
+    return str(getattr(sys, "_base_executable", sys.executable))
+
+
 def fake_plugin(tmp_path: Path) -> Waifu2xUpscale:
     models = tmp_path / "models-cunet"
     models.mkdir(exist_ok=True)
-    return Waifu2xUpscale(Runtime((sys.executable, str(FAKE)), models, WINDOWS), root=tmp_path / "data")
+    return Waifu2xUpscale(Runtime((_direct_python(), str(FAKE)), models, WINDOWS), root=tmp_path / "data")
 
 
 def clip(path: Path, frames: int = 4, size: tuple[int, int] = (32, 20)) -> Path:
