@@ -358,6 +358,18 @@ for (const name of browserNames) {
     });
 
     test("writes intent, reviews suggested steps, generates and accepts without Advanced", async () => {
+      // Wait for the previous test's switch to Fill to be remembered before reloading, otherwise
+      // useResumeView can restore the earlier Arrange view after GET /settings resolves.
+      const folder = (await call(env.client.api.GET("/project"))).folder;
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const views = (await call(env.client.api.GET("/settings"))).values["ui.projectViews"] as
+          | Record<string, { workspace?: string }>
+          | undefined;
+        if (views?.[folder]?.workspace === "fill") break;
+        if (Date.now() > deadline) assert.fail(`Fill workspace was not remembered: ${JSON.stringify(views?.[folder])}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
       await page.reload();
       await page.getByTestId("intent-card").waitFor();
       assert.equal(await page.getByTestId("fill-advanced-settings").isVisible(), false);

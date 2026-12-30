@@ -6,6 +6,7 @@ import errno
 import logging
 import os
 import shutil
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -1461,11 +1462,14 @@ def test_save_as_mid_copy_enospc_cleans_only_own_staging_and_retry_succeeds(
                 staging_root = staging_root.parent
             link_path = staging_root / "outside-link"
             if not link_path.exists():
-                try:
+                created = False
+                if sys.platform == "win32":
                     import _winapi
 
-                    _winapi.CreateJunction(str(outside), str(link_path))
-                except (ImportError, OSError):
+                    with contextlib.suppress(OSError):
+                        _winapi.CreateJunction(str(outside), str(link_path))
+                        created = True
+                if not created:
                     with contextlib.suppress(OSError):
                         link_path.symlink_to(outside, target_is_directory=True)
             raise OSError(errno.ENOSPC, "No space left on device")

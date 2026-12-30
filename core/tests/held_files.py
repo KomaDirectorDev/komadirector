@@ -58,6 +58,8 @@ class Clock:
 def held(path: Path) -> Iterator[Callable[[], None]]:
     """Open `path` without sharing it, as another program on Windows may; needs no special rights.
     Yields what lets it go."""
+    if sys.platform != "win32":
+        raise OSError("files are only held on Windows")
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateFileW.restype = ctypes.c_void_p
     kernel32.CreateFileW.argtypes = [

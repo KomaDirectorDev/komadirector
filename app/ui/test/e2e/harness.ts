@@ -9,7 +9,7 @@ import { type CoreClient, call } from "@komadirector/core-client";
 import { followingClient } from "../../../test/current-opening.ts";
 import type { UpdateStatus } from "@komadirector/shell-contract";
 import { CoreProcess, developmentCore } from "@komadirector/shell-electron/core";
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Browser, type BrowserType, chromium, type Page, webkit } from "playwright-core";
@@ -50,7 +50,7 @@ export interface EnvOptions {
 
 /** Serves ui/dist and starts a core that allows its origin. The fake plugins are always installed. */
 export async function startEnv(options: EnvOptions = {}): Promise<Env> {
-  const work = await mkdtemp(path.join(tmpdir(), "komadirector-ui-"));
+  const work = await realpath(await mkdtemp(path.join(tmpdir(), "komadirector-ui-")));
   let server: PreviewServer | undefined;
   let core: CoreProcess | undefined;
   try {
