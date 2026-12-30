@@ -206,13 +206,13 @@ export type WorkspaceId = "arrange" | "fill" | "timeline";
  * Ensures the open project's remembered workspace `workspace` is saved in the core before
  * reloading `page`, then waits after the reload until `useResumeView` restores `workspace`.
  *
- * Workaround for #87: clicking another workspace right after `page.reload()` can be overwritten
- * when `GET /settings` finishes and `useResumeView` restores the remembered view. Pass a
+ * What the page does before `GET /settings` has answered counts as the user's choice and keeps the
+ * remembered view from coming back (`viewSettled`), so a test that needs that view waits here. Pass a
  * workspace that differs from the post-reload default (`fill` when the project has at least 2
  * cuts, `arrange` otherwise) to prove `useResumeView` has run before clicking another workspace.
  *
  * When `workspace` is that default, usually `fill`, its button is already active before the settings are
- * read, so this can return before the restore. Do not choose another workspace or gap after such a call.
+ * read, so this can return before the restore. A click after such a call can keep the remembered gap away.
  */
 export async function reloadSettledWorkspace(
   env: Env,

@@ -65,7 +65,7 @@ for (const name of browserNames) {
       }
       unsaved.add(id);
       // Save Arrange (non-default for a 2-cut project) and wait for useResumeView to restore it
-      // after reload before clicking Fill, so #87 cannot overwrite the click back to Arrange.
+      // after reload before clicking Fill, so the page has read its settings by then.
       await reloadSettledWorkspace(env, page, "arrange"); // the page reads the list anew
       await page.getByTestId("jobs-unsaved").filter({ hasText: "1 not saved" }).waitFor();
       // Open Fill and wait for the gap's auto-classification job to be submitted and finished so

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_PROJECT_VIEWS, isProjectViews, isReopenLast, rememberView, restoredGap, sameView, viewFor } from "../../src/frame/resume-model.ts";
+import { useUi } from "../../src/state/ui.ts";
+import { MAX_PROJECT_VIEWS, gapBesideChoice, isProjectViews, isReopenLast, rememberView, restoredGap, sameView, viewFor } from "../../src/frame/resume-model.ts";
 
 test("reopenLast takes only booleans", () => {
   assert.equal(isReopenLast(true), true);
@@ -67,4 +68,27 @@ test("restoring the gap that is chosen already keeps its array, so it is no new 
   assert.equal(restoredGap(other, chosen), other);
   assert.equal(restoredGap(other, null), other);
   assert.equal(restoredGap(null, null), null);
+});
+
+test("beside an early choice the remembered gap waits for Fill, and never replaces a gap on screen or chosen", () => {
+  const chosen: [string, string] = ["a", "b"];
+  const saved: [string, string] = ["b", "c"];
+  assert.equal(gapBesideChoice(saved, "timeline", null), saved);
+  assert.equal(gapBesideChoice(saved, "arrange", chosen), chosen);
+  assert.equal(gapBesideChoice(saved, "fill", null), null, "Fill shows its first gap already");
+  assert.equal(gapBesideChoice(saved, "fill", chosen), chosen);
+  assert.equal(gapBesideChoice(null, "timeline", null), null);
+});
+
+test("a workspace chosen by the user settles the view until the next opening; one chosen by the app does not", () => {
+  const ui = () => useUi.getState();
+  ui().setWorkspace("arrange", "app");
+  assert.equal(ui().viewSettled, false);
+  ui().setWorkspace("arrange");
+  assert.equal(ui().viewSettled, true, "also the workspace already shown");
+  ui().resetProjectState();
+  assert.equal(ui().viewSettled, false);
+  ui().settleView();
+  assert.equal(ui().viewSettled, true);
+  ui().resetProjectState();
 });

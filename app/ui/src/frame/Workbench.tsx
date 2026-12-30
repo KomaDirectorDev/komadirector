@@ -92,6 +92,13 @@ export function Workbench({ core }: { core: CoreConnection }) {
   }, []);
   useProjectImports(current);
   useResumeView(current);
+  // Whatever the user does in the workspace on screen, also typing without a choice of workspace, keeps it there: the
+  // remembered view can arrive later. A press counts at once, so the workspace does not change under it. Input and
+  // clicks (without a press or key before them, such as dictation) are not captured: that would draw the field again
+  // before its own handler has the new text, and lose it.
+  const settleView = () => {
+    if (current) useUi.getState().settleView();
+  };
   const screen = projectScreen(project);
   let body;
   if (screen.body === "loading") body = <p className="muted pad">Loading…</p>;
@@ -163,7 +170,9 @@ export function Workbench({ core }: { core: CoreConnection }) {
       ) : null}
       {trustDialogPluginId ? <PluginTrustDialog pluginId={trustDialogPluginId} onClose={closeTrustDialog} /> : null}
       <div className="body">
-        <main className="workspace">{body}</main>
+        <main className="workspace" onPointerDownCapture={settleView} onKeyDownCapture={settleView} onClick={settleView} onInput={settleView}>
+          {body}
+        </main>
         {drawer === "jobs" ? <JobDrawer onClose={closeDrawer} /> : null}
         {drawer === "plugins" ? <PluginPanel onClose={closeDrawer} /> : null}
         {dock.open ? <AssistantDock width={dock.width} onResize={dock.setWidth} onClose={() => dock.setOpen(false)} /> : null}

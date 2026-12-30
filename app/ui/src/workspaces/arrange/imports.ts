@@ -124,6 +124,7 @@ export function useProjectImports(project: ProjectView | null): void {
   const onDrop = useEffectEvent((paths: string[]) => {
     if (!project || useImportState.getState().importing) return;
     const ui = useUi.getState();
+    ui.settleView(); // the user sees where the cuts went, also when the remembered view arrives only now
     if (ui.workspace !== "arrange" && !(ui.workspace === "fill" && hasGap(project))) ui.setWorkspace("arrange", "app");
     void run(importRequests(paths), project.opening);
   });
