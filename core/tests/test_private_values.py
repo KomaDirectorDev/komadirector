@@ -8,6 +8,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -51,6 +52,14 @@ TEAM_MAIL = _mail("maintainer")
 def _home(name: str = "jdoe", style: str = "linux") -> str:
     prefix = {"linux": "/ho" + "me/", "mac": "/Us" + "ers/", "windows": "C:\\Us" + "ers\\"}[style]
     return prefix + name
+
+
+def _shown(path: str) -> str:
+    """Return a file name as the first finding of a run would print it."""
+    report = CHECK.Report()
+    report.add("kind", "place", path=path)
+    (line,) = report.findings
+    return str(line).removeprefix("file ").removesuffix(" place: kind")
 
 
 def _kinds(text: str) -> list[str]:
@@ -398,7 +407,7 @@ def test_message_and_file_names_are_checked_and_hidden(
     code, out = _run(repo, capsys, event=_event(repo))
     assert code == 1
     assert "message line 3: home path with a user name" in out
-    assert 'file "dir/<hidden>" name: GitHub token' in out
+    assert 'file "dir/<hidden 1>" name: GitHub token' in out
     assert GITHUB_TOKEN not in out
     assert _home() not in out
 
@@ -421,19 +430,63 @@ def test_message_and_file_names_are_checked_and_hidden(
 )
 def test_values_in_file_names_are_found_and_hidden(name: str, value: str) -> None:
     """A value is found in any folder or file name, whatever surrounds it, and never shown."""
-    kinds, shown = CHECK.check_name(name.format(value))
-    assert len(kinds) == 1
-    assert "<hidden>" in shown
+    path = name.format(value)
+    assert len(CHECK.check_name(path)[0]) == 1
+    shown = _shown(path)
+    assert "<hidden 1>" in shown
     assert value not in shown
-    assert CHECK.check_name("exports/icon@2x.png") == ((), '"exports/icon@2x.png"')
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "icon@2x.png",
+        "icon@2x.dark.png",
+        "icon@dark.png",
+        "package@1.2.3.tgz",
+        "app@latest.min.js",
+        *(
+            address + suffix
+            for address in (
+                _mail("1+jane", "users.noreply.github.com"),
+                _mail("noreply", "github.com"),
+                _mail("user", "sub.example.com"),
+                _mail("user", "host.test"),
+            )
+            for suffix in ("", ".json", ".txt", ".md", ".tar.gz", "/a.json")
+        ),
+    ],
+)
+def test_ordinary_file_names_are_accepted(name: str) -> None:
+    """Image densities, versions and allowed addresses in a name are no findings."""
+    assert CHECK.check_name(f"exports/{name}")[0] == ()
+
+
+def test_doubtful_names_are_hidden_without_a_finding() -> None:
+    """Hiding goes further than finding, and ordinary names stay visible."""
+    for name in ("a\\n" + "AK" + "IA" + "Q3EGRT5YHJ7KLM2N", MAIL + ".odd.json/a.txt", "x" + GITHUB_TOKEN):
+        assert _shown(f"exports/{name}").startswith('"exports/<hidden 1>')
+    assert _shown("docs/contributing.md") == '"docs/contributing.md"'
 
 
 def test_home_path_across_folders_is_hidden() -> None:
-    """A path that was copied with its folders is found over several parts; the rest stays visible."""
-    kinds, shown = CHECK.check_name("backup/c" + _home(style="mac") + "/notes.txt")
-    assert kinds == ("home path with a user name",)
-    assert "jdoe" not in shown
-    assert shown.endswith('/notes.txt"')
+    """A path that was copied with its folders is found over several parts and hidden as a whole."""
+    path = "backup/c" + _home(style="mac") + "/notes.txt"
+    assert CHECK.check_name(path)[0] == ("home path with a user name",)
+    assert _shown(path) == '"' + "/".join(["<hidden 1>"] * 5) + '"'
+
+
+def test_files_with_hidden_names_stay_apart(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
+    """Every file counts, and one file keeps its number for all its findings."""
+    names = [f"dir/{_mail(f'jane{number}')}" for number in range(105)]
+    repo.commit(dict.fromkeys(names, GITHUB_TOKEN))
+    code, out = _run(repo, capsys)
+    assert code == 1
+    assert "210 finding(s)" in out
+    assert "finding: 110 more, not shown" in out
+    assert 'file "dir/<hidden 2>" name: mail address' in out
+    assert 'file "dir/<hidden 2>" line 1: GitHub token' in out
+    assert "jane" not in out
 
 
 def test_whole_output_never_shows_a_value(
@@ -462,7 +515,7 @@ def test_whole_output_never_shows_a_value(
     for value in (*keys.values(), _home(), "jdoe", "jane.doe", BODY[:20]):
         assert value not in out
     for kind in ("GitHub token", "OpenAI key", "AWS key", "Google key", "Slack key", "mail address"):
-        assert f'file "exports/<hidden>" name: {kind}' in out
+        assert re.search(rf'file "exports/<hidden \d+>" name: {kind}', out)
 
 
 def test_many_findings_are_counted_quickly_and_printed_up_to_a_limit(

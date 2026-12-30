@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import bisect
 import functools
-import itertools
 import json
 import logging
 import os
@@ -103,6 +102,11 @@ _NAME_SECRETS: SecretPatterns = tuple(
     )
     for kind, pattern in SECRETS
 )
+# Parts of a file name that are never printed: anything like a key, and characters that addresses, encoded
+# text and Windows paths need. Hiding a harmless name costs nothing.
+_HIDE_PART = re.compile(
+    "|".join([r"[@%\\]", *(p.pattern.replace(_START, "").replace(_END, "") for _, p in SECRETS)])
+)
 
 _LOCAL_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-")
 _MAIL_DOMAIN = re.compile(
@@ -110,9 +114,15 @@ _MAIL_DOMAIN = re.compile(
     r"(?![A-Za-z0-9])"
 )
 _ESCAPE = re.compile("%[0-9A-Fa-f]{2}")
-_VERSION = re.compile(r"v?[0-9]+\.[0-9]+")
-# Names such as icon@2x.png look like an address.
+# Versions as in package@1.2.3 and image densities as in icon@2x.dark.png are no domains.
+_NO_DOMAIN = re.compile(r"v?[0-9]+\.[0-9]+|[0-9]x\.")
+# File names such as icon@dark.png look like an address.
 _FILE_SUFFIX = re.compile(r"avif|[cm]?[jt]s|css|gif|html|ico|jpe?g|json|[jt]sx|png|svg|tgz|webp", re.I)
+# Some of these are also top-level domains, so only file names use them.
+_NAME_SUFFIX = re.compile(
+    rf"(?:\.(?:min|tar))?\.(?:{_FILE_SUFFIX.pattern}|csv|gz|log|md|pdf|pem|py|sh|toml|txt|xml|ya?ml|zip)$",
+    re.I,
+)
 _EXAMPLE_DOMAIN = re.compile(r"(?:.+\.)?(?:example\.(?:com|net|org)|example|invalid|test|localhost)", re.I)
 
 _HOME_PATH = re.compile(
@@ -162,7 +172,7 @@ def _find_mails(text: str) -> Iterator[tuple[int, str]]:
     """Yield offset and text of every address, allowed ones included."""
     for found in _MAIL_DOMAIN.finditer(text):
         domain = found[1]
-        if _FILE_SUFFIX.fullmatch(domain.rpartition(".")[2]) or _VERSION.match(domain):
+        if _FILE_SUFFIX.fullmatch(domain.rpartition(".")[2]) or _NO_DOMAIN.match(domain):
             continue
         start = found.start()
         limit = max(0, start - 64)
@@ -171,10 +181,10 @@ def _find_mails(text: str) -> Iterator[tuple[int, str]]:
         yield start, text[start : found.end()]
 
 
-def _find(text: str, secrets: SecretPatterns) -> list[tuple[int, str, str]]:
+def _find(text: str, secrets: SecretPatterns, mails: Iterable[tuple[int, str]]) -> list[tuple[int, str, str]]:
     """Return offset, kind and text of every private value in a text as it stands, in reading order."""
     hits = [(found.start(), kind, found[0]) for kind, pattern in secrets for found in pattern.finditer(text)]
-    hits += [(at, MAIL, address) for at, address in _find_mails(text) if not _mail_allowed(address)]
+    hits += [(at, MAIL, address) for at, address in mails if not _mail_allowed(address)]
     for found in _HOME_PATH.finditer(text):
         user = found[1].rstrip(".-").casefold()
         if not _PLACEHOLDER_USER.fullmatch(user):
@@ -206,11 +216,11 @@ def scan_text(text: str) -> list[Match]:
     decoded = [
         Match(kind, line_of(start), value)
         for start, line in _escaped_lines(text)
-        for _, kind, value in _find(line, SECRETS)
+        for _, kind, value in _find(line, SECRETS, _find_mails(line))
     ]
     places = {(match.kind, match.line) for match in decoded}
     values = {(match.kind, match.line, match.value) for match in decoded}
-    plain = [Match(kind, line_of(at), value) for at, kind, value in _find(text, SECRETS)]
+    plain = [Match(kind, line_of(at), value) for at, kind, value in _find(text, SECRETS, _find_mails(text))]
     plain = [
         match
         for match in plain
@@ -231,33 +241,22 @@ def scan_blob(data: bytes) -> list[Match]:
 
 
 @functools.lru_cache(maxsize=1024)
-def check_name(path: str) -> tuple[tuple[str, ...], str]:
-    """Return the kinds of private values in a file name, and the name in a form that is safe to print.
+def check_name(path: str) -> tuple[tuple[str, ...], tuple[str | None, ...]]:
+    """Return the kinds of private values in a file name, and its parts with None for each part to hide.
 
-    Looks at the full path, at each folder or file name, and at those without their suffixes, each also
-    percent-decoded. A part that holds any piece of a value is hidden as a whole. The result is one quoted
-    ASCII string that cannot hold a line break or a workflow command.
+    A value counts as found when the path or its percent-decoded form shows it. An address is looked for
+    without the file suffix first, because the suffix looks like the end of a domain. Hiding goes further
+    than finding: a part is hidden when it could hold a value, and all parts when a value spans several.
     """
-    parts = path.split("/")
     kinds: dict[str, None] = {}
-    hidden: set[int] = set()
-    for view in (parts, [unquote(part) for part in parts]):
-        ends = list(itertools.accumulate(len(part) + 1 for part in view))
-        for at, kind, value in _find("/".join(view), _NAME_SECRETS):
-            kinds[kind] = None
-            first, last = (bisect.bisect_right(ends, offset) for offset in (at, at + len(value) - 1))
-            hidden.update(range(first, last + 1))
-        for number, part in enumerate(view):
-            stem = part
-            for _ in range(8):
-                for _, kind, _ in _find(stem, _NAME_SECRETS):
-                    kinds[kind] = None
-                    hidden.add(number)
-                stem, dot, _ = stem.rpartition(".")
-                if not dot:
-                    break
-    shown = json.dumps("/".join("<hidden>" if n in hidden else part for n, part in enumerate(parts)))
-    return tuple(kinds), shown.replace("::", r"\u003a\u003a").replace("##", r"\u0023\u0023")
+    hide_all = False
+    for name in dict.fromkeys((path, unquote(path))):
+        stem = _NAME_SUFFIX.sub("", name)
+        hits = _find(name, _NAME_SECRETS, list(_find_mails(stem)) or list(_find_mails(name)))
+        kinds.update(dict.fromkeys(kind for _, kind, _ in hits))
+        hide_all = hide_all or any("/" in value for _, _, value in hits)
+    parts = path.split("/")
+    return tuple(kinds), tuple(None if hide_all or _HIDE_PART.search(part) else part for part in parts)
 
 
 @dataclass
@@ -266,6 +265,19 @@ class Report:
 
     findings: dict[str, None] = field(default_factory=dict)  # used as ordered sets
     notes: dict[str, None] = field(default_factory=dict)
+    _hidden: dict[str, int] = field(default_factory=dict, repr=False)
+
+    def _show_name(self, path: str) -> str:
+        """Return a file name as one quoted ASCII string without line breaks or workflow commands.
+
+        Hidden parts show a running number that stands for the file, so that files stay apart.
+        """
+        parts = check_name(path)[1]
+        if None in parts:
+            mark = f"<hidden {self._hidden.setdefault(path, len(self._hidden) + 1)}>"
+            parts = tuple(mark if part is None else part for part in parts)
+        shown = json.dumps("/".join(part or "" for part in parts))
+        return shown.replace("::", r"\u003a\u003a").replace("##", r"\u0023\u0023")
 
     def add(
         self, kind: str, where: str, *, commit: str = "", path: str | None = None, note: bool = False
@@ -283,7 +295,7 @@ class Report:
         """
         place = [f"commit {commit[:12]}"] if commit else []
         if path is not None:
-            place.append(f"file {check_name(path)[1]}")
+            place.append(f"file {self._show_name(path)}")
         (self.notes if note else self.findings)[f"{' '.join([*place, where])}: {kind}"] = None
 
 
