@@ -181,7 +181,9 @@ def test_placeholders_runner_homes_and_urls_are_accepted(text: str) -> None:
     assert _kinds(text) == []
 
 
-@pytest.mark.parametrize("unit", ["a", "a.", "a@", "@", "sk-", "/ho" + "me/", "-----BEGIN ", "AI" + "za"])
+@pytest.mark.parametrize(
+    "unit", ["a", "a.", "a@", "@", "sk-", "/ho" + "me/", "-----BEGIN ", "AI" + "za", "%41", "%41\n"]
+)
 def test_very_long_lines_are_scanned_quickly(unit: str) -> None:
     """The time stays linear for hostile long lines, and a value at the end is still found."""
     text = unit * (2_000_000 // len(unit)) + " " + GITHUB_TOKEN
@@ -201,6 +203,31 @@ def test_binary_and_utf16_contents_are_scanned() -> None:
     ):
         assert [match.kind for match in CHECK.scan_blob(data)] == ["GitHub token"]
     assert CHECK.scan_blob(noise) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "file:///C%3A" + _home(style="mac") + "/x",
+        _home(style="windows").replace("\\", "%5C").replace(":", "%3A"),
+        _home().replace("/", "%2F"),
+        _home("%EC%95%88%EB%85%95"),
+        "file://" + _home() + "/a%20b",
+    ],
+)
+def test_percent_encoded_home_paths_are_found_once(text: str) -> None:
+    """File URIs and other encoded paths are found, and only once when both forms match."""
+    assert [(match.kind, match.line) for match in CHECK.scan_text(f"%41\n{text}\n")] == [
+        ("home path with a user name", 2)
+    ]
+    placeholder = text.replace("jdoe", "user").replace("%EC%95%88%EB%85%95", "user")
+    assert _kinds(placeholder) == []
+
+
+def test_percent_encoded_mail_addresses_are_found_once() -> None:
+    """The decoded address counts, so that an allowlist entry can match it."""
+    for text in (MAIL.replace("@", "%40"), f"%3C{MAIL}%3E", f"%C3%A9 {MAIL}"):
+        assert [match.value for match in CHECK.scan_text(text)] == [MAIL]
 
 
 def test_matches_never_show_their_value() -> None:
@@ -371,9 +398,85 @@ def test_message_and_file_names_are_checked_and_hidden(
     code, out = _run(repo, capsys, event=_event(repo))
     assert code == 1
     assert "message line 3: home path with a user name" in out
-    assert 'file "dir/<hidden>.txt" name: GitHub token' in out
+    assert 'file "dir/<hidden>" name: GitHub token' in out
     assert GITHUB_TOKEN not in out
     assert _home() not in out
+
+
+@pytest.mark.parametrize(
+    "name", ["{}", "exports/{}.txt", "a/{}/b.txt", "old-{}_1.csv", "x/{}.json", "x/{}.tar.gz"]
+)
+@pytest.mark.parametrize(
+    "value",
+    [
+        GITHUB_TOKEN,
+        "sk-" + "ant-api03-" + BODY[:40],
+        "sk-" + "proj-" + BODY[:40],
+        "AK" + "IA" + "Q3EGRT5YHJ7KLM2N",
+        "AI" + "za" + BODY[:35],
+        "xox" + "b-123456789012-" + BODY[:24],
+        MAIL,
+        MAIL.replace("@", "%40"),
+    ],
+)
+def test_values_in_file_names_are_found_and_hidden(name: str, value: str) -> None:
+    """A value is found in any folder or file name, whatever surrounds it, and never shown."""
+    kinds, shown = CHECK.check_name(name.format(value))
+    assert len(kinds) == 1
+    assert "<hidden>" in shown
+    assert value not in shown
+    assert CHECK.check_name("exports/icon@2x.png") == ((), '"exports/icon@2x.png"')
+
+
+def test_home_path_across_folders_is_hidden() -> None:
+    """A path that was copied with its folders is found over several parts; the rest stays visible."""
+    kinds, shown = CHECK.check_name("backup/c" + _home(style="mac") + "/notes.txt")
+    assert kinds == ("home path with a user name",)
+    assert "jdoe" not in shown
+    assert shown.endswith('/notes.txt"')
+
+
+def test_whole_output_never_shows_a_value(
+    repo: Repo, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Names, contents, messages and addresses with values, together with a content finding in each file."""
+    keys = {
+        "github": GITHUB_TOKEN,
+        "openai": "sk-" + "proj-" + BODY[:40],
+        "aws": "AK" + "IA" + "Q3EGRT5YHJ7KLM2N",
+        "google": "AI" + "za" + BODY[:35],
+        "slack": "xox" + "b-123456789012-" + BODY[:24],
+        "mail": MAIL,
+    }
+    content = "\n".join([*keys.values(), _home(), PRIVATE_KEY])
+    for path in [form.format(v) for v in keys.values() for form in ("exports/{}.json", "{}/a.txt")]:
+        repo.commit_path(path, content)
+    repo.identity(MAIL, name=MAIL)
+    repo.commit_path("last.txt", content)
+    message = f"{content}\n\nCo-authored-by: Jane <{MAIL}>"
+    commit = repo.git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", message)
+    repo.git("update-ref", "HEAD", commit)
+    code, out = _run(repo, capsys, event=_event(repo))
+    assert code == 1
+    out += caplog.text
+    for value in (*keys.values(), _home(), "jdoe", "jane.doe", BODY[:20]):
+        assert value not in out
+    for kind in ("GitHub token", "OpenAI key", "AWS key", "Google key", "Slack key", "mail address"):
+        assert f'file "exports/<hidden>" name: {kind}' in out
+
+
+def test_many_findings_are_counted_quickly_and_printed_up_to_a_limit(
+    repo: Repo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The time stays linear, the output is short, and the check still fails."""
+    repo.commit({"a.txt": f"{MAIL}\n" * 20_000})
+    start = time.process_time()
+    code, out = _run(repo, capsys)
+    assert time.process_time() - start < 3
+    assert code == 1
+    assert out.count("finding: file") == CHECK.PRINT_LIMIT
+    assert f"finding: {20_000 - CHECK.PRINT_LIMIT} more, not shown" in out
+    assert "20000 private or secret value(s) found" in out
 
 
 def test_odd_file_names_cannot_forge_output(repo: Repo, capsys: pytest.CaptureFixture[str]) -> None:
@@ -554,6 +657,18 @@ def test_incomplete_allowlist_entry_fails(
     assert code == 2
     assert "allowlist entry 1" in out
     assert MAIL not in out
+
+
+@pytest.mark.parametrize("value", ["[42]", '["text"]', "[[]]", "42"])
+def test_plain_value_as_allowlist_entry_fails(
+    repo: Repo, capsys: pytest.CaptureFixture[str], value: str
+) -> None:
+    """A value where a table belongs is a clear error, not an exception."""
+    repo.commit({CHECK.ALLOWLIST: f"address = {value}\n"})
+    code, out = _run(repo, capsys)
+    assert code == 2
+    assert "allowlist" in out
+    assert "[[address]]" in out
 
 
 def test_ci_runs_the_check_for_every_pull_request_and_manual_run() -> None:

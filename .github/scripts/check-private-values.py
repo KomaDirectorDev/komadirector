@@ -19,7 +19,7 @@ catches a commit made with the wrong Git identity, and needs no list of people. 
 fork the address is its author's own choice, so it is only noted.
 
 This guards against accidents, not against an author who hides a value on purpose: a pull request can
-change this script too, so reviewers look at changes to it and to its allowlist.
+change this script, its allowlist and the workflow that runs it, so reviewers look at changes to them.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import functools
+import itertools
 import json
 import logging
 import os
@@ -37,6 +38,7 @@ import tomllib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 log = logging.getLogger("komadirector.private_values")
 
@@ -44,11 +46,14 @@ ALLOWLIST = ".github/private-values/allowlist.toml"
 MAIL = "mail address"
 COMMIT_MAIL = "commit mail address"
 HOME = "home path with a user name"
+PRINT_LIMIT = 100  # places per kind of output line
 
 # A value starts after a character that cannot belong to it, or after an escape such as \n or %3D.
 _START = r"(?:(?<![A-Za-z0-9_+/-])|(?<=\\[nrt])|(?<=%[0-9A-Fa-f]{2}))"
+_END = r"(?![A-Za-z0-9_+/=-])"
+SecretPatterns = tuple[tuple[str, re.Pattern[str]], ...]
 # Every repetition below is bounded or cannot fail after it, so that the time stays linear.
-SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
+SECRETS: SecretPatterns = (
     ("GitHub token", re.compile(r"gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{60,}")),
     ("Anthropic key", re.compile(_START + r"sk-ant-[A-Za-z0-9_-]{20,}")),
     (
@@ -58,15 +63,17 @@ SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "AWS key",
         re.compile(
-            _START + r"(?:AKIA|ASIA)(?![A-Z0-9]{9}EXAMPLE)[A-Z0-9]{16}(?![A-Za-z0-9_+/=-])"
-            r"|(?i:aws_?secret_?access_?key)[\"']?\s{0,5}[=:]\s{0,5}[\"']?"
+            _START
+            + r"(?:AKIA|ASIA)(?![A-Z0-9]{9}EXAMPLE)[A-Z0-9]{16}"
+            + _END
+            + r"|(?i:aws_?secret_?access_?key)[\"']?\s{0,5}[=:]\s{0,5}[\"']?"
             r"(?![A-Za-z0-9/+]{30}EXAMPLEKEY)[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])"
         ),
     ),
     (
         "Google key",
         re.compile(
-            _START + r"(?:AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_+/=-])|GOCSPX-[A-Za-z0-9_-]{28}"
+            _START + r"(?:AIza[A-Za-z0-9_-]{35}" + _END + r"|GOCSPX-[A-Za-z0-9_-]{28}"
             r"|AQ\.Ab[A-Za-z0-9_-]{40,}|ya29\.[A-Za-z0-9_-]{30,})"
         ),
     ),
@@ -87,11 +94,22 @@ SECRETS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ),
 )
 
+# In a file name a slash, dash or underscore next to a value separates it. In contents these characters
+# mean encoded data, where a match is chance.
+_NAME_SECRETS: SecretPatterns = tuple(
+    (
+        kind,
+        re.compile(pattern.pattern.replace(_START, "(?<![A-Za-z0-9])").replace(_END, "(?![A-Za-z0-9])")),
+    )
+    for kind, pattern in SECRETS
+)
+
 _LOCAL_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._%+-")
 _MAIL_DOMAIN = re.compile(
     r"(?<=[A-Za-z0-9._%+-])@((?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){1,10}[A-Za-z]{2,63})"
     r"(?![A-Za-z0-9])"
 )
+_ESCAPE = re.compile("%[0-9A-Fa-f]{2}")
 _VERSION = re.compile(r"v?[0-9]+\.[0-9]+")
 # Names such as icon@2x.png look like an address.
 _FILE_SUFFIX = re.compile(r"avif|[cm]?[jt]s|css|gif|html|ico|jpe?g|json|[jt]sx|png|svg|tgz|webp", re.I)
@@ -130,21 +148,6 @@ class Match:
     value: str = field(repr=False)
 
 
-@dataclass
-class Report:
-    """Places and kinds to print: `findings` fail the check, `notes` do not."""
-
-    findings: list[str] = field(default_factory=list)
-    notes: list[str] = field(default_factory=list)
-
-    def add(self, place: str, kind: str, *, note: bool = False) -> None:
-        """Add one finding or note, once per place and kind."""
-        target = self.notes if note else self.findings
-        entry = f"{place}: {kind}"
-        if entry not in target:
-            target.append(entry)
-
-
 def _mail_allowed(address: str) -> bool:
     """Return whether the general rules allow an address everywhere."""
     local, _, domain = address.casefold().rpartition("@")
@@ -168,20 +171,53 @@ def _find_mails(text: str) -> Iterator[tuple[int, str]]:
         yield start, text[start : found.end()]
 
 
-def scan_text(text: str) -> list[Match]:
-    """Return the private values in a text in reading order; the allowlist is not applied."""
-    hits: list[tuple[int, str, str]] = []
-    for kind, pattern in SECRETS:
-        hits += [(found.start(), kind, found[0]) for found in pattern.finditer(text)]
+def _find(text: str, secrets: SecretPatterns) -> list[tuple[int, str, str]]:
+    """Return offset, kind and text of every private value in a text as it stands, in reading order."""
+    hits = [(found.start(), kind, found[0]) for kind, pattern in secrets for found in pattern.finditer(text)]
     hits += [(at, MAIL, address) for at, address in _find_mails(text) if not _mail_allowed(address)]
     for found in _HOME_PATH.finditer(text):
         user = found[1].rstrip(".-").casefold()
         if not _PLACEHOLDER_USER.fullmatch(user):
             hits.append((found.start(), HOME, found[0]))
-    if not hits:
-        return []
+    return sorted(hits)
+
+
+def _escaped_lines(text: str) -> Iterator[tuple[int, str]]:
+    """Yield offset and decoded text of every line with a percent escape."""
+    end = 0
+    while escape := _ESCAPE.search(text, end):
+        start = text.rfind("\n", 0, escape.start()) + 1
+        end = text.find("\n", escape.end())
+        end = len(text) if end < 0 else end
+        yield start, unquote(text[start:end])
+
+
+def scan_text(text: str) -> list[Match]:
+    """Return the private values in a text by line; the allowlist is not applied.
+
+    Lines with percent escapes, as in file URIs, are scanned decoded as well. A value that both forms
+    show is returned once, in its decoded form.
+    """
     breaks = [found.start() for found in re.finditer("\n", text)]
-    return [Match(kind, bisect.bisect_left(breaks, at) + 1, value) for at, kind, value in sorted(hits)]
+
+    def line_of(offset: int) -> int:
+        return bisect.bisect_left(breaks, offset) + 1
+
+    decoded = [
+        Match(kind, line_of(start), value)
+        for start, line in _escaped_lines(text)
+        for _, kind, value in _find(line, SECRETS)
+    ]
+    places = {(match.kind, match.line) for match in decoded}
+    values = {(match.kind, match.line, match.value) for match in decoded}
+    plain = [Match(kind, line_of(at), value) for at, kind, value in _find(text, SECRETS)]
+    plain = [
+        match
+        for match in plain
+        if (match.kind, match.line) not in places
+        or ((match.kind, match.line, match.value) not in values and not _ESCAPE.search(match.value))
+    ]
+    return sorted(plain + decoded, key=lambda match: match.line)
 
 
 def scan_blob(data: bytes) -> list[Match]:
@@ -194,11 +230,70 @@ def scan_blob(data: bytes) -> list[Match]:
     return [Match(match.kind, 0, match.value) for run in runs for match in scan_text(run)]
 
 
-def show_path(path: str) -> str:
-    """Return a path as one quoted ASCII string without private values or workflow commands."""
-    for match in scan_text(path):
-        path = path.replace(match.value, "<hidden>")
-    return json.dumps(path).replace("::", r"\u003a\u003a").replace("##", r"\u0023\u0023")
+@functools.lru_cache(maxsize=1024)
+def check_name(path: str) -> tuple[tuple[str, ...], str]:
+    """Return the kinds of private values in a file name, and the name in a form that is safe to print.
+
+    Looks at the full path, at each folder or file name, and at those without their suffixes, each also
+    percent-decoded. A part that holds any piece of a value is hidden as a whole. The result is one quoted
+    ASCII string that cannot hold a line break or a workflow command.
+    """
+    parts = path.split("/")
+    kinds: dict[str, None] = {}
+    hidden: set[int] = set()
+    for view in (parts, [unquote(part) for part in parts]):
+        ends = list(itertools.accumulate(len(part) + 1 for part in view))
+        for at, kind, value in _find("/".join(view), _NAME_SECRETS):
+            kinds[kind] = None
+            first, last = (bisect.bisect_right(ends, offset) for offset in (at, at + len(value) - 1))
+            hidden.update(range(first, last + 1))
+        for number, part in enumerate(view):
+            stem = part
+            for _ in range(8):
+                for _, kind, _ in _find(stem, _NAME_SECRETS):
+                    kinds[kind] = None
+                    hidden.add(number)
+                stem, dot, _ = stem.rpartition(".")
+                if not dot:
+                    break
+    shown = json.dumps("/".join("<hidden>" if n in hidden else part for n, part in enumerate(parts)))
+    return tuple(kinds), shown.replace("::", r"\u003a\u003a").replace("##", r"\u0023\u0023")
+
+
+@dataclass
+class Report:
+    """Places and kinds to print: `findings` fail the check, `notes` do not."""
+
+    findings: dict[str, None] = field(default_factory=dict)  # used as ordered sets
+    notes: dict[str, None] = field(default_factory=dict)
+
+    def add(
+        self, kind: str, where: str, *, commit: str = "", path: str | None = None, note: bool = False
+    ) -> None:
+        """Add one finding or note, once per place and kind.
+
+        Every printed place is made here, so that a file name never gets out unchecked.
+
+        Args:
+            kind: What was found.
+            where: The place inside the file or commit, in the script's own words.
+            commit: Commit ID, for a value that a commit adds.
+            path: File name as Git has it.
+            note: Whether the place is only noted.
+        """
+        place = [f"commit {commit[:12]}"] if commit else []
+        if path is not None:
+            place.append(f"file {check_name(path)[1]}")
+        (self.notes if note else self.findings)[f"{' '.join([*place, where])}: {kind}"] = None
+
+
+def _print_places(label: str, places: Iterable[str], suffix: str = "") -> None:
+    """Print the first places and how many more there are."""
+    places = list(places)
+    for place in places[:PRINT_LIMIT]:
+        print(f"{label}: {place}{suffix}")
+    if len(places) > PRINT_LIMIT:
+        print(f"{label}: {len(places) - PRINT_LIMIT} more, not shown")
 
 
 class Repository:
@@ -301,10 +396,18 @@ def load_allowlist(repo: Repository, commit: str) -> dict[str, frozenset[str]]:
         raise CheckError("the allowlist may only hold [[address]] entries")
     allowed: dict[str, frozenset[str]] = {}
     for number, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise CheckError(f"allowlist entry {number} is a plain value, not an [[address]] table")
         address, paths, reason = (entry.get(key) for key in ("address", "paths", "reason"))
-        valid = isinstance(address, str) and [found for _, found in _find_mails(address)] == [address]
-        valid = valid and isinstance(paths, list) and bool(paths) and all(isinstance(p, str) for p in paths)
-        if not valid or not isinstance(reason, str) or not reason.strip():
+        if (
+            not isinstance(address, str)
+            or [found for _, found in _find_mails(address)] != [address]
+            or not isinstance(paths, list)
+            or not paths
+            or not all(isinstance(path, str) for path in paths)
+            or not isinstance(reason, str)
+            or not reason.strip()
+        ):
             raise CheckError(f"allowlist entry {number} needs one full address, its paths and a reason")
         key = address.casefold()
         allowed[key] = allowed.get(key, frozenset()) | {*paths, ALLOWLIST}
@@ -321,36 +424,35 @@ class Checker:
         self.allowed = load_allowlist(repo, head)
         self.report = Report()
 
-    def _add(self, prefix: str, path: str, matches: Iterable[Match]) -> None:
+    def _add(self, path: str, matches: Iterable[Match], commit: str = "") -> None:
         for match in matches:
             if match.kind == MAIL and path in self.allowed.get(match.value.casefold(), ()):
                 continue
             where = f"line {match.line}" if match.line else "(binary)"
-            self.report.add(f"{prefix}file {show_path(path)} {where}", match.kind)
+            self.report.add(match.kind, where, commit=commit, path=path)
 
-    def _add_name(self, prefix: str, path: str) -> None:
-        for match in scan_text(path):
-            self.report.add(f"{prefix}file {show_path(path)} name", match.kind)
+    def _add_name(self, path: str, commit: str = "") -> None:
+        for kind in check_name(path)[0]:
+            self.report.add(kind, "name", commit=commit, path=path)
 
     def check_files(self) -> int:
         """Check names and contents of all tracked files; return their number."""
         files = list(self.repo.tree(self.head))
         for path, blob in files:
-            self._add_name("", path)
-            self._add("", path, self.repo.scan(blob))
+            self._add_name(path)
+            self._add(path, self.repo.scan(blob))
         return len(files)
 
     def check_commit(self, commit: str, known: frozenset[str], *, fork: bool) -> None:
         """Check what one commit adds, its message and its addresses."""
-        prefix = f"commit {commit[:12]} "
         for path, blob, parents in self.repo.changes(commit):
             if not blob.strip("0"):
                 continue  # deleted, or a submodule
             if not any(parent.strip("0") for parent in parents):
-                self._add_name(prefix, path)
+                self._add_name(path, commit)
             before = {(match.kind, match.value) for parent in parents for match in self.repo.scan(parent)}
             added = [match for match in self.repo.scan(blob) if (match.kind, match.value) not in before]
-            self._add(prefix, path, added)
+            self._add(path, added, commit)
 
         raw = self.repo.read(commit).decode("utf-8", "replace")
         headers, _, message = raw.partition("\n\n")
@@ -359,24 +461,24 @@ class Checker:
             found = _IDENTITY.fullmatch(identity) if role in {"author", "committer"} else None
             if found:
                 addresses = [address for _, address in _find_mails(found[1])]
-                self._add_identity(prefix + role, [*addresses, found[2]], known, fork=fork)
+                self._add_identity(commit, role, [*addresses, found[2]], known, fork=fork)
         trailers = {
             number: [address for _, address in _find_mails(line)]
             for number, line in enumerate(message.split("\n"), start=1)
             if _TRAILER.match(line)
         }
         for number, addresses in trailers.items():
-            self._add_identity(f"{prefix}message line {number}", addresses, known, fork=fork)
+            self._add_identity(commit, f"message line {number}", addresses, known, fork=fork)
         for match in scan_text(message):
             if match.kind != MAIL or match.line not in trailers:
-                self.report.add(f"{prefix}message line {match.line}", match.kind)
+                self.report.add(match.kind, f"message line {match.line}", commit=commit)
 
     def _add_identity(
-        self, place: str, addresses: Iterable[str], known: frozenset[str], *, fork: bool
+        self, commit: str, where: str, addresses: Iterable[str], known: frozenset[str], *, fork: bool
     ) -> None:
         for address in addresses:
             if address and not _mail_allowed(address) and address.casefold() not in known:
-                self.report.add(place, COMMIT_MAIL, note=fork)
+                self.report.add(COMMIT_MAIL, where, commit=commit, note=fork)
 
 
 def known_addresses(repo: Repository, base: str) -> frozenset[str]:
@@ -469,10 +571,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     finally:
         repo.close()
-    for note in report.notes:
-        print(f"note: {note} (becomes public with the commit)")
-    for finding in report.findings:
-        print(f"finding: {finding}")
+    _print_places("note", report.notes, " (becomes public with the commit)")
+    _print_places("finding", report.findings)
     if report.findings:
         print(
             f"::error::{len(report.findings)} private or secret value(s) found. A pushed value counts as"
