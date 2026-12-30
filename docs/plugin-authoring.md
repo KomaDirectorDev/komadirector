@@ -30,6 +30,7 @@ class ExampleInvert:
     capabilities: frozenset[str] = frozenset()
     settings_schema = InvertSettings
     uses_seed = False  # output does not depend on job.seed
+    network = False  # nothing leaves this computer
 
     def health(self) -> Health:
         return Health.ok()
@@ -84,7 +85,7 @@ class Plugin(Protocol):
 | Member | Default | Purpose |
 |---|---|---|
 | `resource: str` | `"cpu"` | Concurrency pool name (`^[a-z][a-z0-9_]*$`). The core `JobQueue` limits concurrent runs per pool (`cpu`: 2, `gpu`: 1, `remote`: 4, unknown pools: 1). Use `"gpu"` for local models and `"remote"` for HTTP APIs. |
-| `network: bool` | `False` | `network=True` is read directly for in-process plugins. A process plugin sending data off-device must declare a nonlocal `resource` such as `"remote"` and avoid a local manifest override; its Python `network` attribute alone is not transmitted. `plan` refuses changes; other permission modes require confirmation for jobs classified external. |
+| `network: bool` | `False` in process, unknown for a process plugin | Set `network = True` when jobs may send data off the device, and `network = False` when they never do. **Always declare it in a plugin that may run as a process plugin:** without it, or with a value that is not a boolean, the core cannot tell and treats the plugin as external, so Auto and Always allow ask before running jobs on it. A remote plugin is always external. `plan` refuses changes; other permission modes require confirmation for jobs classified external. |
 | `uses_seed: bool` | `True` | Set to `False` when output does not depend on `job.seed` (templates, deterministic preprocessing, deterministic renders). The result cache then ignores the seed. |
 | `motion_limits: MotionLimits` | `None` | Optional on `Role.MOTION` plugins. Declares native output sizes, frame range, and frame rate (see Section 3.5). |
 | `cache_tag(self) -> str` | `""` | Optional method. Return a non-empty string when output depends on an external runtime or model file not captured by `version`; it is hashed into the result cache key. |
@@ -406,6 +407,7 @@ Create `<config_dir>/plugins/my-model.plugin.json`:
 - `secretEnv` (optional): names of environment variables whose values are credentials, set in `env` or inherited from the core's environment, e.g. `"secretEnv": ["MY_SERVICE_AUTH"]`. Their values, short ones included, are never logged while the plugin is loaded. On Windows names match whatever their case. List names, never values: an invalid entry is reported by position only, and a name that resolves to no variable is itself treated as a credential.
 - `idleSec` (default `300`, `0` disables): unloads the subprocess after being idle to free VRAM.
 - `resource` (optional): overrides the plugin's `resource` attribute.
+- **Network use:** `describe` carries your plugin's `network` attribute as the optional field `network`. Declare `network = False` if jobs stay on the device, `network = True` if they may not (Section 2). If you update the plugin while the core runs and it no longer declares `network = False`, the next job submitted under the old description is not run: it fails with a message to start it again, and the core reads the new description.
 - **Protocol:** The core runs `python -m komadirector.plugins.host <target> --id <id>` (no console window on Windows) and speaks JSON lines on stdin/stdout (`describe`, `health`, `validate`, `run`, `cancel`, `exit`). Anything your plugin writes with `print()` is redirected to `stderr` so it cannot corrupt the protocol. Health and validation requests are answered while a run is in progress; runs execute one at a time per process.
 
 ### 7.2 `remote` runner and `create_plugin_server`

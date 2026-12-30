@@ -12,13 +12,17 @@ Protocol (JSON lines; requests on stdin, replies on stdout; logs on stderr):
     -> {"op": "describe"}                      <- {"ok": true, "value": {...describe...}}
     -> {"op": "health"}                        <- {"ok": true, "value": {"status", "message"}}
     -> {"op": "validate", "settings": {...}}   <- {"ok": true, "value": {"ok", "settings", "issues"}}
-    -> {"op": "run", "job": {...}, "settings": {...}}
+    -> {"op": "run", "job": {...}, "settings": {...}, "network": false}
                                                <- {"event": "progress", "fraction", "message"} ...
                                                <- {"ok": true, "value": {...result...}}
                                                   or {"ok": false, "cancelled": true}
     -> {"op": "cancel"}                        (while a run is in progress; no reply)
     -> {"op": "exit"}                          (or end of stdin; a run in progress is stopped and
                                                 gets no reply, so the core sees it fail, not cancel)
+
+`network` in a run is optional: `false` says the core let the job through as one that stays on the
+device. A plugin that does not declare `network = False` (any more) is then not run, and the reply is
+{"ok": false, "changed": true, "error": "..."}: the core's description of it is out of date.
 
 A request that fails replies {"ok": false, "error": "..."}. Anything the plugin prints goes to
 stderr, so it cannot break the protocol.
@@ -42,7 +46,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from . import wire
-from .contract import Cancelled, Plugin, Progress, check_plugin
+from .contract import Cancelled, Plugin, Progress, check_plugin, declared_network
 from .registry import ENTRY_POINT_GROUP, _expand, _import_file
 
 
@@ -125,6 +129,10 @@ class Host:
                 self._cancel.set()
             return True
         if op == "run":
+            if request.get("network") is False and declared_network(self.plugin) is not False:
+                error = "the plugin changed since it was described and may now use the network"
+                self.send({**tag, "ok": False, "changed": True, "error": error})
+                return True
             if self._run_thread is not None and self._run_thread.is_alive():
                 self.send({**tag, "ok": False, "error": "a run is already in progress"})
                 return True

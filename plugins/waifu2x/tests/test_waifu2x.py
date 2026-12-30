@@ -586,6 +586,7 @@ def test_runs_as_a_process_plugin_through_the_job_queue(
 ) -> None:
     assert process_plugin.unavailable_reason is None
     assert process_plugin.resource == "gpu" and process_plugin.uses_seed is False
+    assert process_plugin.network is False  # declared, so the assistant treats it as local
     licence = pl.model_licence(process_plugin)
     assert licence is not None and licence.name == "MIT"
     assert process_plugin.health().status is pl.HealthStatus.OK

@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError, create_model
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, ValidationError, create_model
 from pydantic.alias_generators import to_camel
 
 if TYPE_CHECKING:
@@ -207,6 +207,8 @@ class ExternalSettings(BaseModel):
     """Settings of a plugin running elsewhere. Validated for real by the plugin itself."""
 
     model_config = ConfigDict(extra="forbid")
+    _network: bool | None = PrivateAttr(default=None)
+    """The plugin's `network` flag when these settings were checked, so when their job was submitted."""
     remote_schema: ClassVar[dict[str, Any]] = {"type": "object", "properties": {}}
 
     @classmethod
@@ -301,6 +303,17 @@ class ExternalPlugin:
         return bool(self._description.get("usesSeed", USES_SEED_DEFAULT)) if self._description else True
 
     @property
+    def network(self) -> bool | None:
+        """Whether jobs may send data off the device, from the plugin's description.
+
+        None when that is unknown: not described yet, no flag in the description (an older plugin),
+        or a value that is not a boolean. Unknown counts as reaching outside.
+        """
+        description = self._description  # read once: another thread may be describing it again
+        raw = description.get("network") if description else None
+        return raw if isinstance(raw, bool) else None
+
+    @property
     def motion_limits(self) -> MotionLimits | None:
         return self._read_motion_limits()[0]
 
@@ -373,6 +386,15 @@ class ExternalPlugin:
             self._description = desc
             self.unavailable_reason = None
             warn_unknown_schema_extensions(self.id, raw_schema)
+            if self.network is None:
+                if "network" not in desc:
+                    log.warning("plugin %s describes no network flag (treated as external)", self.id)
+                else:
+                    log.warning(
+                        "plugin %s describes a network flag of type %s, not a boolean (treated as external)",
+                        self.id,
+                        type(desc["network"]).__name__,
+                    )
 
     def try_describe(self) -> bool:
         try:
@@ -398,10 +420,13 @@ class ExternalPlugin:
     def check_settings(self, values: dict[str, Any]) -> BaseModel:
         """Validated by the plugin itself; raises ValidationError or PluginUnavailableError."""
         self.describe()
+        network = self.network
         reply = self._validate_call(values)
         if not reply.get("ok"):
             raise wire.validation_error(self._settings_model.__name__, reply.get("issues") or [])
-        return self._settings_model.model_construct(**(reply.get("settings") or {}))
+        checked = self._settings_model.model_construct(**(reply.get("settings") or {}))
+        checked._network = network
+        return checked
 
     def run(self, job: Job, settings: BaseModel, progress: Progress) -> Result:
         self.describe()
@@ -861,9 +886,36 @@ class ProcessPlugin(ExternalPlugin):
             self._request({"op": "validate", "settings": values}, self.manifest.start_timeout_sec)
         )
 
-    def _run_call(self, job: Job, settings: dict[str, Any], progress: Progress) -> Result:
+    def run(self, job: Job, settings: BaseModel, progress: Progress) -> Result:
+        """Run one job in the plugin's process.
+
+        The description outlives the process, and a plugin can be updated before the next process
+        starts. A job submitted while the plugin said `network = False` therefore tells the host so,
+        and the host does not run it when the plugin no longer says that.
+
+        Raises:
+            PluginUnavailableError: If the plugin cannot be reached, or changed as above.
+        """
+        self.describe()
+        network = settings._network if isinstance(settings, ExternalSettings) else None
+        if network is None:
+            network = self.network
+        return self._run_call(job, settings.model_dump(mode="json"), progress, network)
+
+    def _describe_again(self) -> None:
+        """Replace a description that is out of date; without a new one the plugin stays undescribed."""
+        with self._describe_lock:
+            self._description = None
+        self.try_describe()
+
+    def _run_call(
+        self, job: Job, settings: dict[str, Any], progress: Progress, network: bool | None = None
+    ) -> Result:
         with self._run_lock:
-            call = self._open({"op": "run", "job": wire.job_to_wire(job), "settings": settings})
+            request: dict[str, Any] = {"op": "run", "job": wire.job_to_wire(job), "settings": settings}
+            if network is False:
+                request["network"] = False
+            call = self._open(request)
             try:
                 cancel_sent = False
                 while True:
@@ -885,6 +937,16 @@ class ProcessPlugin(ExternalPlugin):
                 self._finish(call)
         if reply.get("cancelled"):
             raise Cancelled()
+        if reply.get("changed") is True:
+            log.warning(
+                "plugin %s no longer says it stays off the network: the job is not run and the plugin is "
+                "described again",
+                self.id,
+            )
+            self._describe_again()
+            raise PluginUnavailableError(
+                "the plugin changed since it was described and may now use the network; start the job again"
+            )
         if not reply.get("ok"):
             raise RuntimeError(f"plugin error: {reply.get('error')}")
         try:
@@ -1101,6 +1163,11 @@ class RemotePlugin(ExternalPlugin):
         self._client_lock = threading.Lock()
         self._in_flight = 0
         self._retired: list[httpx.Client] = []
+
+    @property
+    def network(self) -> bool:
+        """Always True: a job's files go to the server, whatever the plugin says of itself there."""
+        return True
 
     def _acquire(self) -> httpx.Client:
         import httpx  # lazy: a plugin process imports this module and needs only pydantic

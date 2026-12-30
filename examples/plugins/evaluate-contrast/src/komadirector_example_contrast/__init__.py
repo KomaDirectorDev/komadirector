@@ -44,6 +44,7 @@ class ExampleContrast:
     capabilities = frozenset({"intent"})
     settings_schema = ContrastSettings
     resource = "cpu"
+    network = False  # nothing leaves this computer; without it a process plugin counts as external
     uses_seed = False
 
     def health(self) -> Health:

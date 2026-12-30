@@ -28,6 +28,7 @@ from .contract import (
     Plugin,
     Result,
     Role,
+    declared_network,
     model_licence,
     motion_limits,
 )
@@ -58,7 +59,11 @@ def describe(
     wire_version: str = WIRE_VERSION,
     wire_versions: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """The wire description of a served plugin, with its optional workflow capabilities."""
+    """The wire description of a served plugin, with its optional workflow capabilities.
+
+    `network` is sent only when the plugin declares a boolean. It is never filled in: the reader
+    takes a missing flag as unknown and asks the user, which a made-up `false` would prevent.
+    """
     description: dict[str, Any] = {
         "wireVersion": wire_version,
         "contractVersion": CONTRACT_VERSION,
@@ -69,6 +74,7 @@ def describe(
         "resource": getattr(plugin, "resource", DEFAULT_RESOURCE),
         "usesSeed": getattr(plugin, "uses_seed", USES_SEED_DEFAULT),
         "settingsSchema": settings_schema(plugin),
+        **({"network": network} if (network := declared_network(plugin)) is not None else {}),
         # Optional and left out when unset, so a wire-1 client that does not know it is unaffected.
         **({"motionLimits": limits.to_json()} if (limits := motion_limits(plugin)) else {}),
         **({"modelLicence": licence.to_json()} if (licence := model_licence(plugin)) else {}),

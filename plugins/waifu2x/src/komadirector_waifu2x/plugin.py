@@ -182,6 +182,7 @@ class Waifu2xUpscale:
     version = "0.1.0"
     role = Role.UPSCALE
     resource = "gpu"
+    network = False  # a job only runs the local executable; the download is a command the user runs
     uses_seed = False
     capabilities = frozenset({"video_out"})
     settings_schema = Waifu2xSettings

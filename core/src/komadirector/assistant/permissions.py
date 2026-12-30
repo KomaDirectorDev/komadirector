@@ -11,10 +11,10 @@ The UI only selects a mode; the core decides here, for every change tool call, b
 - ``auto``: every app tool goes through.
 
 In every mode a job on a plugin that may reach outside the computer (a remote runner, a pool that is not
-local, a setting that names a secret, or a plugin that says it uses the network) asks the user: no mode
-covers external access or keys. The agent's own permission requests always go to the user, and an
-allowed change is still a grant bound to the arguments of that one call (`grants.py`). There is no mode
-that skips approvals altogether.
+local, a setting that names a secret, a plugin that says it uses the network, or a process plugin that
+does not say whether it does) asks the user: no mode covers external access or keys. The agent's own
+permission requests always go to the user, and an allowed change is still a grant bound to the arguments
+of that one call (`grants.py`). There is no mode that skips approvals altogether.
 """
 
 from __future__ import annotations
@@ -129,27 +129,29 @@ def reaches_outside(
     runner: str,
     resource: str,
     settings_schema: Any,
-    network: bool,
+    network: bool | None,
     *,
     described: bool = True,
 ) -> bool:
     """Whether a plugin may reach outside the computer, use a key, or declare unknown schema hints.
 
-    Undescribed external plugins, non-object schema roots, unresolved `$ref` pointers, unrecognized
-    `x-...` extension keys in schema position, and any error during inspection are treated as
-    external so Auto and Always allow ask the user instead of silently allowing a job.
+    Undescribed external plugins, an unknown `network` flag, non-object schema roots, unresolved
+    `$ref` pointers, unrecognized `x-...` extension keys in schema position, and any error during
+    inspection are treated as external so Auto and Always allow ask the user instead of silently
+    allowing a job.
 
     Args:
         runner: Runner kind (`in_process`, `process`, or `remote`).
         resource: Concurrency pool name (`cpu`, `gpu`, `render`, `remote`, etc.).
         settings_schema: Plugin settings JSON Schema value.
-        network: Whether the plugin declares network access.
+        network: The plugin's `network` flag. Only `False` counts as local: None (unknown) and
+            values that are not a boolean count as reaching outside.
         described: False when an external plugin has not yet been described successfully.
 
     Returns:
         True when jobs on this plugin must ask the user in every non-Plan mode.
     """
-    if not described or network or runner == "remote" or resource not in LOCAL_RESOURCES:
+    if not described or network is not False or runner == "remote" or resource not in LOCAL_RESOURCES:
         return True
     try:
         return schema_requires_external(settings_schema)
@@ -160,8 +162,9 @@ def reaches_outside(
 def plugin_reaches_outside(plugin: Any) -> bool:
     """Return whether a registered plugin object must be treated as external.
 
-    Fail-closed: an undescribed external plugin, a non-object schema root, or any error while
-    reading or inspecting the plugin's description returns True.
+    Fail-closed: an undescribed external plugin, one whose description has no usable `network` flag, a
+    non-object schema root, or any error while reading or inspecting the plugin's description
+    returns True. Only an in-process plugin object may leave `network` out (it then means False).
 
     Args:
         plugin: Registered plugin or external plugin proxy.
@@ -174,15 +177,17 @@ def plugin_reaches_outside(plugin: Any) -> bool:
             if not plugin.is_described:
                 return True
             schema: Any = plugin.raw_settings_schema
+            network: Any = plugin.network
             described = True
         else:
             schema = settings_schema(plugin)
+            network = getattr(plugin, "network", False)
             described = True
         return reaches_outside(
             runner_of(plugin),
             str(getattr(plugin, "resource", DEFAULT_RESOURCE)),
             schema,
-            bool(getattr(plugin, "network", False)),
+            network,
             described=described,
         )
     except Exception:
