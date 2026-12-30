@@ -1460,9 +1460,10 @@ def test_save_as_mid_copy_enospc_cleans_only_own_staging_and_retry_succeeds(
 
     real_copy_file = untitled._copy_file_chunked
     fail_copy = True
+    verified_links = 0
 
     def enospc_after_one_file(src: Path, dst: Path, **kwargs: Any) -> int:
-        nonlocal fail_copy
+        nonlocal fail_copy, verified_links
         if fail_copy:
             dst_path = Path(dst)
             # Write one partial file and plant a symlink/junction inside staging before ENOSPC.
@@ -1471,28 +1472,31 @@ def test_save_as_mid_copy_enospc_cleans_only_own_staging_and_retry_succeeds(
             while staging_root.parent != saved_parent and staging_root.parent != staging_root:
                 staging_root = staging_root.parent
             link_path = staging_root / "outside-link"
-            if not link_path.exists():
-                if sys.platform == "win32":
+            if sys.platform == "win32":
+                if not link_path.exists():
                     import _winapi
 
                     _winapi.CreateJunction(str(outside), str(link_path))
-                    assert link_path.is_junction(), f"expected Windows junction at {link_path}"
-                    assert link_path.resolve() == outside.resolve()
-                else:
+                assert link_path.is_junction(), f"expected Windows junction at {link_path}"
+                assert link_path.resolve() == outside.resolve()
+            else:
+                if not link_path.exists():
                     link_path.symlink_to(outside, target_is_directory=True)
-                    assert link_path.is_symlink(), f"expected symlink at {link_path}"
-                    assert link_path.resolve() == outside.resolve()
+                assert link_path.is_symlink(), f"expected symlink at {link_path}"
+                assert link_path.resolve() == outside.resolve()
+            verified_links += 1
             raise OSError(errno.ENOSPC, "No space left on device")
         return real_copy_file(src, dst, **kwargs)
 
     monkeypatch.setattr(untitled, "_copy_file_chunked", enospc_after_one_file)
 
-    for _ in range(3):
+    for attempt in range(1, 4):
         resp = client.post(
             "/project/save-as", json={"folder": str(source), "target": str(target)}, headers=AUTH
         )
         assert resp.status_code == 400
         assert "No space left on device" in resp.json()["error"]["message"]
+        assert verified_links == attempt, f"expected verified link on attempt {attempt}, got {verified_links}"
 
     remaining_stagings = [
         p for p in saved_parent.iterdir() if untitled.STAGING_PREFIX_TAG in p.name and p != other_staging

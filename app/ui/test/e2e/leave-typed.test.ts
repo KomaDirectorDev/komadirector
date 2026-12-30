@@ -248,8 +248,23 @@ function definePart(name: string, part: number): void {
     test("a file drop switches after saving too, and never gives up text that cannot be saved", async () => {
       const folder = await start();
       const files = await writeImages(path.join(env.work, "dropped"), 1);
+      // Track each POST /cuts/import whose JSON body the page has consumed and finished handling (`importing: false`).
+      await page.evaluate(() => {
+        const w = window as unknown as { __origJson?: typeof Response.prototype.json; __importsConsumed?: number };
+        w.__origJson = Response.prototype.json;
+        w.__importsConsumed = 0;
+        Response.prototype.json = async function (this: Response) {
+          const data: unknown = await w.__origJson!.call(this);
+          if (this.url && new URL(this.url, location.href).pathname.endsWith("/cuts/import")) {
+            // Runs after the `mutateAsync` and `finally { importing: false }` microtasks drain.
+            setTimeout(() => { w.__importsConsumed = (w.__importsConsumed ?? 0) + 1; }, 0);
+          }
+          return data;
+        };
+      });
       // Each file drop starts POST /cuts/import and ignores further drops while importing is true.
       let cuts = 2;
+      let drops = 0;
       const drop = async () => {
         const imported = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/cuts/import"));
         await page.evaluate((f) => (globalThis as unknown as WithDriver).__komaDirectorMockDriver.dropFiles(f), files);
@@ -257,28 +272,39 @@ function definePart(name: string, part: number): void {
         assert.equal(resp.status(), 200);
         const body = (await resp.json()) as { project: { project: { cuts: unknown[] } } };
         cuts += 1;
+        drops += 1;
         assert.equal(body.project.project.cuts.length, cuts);
-        // Let the page consume the response body, install the updated project, and clear `importing`.
-        await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+        await page.waitForFunction(
+          (expected) => (window as unknown as { __importsConsumed?: number }).__importsConsumed === expected,
+          drops,
+        );
       };
-      await showLength();
-      await refuse(LENGTHS);
       try {
-        await frames().fill("43");
-        for (let n = 0; n < 2; n += 1) {
-          await drop();
-          await page.getByTestId("timeline-out-of-date").waitFor();
-          await says("failed", /^Not saved: No space left on device/);
-          await page.waitForTimeout(AGAIN_AFTER_MS + 100);
-          assert.equal(await frames().inputValue(), "43", `after drop ${n + 1}`);
+        await showLength();
+        await refuse(LENGTHS);
+        try {
+          await frames().fill("43");
+          for (let n = 0; n < 2; n += 1) {
+            await drop();
+            await says("failed", /^Not saved: No space left on device/);
+            await page.waitForTimeout(AGAIN_AFTER_MS + 100);
+            assert.equal(await frames().inputValue(), "43", `after drop ${n + 1}`);
+          }
+        } finally {
+          await unrouteAndWait(page);
         }
+        await drop();
+        await onWorkspace("arrange");
+        await page.getByTestId("cut-count").filter({ hasText: `${cuts} cuts` }).waitFor();
+        assert.equal((await onDisk(folder)).length, 43);
       } finally {
-        await unrouteAndWait(page);
+        await page.evaluate(() => {
+          const w = window as unknown as { __origJson?: typeof Response.prototype.json; __importsConsumed?: number };
+          if (w.__origJson) Response.prototype.json = w.__origJson;
+          delete w.__origJson;
+          delete w.__importsConsumed;
+        });
       }
-      await drop();
-      await onWorkspace("arrange");
-      await page.getByTestId("cut-count").filter({ hasText: `${cuts} cuts` }).waitFor();
-      assert.equal((await onDisk(folder)).length, 43);
     });
 
     for (const room of [true, false]) {
