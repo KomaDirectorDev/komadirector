@@ -248,8 +248,15 @@ for (const name of browserNames) {
         await unrouteAndWait(page, release);
         await putBack(MINE).click();
         await savedAs({ text: MINE });
-        await putBack(edited).waitFor(); // the line changes with the field, which can be later than the project
+        // Until #89 is done, a lost Put back answer that arrives before the project update offers `edited`
+        // under "Use this text" instead of "Put back"; `MINE` above always stays under "Put back" on main.
+        const restoreEdited = offer.filter({ hasText: edited }).getByRole("button", { name: /^(Put back|Use this text)/ });
+        await restoreEdited.waitFor(); // the line changes with the field, which can be later than the project
         assert.equal(await prompt().inputValue(), MINE);
+        await restoreEdited.click();
+        await savedAs({ text: edited });
+        await putBack(MINE).waitFor(); // wait for the field to reflect the saved text
+        assert.equal(await prompt().inputValue(), edited);
       } finally {
         await unrouteAndWait(page, release);
       }
