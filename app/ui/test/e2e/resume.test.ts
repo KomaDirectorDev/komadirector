@@ -39,7 +39,7 @@ for (const name of browserNames) {
     });
 
     test("the workspace and gap come back when the project opens again", async () => {
-      await page.locator(`[data-testid=gap-row][data-gap-key="${ids[1]}->${ids[2]}"]`).click();
+      await page.locator(`[data-testid=gap-row][data-gap-key="${ids[1]}->${ids[2]}"] [data-testid=gap-select]`).click();
       await activeGap(page).and(page.locator(`[data-gap-key="${ids[1]}->${ids[2]}"]`)).waitFor();
       await page.getByTestId("workspace-timeline").click();
       const folder = (await call(env.client.api.GET("/project"))).folder;

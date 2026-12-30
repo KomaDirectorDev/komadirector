@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectSwitch, projectWithCuts, saveOnFailure, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, openUi, projectSwitch, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 type WithDriver = { __komaDirectorMockDriver: { stubOpenDialog(paths: string[] | null): void; stubSaveDialog(path: string | null): void } };
 /** Asking again counts only this long after the reason came up (`AGAIN_AFTER_MS` in ui/src/frame/leaving.ts). */
@@ -66,16 +66,10 @@ for (const name of browserNames) {
       unsaved.add(id);
       await page.reload(); // the page reads the list anew
       await page.getByTestId("jobs-unsaved").filter({ hasText: "1 not saved" }).waitFor();
-      // Reloading a project with a gap can trigger an auto-classify prompt job; wait for it to finish
-      // so Close/New/Open tests the unsaved-results / untitled prompt instead of the running-jobs dialog.
-      const settleDeadline = Date.now() + 15_000;
-      for (;;) {
-        const active = (await call(env.client.api.GET("/jobs"))).jobs.filter((j) => j.state === "queued" || j.state === "running");
-        const shownBusy = await page.locator("[data-testid=jobs-running], [data-testid=jobs-queued]").count();
-        if (active.length === 0 && shownBusy === 0) break;
-        assert.ok(Date.now() < settleDeadline, "background jobs did not settle after reload");
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
+      // Open Fill and wait for the gap's auto-classification job to be submitted and finished so
+      // Close/New/Open tests the unsaved-results / untitled prompt instead of the running-jobs dialog.
+      await page.getByTestId("workspace-fill").click();
+      await settleShownGap(env, page);
     }
 
     /** A new saved project on screen with one result that is not saved. */

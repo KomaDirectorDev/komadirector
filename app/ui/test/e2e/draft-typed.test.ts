@@ -41,7 +41,7 @@ for (const name of browserNames) {
     const negative = () => page.getByTestId("gap-negative-prompt");
     const boxes = async () => ({ text: await prompt().inputValue(), negative: await negative().inputValue() });
     const showGap = async (gap: string) => {
-      await page.locator(`[data-testid=gap-row][data-gap-key="${gap}"]`).click();
+      await page.locator(`[data-testid=gap-row][data-gap-key="${gap}"] [data-testid=gap-select]`).click();
       await page.locator(`[data-testid=gap-row][data-gap-key="${gap}"][data-active=true]`).waitFor();
     };
     const saved = async (): Promise<{ text: string; negative: string; by: string | null }> => {

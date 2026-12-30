@@ -248,7 +248,12 @@ function definePart(name: string, part: number): void {
     test("a file drop switches after saving too, and never gives up text that cannot be saved", async () => {
       const folder = await start();
       const files = await writeImages(path.join(env.work, "dropped"), 1);
-      const drop = () => page.evaluate((f) => (globalThis as unknown as WithDriver).__komaDirectorMockDriver.dropFiles(f), files);
+      // Each file drop starts POST /cuts/import and ignores further drops while importing is true.
+      const drop = async () => {
+        const imported = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/cuts/import"));
+        await page.evaluate((f) => (globalThis as unknown as WithDriver).__komaDirectorMockDriver.dropFiles(f), files);
+        await imported;
+      };
       await showLength();
       await refuse(LENGTHS);
       try {
