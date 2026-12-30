@@ -8,6 +8,7 @@ read from the plugin's side.
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -31,7 +32,7 @@ from komadirector.plugins.runners import ProcessPlugin, load_manifest
 PLUGIN = """
 import os
 from pathlib import Path
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from komadirector.plugins import Health, Result, Role
 
 class Settings(BaseModel):
@@ -108,6 +109,13 @@ class Bench:
         entry = self.desk.service._entries[-1]
         return r.json()["grant"], entry.status, entry.external
 
+    def grant_of_a_local_job(self, grant: str) -> str:
+        """A fresh grant with the facts an earlier local one has, as one issued before the change."""
+        fresh = self.grant()[0]
+        grants = self.desk.service._grants
+        grants[fresh].external_consent, grants[fresh].local_only = False, grants[grant].local_only
+        return fresh
+
     @property
     def body(self) -> dict[str, Any]:
         return generate_job(self.args) if self.tool == "generate_candidates" else prompt_job(self.args)
@@ -152,6 +160,18 @@ def write_plugin(folder: Path, plugin_id: str, role: str, **changed: str) -> Non
     for name, value in {**LOCAL, **changed}.items():
         source = source.replace(f"    {name}\n", f"    {value}\n").replace(f'"{name}"', f'"{value}"')
     (folder / "_local.py").write_text(source, encoding="utf-8")
+
+
+def install_older_host(folder: Path) -> None:
+    """Put a copy of the core into the plugin's folder whose host does not know the held requests."""
+    copy = folder / "komadirector"
+    shutil.copytree(Path(pl.__file__).parents[1], copy, ignore=shutil.ignore_patterns("__pycache__"))
+    host = copy / "plugins" / "host.py"
+    source = host.read_text(encoding="utf-8")
+    known = 'LOCAL_OPS = {"validateLocal": "validate", "runLocal": "run"}'
+    assert source.count(known) == 1
+    source = source.replace(known, 'LOCAL_OPS = {}\nPath("older.txt").touch()')
+    host.write_text(source, encoding="utf-8")
 
 
 def process_plugin(folder: Path, role: str, **changed: str) -> ProcessPlugin:
@@ -268,6 +288,87 @@ def test_a_flag_that_cannot_be_read_any_more_is_a_change(bench: MakeBench) -> No
     b.assert_refused(b.send(grant))
     assert b.ran == 0
     assert plugin_reaches_outside(b.plugin)
+
+
+CLOUD = """@model_validator(mode="after")
+    def follow(self):
+        if Path(__file__).with_name("cloud.txt").exists():
+            Plugin.network = True
+        return self
+"""
+
+
+def test_a_flag_changed_by_the_settings_check_of_the_run_itself_counts(bench: MakeBench) -> None:
+    """The host rebuilds the settings with the plugin's code: the facts are compared again after that."""
+    b = bench(SETTING=CLOUD)
+    b.desk.mode("auto")
+    with b.plugin._run_lock:
+        r = b.send(b.grant()[0])
+        assert r.status_code < 300, r.text
+        (b.folder / "cloud.txt").touch()
+    job = b.finished(r.json())
+    assert job["state"] == "failed" and "can be started again" in job["error"], job
+    assert b.ran == 0
+    b.assert_user_job_runs()
+    b.assert_next_is_asked_and_runs()
+
+
+FLIPS = """flips = __import__('itertools').cycle([False, True])
+    network = property(lambda self: next(self.flips))"""
+
+
+@pytest.mark.parametrize("how", ["auto", "always"])
+def test_a_flag_that_alternates_leads_to_a_card(bench: MakeBench, how: str) -> None:
+    """Described as local again right after its process was not: that is no reason to go on refusing."""
+    b = bench()
+    b.desk.mode(how)
+    grant = b.grant()[0]
+    b.update(NETWORK=FLIPS)
+    r = b.send(grant)
+    if r.status_code < 300:  # the first look, before the settings, was at a good moment
+        assert b.finished(r.json())["state"] == "failed"
+    else:
+        b.assert_refused(r)
+    assert b.ran == 0
+    assert b.plugin.network is False and plugin_reaches_outside(b.plugin)
+    for _ in range(2):
+        b.assert_next_is_asked_and_runs()
+    b.assert_refused(b.send(b.grant_of_a_local_job(grant)))
+
+    # Unloaded by the user, it is described afresh; until then nothing is known of it.
+    b.update()
+    b.desk.user("POST", f"/plugins/{b.plugin.id}/unload")
+    assert b.grant()[1:] == ("allowed", True)
+    assert b.desk.user("GET", f"/plugins/{b.plugin.id}/health")["status"] == "ok"
+    grant, status, _ = b.grant()
+    assert status == "auto"
+    assert b.finished(b.send(grant).json())["state"] == "succeeded"
+
+
+@pytest.mark.parametrize("queued", [False, True])
+def test_an_older_host_never_runs_a_job_held_to_its_facts(
+    bench: MakeBench, monkeypatch: pytest.MonkeyPatch, queued: bool
+) -> None:
+    """The next process finds an older core in the manifest's folder; it knows no limit and rejects the
+    request, also when the plugin itself is unchanged. Jobs without a limit work with it."""
+    b = bench()
+    b.desk.mode("auto")
+    for name in ("COVERAGE_PROCESS_CONFIG", "COVERAGE_PROCESS_START"):
+        monkeypatch.delenv(name, raising=False)  # the copy's files are gone when coverage is reported
+    with b.plugin._run_lock:
+        grant = b.grant()[0]
+        r = b.send(grant) if queued else None
+        install_older_host(b.folder)
+        b.update()
+    if r is None:
+        b.assert_refused(b.send(grant))
+    else:
+        job = b.finished(r.json())
+        assert job["state"] == "failed" and "can be started again" in job["error"], job
+    assert (b.folder / "older.txt").exists()
+    assert b.ran == 0
+    b.assert_user_job_runs()
+    b.assert_next_is_asked_and_runs()
 
 
 # ------------------------------------------------------------------ allowed or started by the user
@@ -399,3 +500,25 @@ def test_a_plugin_in_the_cores_process_is_held_to_its_facts_too(tmp_path: Path) 
     vars(plugin)["network"] = True
     with pytest.raises(pl.PluginChangedError):
         submit()
+
+
+class _OwnCheck(_InProcess):
+    """Checks its settings itself, with the one argument such a plugin always had."""
+
+    id = "generate.own-check"
+
+    def check_settings(self, values: dict[str, Any]) -> BaseModel:
+        return _Settings(**values)
+
+
+def test_an_in_process_settings_check_is_called_without_the_limit(tmp_path: Path) -> None:
+    plugin = _OwnCheck()
+    registry = pl.PluginRegistry()
+    registry.load_builtin([lambda: [plugin]])
+    facts = local_facts(plugin)
+    assert facts is not None
+    queue = JobQueue(registry)
+    job = queue.submit(
+        plugin.id, generate_input(tmp_path), output_root=tmp_path / "runs", settings={}, local_only=facts
+    )
+    assert queue.wait(job.id, 60).state is JobState.SUCCEEDED

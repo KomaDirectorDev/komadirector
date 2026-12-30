@@ -272,11 +272,18 @@ def validate_settings(
 
     Unknown keys are rejected even if the model would ignore them: a mistyped setting must not
     silently fall back to its default. With `local_only` a plugin running elsewhere is held to those
-    facts before it reads the values (`runners.require_local`).
+    facts before it reads the values; one in this process is compared by the caller
+    (`runners.require_local`), and its own `check_settings` never gets the limit.
     """
     custom = getattr(plugin, "check_settings", None)
     if callable(custom):  # plugins running elsewhere validate with their own model
-        result = custom(values) if local_only is None else custom(values, local_only=local_only)
+        if local_only is None:
+            result = custom(values)
+        else:
+            from .runners import ExternalPlugin  # it imports this module
+
+            limited = isinstance(plugin, ExternalPlugin)
+            result = custom(values, local_only=local_only) if limited else custom(values)
         assert isinstance(result, BaseModel)
         return result
     model = plugin.settings_schema

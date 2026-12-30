@@ -191,8 +191,19 @@ def run_plugin(
 
 
 def _held(request: dict[str, Any], local_only: PluginFacts | None) -> dict[str, Any]:
-    """A request to a plugin host, with the facts it is held to when there are any."""
-    return request if local_only is None else {**request, "localOnly": dict(local_only.described)}
+    """A `validate` or `run` request to a plugin host; with facts, the form that is held to them.
+
+    That form has an operation name of its own (`host.LOCAL_OPS`): a manifest's working directory can hold
+    an older host, which would ignore the facts but rejects a name it does not know.
+    """
+    if local_only is None:
+        return request
+    return {**request, "op": f"{request['op']}Local", "localOnly": dict(local_only.described)}
+
+
+def _refuses(request: dict[str, Any], reply: dict[str, Any]) -> bool:
+    """Whether a host did not do a held request: the plugin changed, or the host knows no such limit."""
+    return "localOnly" in request and (reply.get("changed") is True or reply.get("localOnly") is not True)
 
 
 # ------------------------------------------------------------------ manifest
@@ -344,6 +355,10 @@ class ExternalPlugin:
         self._settings_model: type[ExternalSettings] = settings_model(self.id, ExternalSettings.remote_schema)
         self.unavailable_reason: str | None = "not contacted yet"
         self._describe_lock = threading.Lock()
+        # The facts for which a host refused a job although the plugin had described itself with them.
+        # Described like that again, the plugin contradicts itself and counts as external (`facts`).
+        self._refused: tuple[dict[str, Any], ...] = ()
+        self._outdated = False  # described before the user unloaded it to have it read again
 
     @property
     def wire_version(self) -> str:
@@ -360,11 +375,18 @@ class ExternalPlugin:
         return self._raw_settings_schema
 
     def facts(self) -> PluginFacts | None:
-        """What decides whether jobs stay on this computer, as last described; None before that."""
+        """What decides whether jobs stay on this computer, as last described.
+
+        None when that is not known: before the first description, and while the plugin contradicts itself
+        (it describes itself as something its process then was not when a job came).
+        """
         description = self._description  # read once: another thread may be describing it again
-        if description is None:
+        if description is None or self._outdated:
             return None
-        return PluginFacts(self.runner, self.resource, described_facts(description))
+        described = described_facts(description)
+        if described in self._refused:
+            return None
+        return PluginFacts(self.runner, self.resource, described)
 
     # attributes of the plugin contract, from the plugin's own description
     @property
@@ -461,7 +483,7 @@ class ExternalPlugin:
     def describe(self) -> None:
         """Contact the plugin and take its description; raises PluginUnavailableError."""
         with self._describe_lock:
-            if self._description is not None:
+            if self._description is not None and not self._outdated:
                 return
             try:
                 desc = self._describe_call()
@@ -486,6 +508,7 @@ class ExternalPlugin:
             schema_for_model = raw_schema if isinstance(raw_schema, dict) else {}
             self._settings_model = settings_model(self.id, schema_for_model)
             self._description = desc
+            self._outdated = False
             self.unavailable_reason = None
             warn_unknown_schema_extensions(self.id, raw_schema)
             if self.network is None:
@@ -752,7 +775,7 @@ class ProcessPlugin(ExternalPlugin):
     def _open(self, message: dict[str, Any]) -> _Call:
         """Send a request with a fresh id; its replies arrive in the returned call's queue."""
         with self._lock:
-            if message["op"] == "run" and self._stale and (old := self._detach()) is not None:
+            if message["op"] in ("run", "runLocal") and self._stale and (old := self._detach()) is not None:
                 # A run never starts with an environment that has changed. The old process only
                 # answers what it was asked before, then `_finish` ends it.
                 log.info(
@@ -857,8 +880,8 @@ class ProcessPlugin(ExternalPlugin):
                     break
         finally:
             self._finish(call)
-        if "localOnly" in message and reply.get("changed") is True:
-            raise self._changed()
+        if _refuses(message, reply):
+            raise self._changed(message, reply)
         if not reply.get("ok"):
             raise RuntimeError(f"plugin error: {reply.get('error')}")
         return reply["value"]
@@ -944,7 +967,12 @@ class ProcessPlugin(ExternalPlugin):
         again. Then stop redacting the manifest's credentials, but only once nothing could still
         print them: decided under the start lock, so no process starts meanwhile, and only when no
         process runs and every output reader of every process started so far has ended.
+
+        A plugin that contradicted its description (`facts`) gets a new start: it is described again on next
+        use and counts as external until then.
         """
+        if self._refused:
+            self._refused, self._outdated = (), True
         with self._lock:
             if self._timer is not None:
                 self._timer.cancel()
@@ -992,19 +1020,30 @@ class ProcessPlugin(ExternalPlugin):
         request = _held({"op": "validate", "settings": values}, local_only)
         return validate_object(self._request(request, self.manifest.start_timeout_sec))
 
-    def _describe_again(self) -> None:
-        """Replace a description that is out of date; without a new one the plugin stays undescribed."""
+    def _describe_again(self, refused: dict[str, Any]) -> None:
+        """Replace a description that is out of date; without a new one the plugin stays undescribed.
+
+        `refused` are the facts the host did not work with. A plugin that describes itself with them again
+        contradicts itself: it counts as external until it is unloaded and described afresh.
+        """
         with self._describe_lock:
             self._description = None
+            if refused not in self._refused:
+                self._refused = (*self._refused, refused)
         try:
             self.describe()
         except Exception as e:  # also a plugin whose own attributes raise: nothing is known of it then
             log.warning("plugin %s cannot be described again (%s)", self.id, logs.describe_error(e))
+        if self._description is not None and self.facts() is None:
+            log.warning("plugin %s contradicts its own description (treated as external)", self.id)
 
-    def _changed(self) -> PluginChangedError:
-        """The host refused a local-only request: read the plugin's new description and say why."""
-        log.warning("plugin %s changed since the job was let through as a local one: not run", self.id)
-        self._describe_again()
+    def _changed(self, request: dict[str, Any], reply: dict[str, Any]) -> PluginChangedError:
+        """The host did not do a local-only request: read the plugin's new description and say why."""
+        if reply.get("localOnly") is True:
+            log.warning("plugin %s changed since the job was let through as a local one: not run", self.id)
+        else:
+            log.warning("plugin %s: its host is too old to keep a job local: not run", self.id)
+        self._describe_again(request["localOnly"])
         return PluginChangedError(self.id)
 
     def _run_call(
@@ -1038,8 +1077,8 @@ class ProcessPlugin(ExternalPlugin):
                 self._finish(call)
         if reply.get("cancelled"):
             raise Cancelled()
-        if local_only is not None and reply.get("changed") is True:
-            raise self._changed()
+        if _refuses(request, reply):
+            raise self._changed(request, reply)
         if not reply.get("ok"):
             raise RuntimeError(f"plugin error: {reply.get('error')}")
         try:
