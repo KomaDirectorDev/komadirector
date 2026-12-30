@@ -6,6 +6,7 @@ import importlib.util
 import json
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -13,13 +14,14 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / ".github" / "scripts" / "ci-changes.py"
+SPLIT_SCRIPT_PATH = REPO_ROOT / ".github" / "scripts" / "split-core-tests.py"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 DEMOS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "demos.yml"
 
 
-def _load_module() -> Any:
-    spec = importlib.util.spec_from_file_location("ci_changes", SCRIPT_PATH)
+def _load_module(name: str = "ci_changes", path: Path = SCRIPT_PATH) -> Any:
+    spec = importlib.util.spec_from_file_location(name, path)
     assert spec and spec.loader
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -27,6 +29,7 @@ def _load_module() -> Any:
 
 
 CI_CHANGES = _load_module()
+SPLIT_CORE_TESTS = _load_module("split_core_tests", SPLIT_SCRIPT_PATH)
 
 
 @pytest.mark.parametrize(
@@ -106,6 +109,24 @@ def test_workflows_security_and_structure() -> None:
             )
     assert "uv sync --locked" in ci_text
     assert "\n  uv-lock:\n" in ci_text
+    assert "\n  core:\n" in ci_text
+    assert "\n  core-windows:\n" in ci_text
+    assert "\n  core-windows-coverage:\n" in ci_text
+    for removed in ("pytest -n ", "--dist ", "--ignore="):  # one process, and no test file left out
+        assert removed not in ci_non_comment
+    assert "split-core-tests.py --shard ${{ matrix.shard }} --total 2" in ci_non_comment
+    assert "needs.core-windows.result != 'success'" in ci_non_comment
+    assert "name: core-coverage-windows-1" in ci_non_comment
+    assert "name: core-coverage-windows-2" in ci_non_comment
+    assert "uv run coverage combine coverage-windows-1 coverage-windows-2" in ci_non_comment
+    assert ci_non_comment.count("tools/check_approval_coverage.py") == 2
+    # The two halves run the steps that are needed once in only one of them.
+    halves = ci_non_comment.split("\n  core-windows:\n")[1].split("\n  core-windows-coverage:\n")[0]
+    for once in ("uv run ruff check", "run: uv run mypy", "Example plugins (type check and tests)"):
+        step = next(part for part in halves.split("      - name: ") if once in part)
+        assert "if: matrix.shard == 2" in step
+    assert ci_non_comment.count("./packaging/build-bundle.ps1") == 1
+    assert ci_non_comment.count("tools/bench_bundle.py") == 1
     assert "KOMADIRECTOR_BROWSERS: chromium" in ci_text
     assert "KOMADIRECTOR_BROWSERS: chromium,webkit" in ci_text
     assert "--compositing=cpu" in ci_text
@@ -234,3 +255,118 @@ def test_ci_changes_script_end_to_end_with_github_output(tmp_path: Path) -> None
         line.split("=", 1) for line in bad_out.read_text(encoding="utf-8").splitlines() if "=" in line
     )
     assert all(bad_parsed[k] == "true" for k in CI_CHANGES.ALL_OUTPUTS)
+
+
+def test_split_core_tests_partitions_all_repo_files_without_gaps_or_duplicates() -> None:
+    """The real repo's core and plugin test files split into two disjoint, complete shards."""
+    core_dir = REPO_ROOT / "core"
+    all_files = SPLIT_CORE_TESTS.discover_test_files(core_dir)
+    assert "tests/test_workflow_queue.py" in all_files
+    assert "tests/test_ci_changes.py" in all_files
+    assert "../plugins/waifu2x/tests/test_waifu2x.py" in all_files
+    assert "../plugins/fake/tests/test_fakes.py" in all_files
+
+    shards = SPLIT_CORE_TESTS.split_test_files(all_files, 2, core_dir=core_dir)
+    assert len(shards) == 2
+    assert shards[0] and shards[1]
+    assert set(shards[0]).isdisjoint(shards[1])
+    combined = shards[0] + shards[1]
+    assert len(combined) == len(set(combined)) == len(all_files)
+    assert sorted(combined) == all_files
+    assert set(SPLIT_CORE_TESTS.SLOW_FILE_SECONDS) <= set(all_files), "a slow file was renamed or removed"
+    for rel in combined:
+        assert (core_dir / rel).is_file(), f"emitted path does not exist: {rel}"
+
+
+def test_split_core_tests_covers_what_pytest_collects() -> None:
+    """The two halves hold exactly the files a plain `pytest` run (the Ubuntu job) finds tests in."""
+    core_dir = REPO_ROOT / "core"
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-m", "", "-p", "no:cacheprovider"],
+        cwd=core_dir,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert proc.returncode == 0, proc.stdout[-2000:]
+    # Pytest shows files outside core/ by name only; it refuses two test files of the same name.
+    collected = {line.split("::")[0].split("/")[-1] for line in proc.stdout.splitlines() if "::" in line}
+    files = SPLIT_CORE_TESTS.discover_test_files(core_dir)
+    halves = SPLIT_CORE_TESTS.split_test_files(files, 2, core_dir=core_dir)
+    names = [rel.split("/")[-1] for half in halves for rel in half]
+    assert sorted(names) == sorted(collected)
+
+
+def test_split_core_tests_includes_new_files_and_rejects_bad_shards(tmp_path: Path) -> None:
+    """New test files in core or plugin testpaths are assigned once; bad shards fail."""
+    core_dir = tmp_path / "core"
+    (core_dir / "tests" / "nested").mkdir(parents=True)
+    (core_dir / "tests" / "__pycache__").mkdir(parents=True)
+    (tmp_path / "plugins" / "demo" / "tests").mkdir(parents=True)
+    (core_dir / "pyproject.toml").write_text(
+        '[tool.pytest.ini_options]\ntestpaths = ["tests", "../plugins/demo/tests"]\n',
+        encoding="utf-8",
+    )
+
+    # Initial test files plus non-test helpers and pycache files that must be ignored.
+    (core_dir / "tests" / "test_alpha.py").write_text("x = 1\n" * 50, encoding="utf-8")
+    (core_dir / "tests" / "nested" / "beta_test.py").write_text("x = 2\n" * 20, encoding="utf-8")
+    (core_dir / "tests" / "helper.py").write_text("helper = True\n", encoding="utf-8")
+    (core_dir / "tests" / "__pycache__" / "test_cached.py").write_text("", encoding="utf-8")
+    (tmp_path / "plugins" / "demo" / "tests" / "test_demo.py").write_text("x = 3\n" * 30, encoding="utf-8")
+
+    # Add brand-new test files and verify they appear in exactly one shard without modifying the script.
+    (core_dir / "tests" / "test_brand_new.py").write_text("x = 4\n" * 40, encoding="utf-8")
+    new_plugin_test = tmp_path / "plugins" / "demo" / "tests" / "new_plugin_test.py"
+    new_plugin_test.write_text("x = 5\n" * 10, encoding="utf-8")
+
+    expected = sorted(
+        [
+            "tests/test_alpha.py",
+            "tests/nested/beta_test.py",
+            "tests/test_brand_new.py",
+            "../plugins/demo/tests/test_demo.py",
+            "../plugins/demo/tests/new_plugin_test.py",
+        ]
+    )
+
+    discovered = SPLIT_CORE_TESTS.discover_test_files(core_dir)
+    assert discovered == expected
+
+    # Verify CLI output across both shards covers every file exactly once.
+    cli_shards: list[list[str]] = []
+    for shard in (1, 2):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(SPLIT_SCRIPT_PATH),
+                "--shard",
+                str(shard),
+                "--total",
+                "2",
+                "--core-dir",
+                str(core_dir),
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        cli_shards.append([line for line in proc.stdout.splitlines() if line.strip()])
+
+    assert set(cli_shards[0]).isdisjoint(cli_shards[1])
+    assert sorted(cli_shards[0] + cli_shards[1]) == expected
+
+    # Out-of-range shard fails non-zero.
+    bad = subprocess.run(
+        [sys.executable, str(SPLIT_SCRIPT_PATH), "--shard", "3", "--total", "2", "--core-dir", str(core_dir)],
+        capture_output=True,
+        text=True,
+    )
+    assert bad.returncode != 0
+
+    # A testpaths folder that is gone fails instead of silently dropping its tests.
+    (new_plugin_test.parent / "test_demo.py").unlink()
+    new_plugin_test.unlink()
+    new_plugin_test.parent.rmdir()
+    with pytest.raises(FileNotFoundError):
+        SPLIT_CORE_TESTS.discover_test_files(core_dir)

@@ -6,7 +6,7 @@ import { call } from "@komadirector/core-client";
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectWithCuts, saveOnFailure, startEnv } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, openUi, projectWithCuts, reloadSettledWorkspace, saveOnFailure, startEnv } from "./harness.ts";
 
 const activeGap = (page: Page) => page.locator("[data-testid=gap-row][data-active=true]");
 
@@ -54,8 +54,7 @@ for (const name of browserNames) {
         await new Promise((r) => setTimeout(r, 50));
       }
       // A new window session starts in Fill on the first gap unless a view is remembered.
-      await page.reload();
-      await page.getByTestId("workspace-timeline").and(page.locator("[aria-pressed=true]")).waitFor();
+      await reloadSettledWorkspace(env, page, "timeline");
       await page.getByTestId("workspace-fill").click();
       await activeGap(page).and(page.locator(`[data-gap-key="${ids[1]}->${ids[2]}"]`)).waitFor();
     });

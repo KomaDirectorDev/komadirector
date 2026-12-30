@@ -6,7 +6,6 @@ import hashlib
 import io
 import itertools
 import json
-import os
 import sys
 import threading
 import time
@@ -45,6 +44,8 @@ def log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     path = tmp_path / "calls.jsonl"
     monkeypatch.setenv("FAKE_WAIFU2X_LOG", str(path))
     monkeypatch.delenv("FAKE_WAIFU2X_MODE", raising=False)
+    if sys.platform == "win32" and sys.prefix != sys.base_prefix:
+        monkeypatch.setenv("__PYVENV_LAUNCHER__", sys.executable)
     return path
 
 
@@ -56,7 +57,6 @@ def _direct_python() -> str:
     """Bypass the Windows venv launcher shim so `proc.kill()` stops the real Python child directly."""
     if sys.platform != "win32" or sys.prefix == sys.base_prefix:
         return sys.executable
-    os.environ["__PYVENV_LAUNCHER__"] = sys.executable
     return str(getattr(sys, "_base_executable", sys.executable))
 
 

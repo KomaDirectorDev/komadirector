@@ -9,8 +9,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Locator, Page, Request } from "playwright-core";
-import { PROJECT_VIEWS_KEY, isProjectViews, viewFor } from "../../src/frame/resume-model.ts";
-import { BROWSERS, type Env, browserNames, openUi, projectSwitch, projectWithCuts, saveOnFailure, settleGapClassification, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleGapClassification, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 type Driver = { stubSaveDialog(path: string | null): void; clickMenu(command: string): void; readonly disabledMenu: readonly string[] };
 type WithDriver = { __komaDirectorMockDriver: Driver };
@@ -734,20 +733,8 @@ for (const name of browserNames) {
           assert.ok(Date.now() < deadline, "the job did not finish");
           await new Promise((r) => setTimeout(r, 50));
         }
-        // Explicitly save Timeline before reloading so this test does not depend on any preceding test's workspace.
-        const { folder } = await call(env.client.api.GET("/project"));
-        await page.getByTestId("workspace-timeline").click();
-        await page.locator("[data-testid=workspace-timeline][aria-pressed=true]").waitFor();
-        const viewDeadline = Date.now() + 10_000;
-        for (;;) {
-          const views: unknown = (await call(env.client.api.GET("/settings"))).values[PROJECT_VIEWS_KEY];
-          if (isProjectViews(views) && viewFor(views, folder)?.workspace === "timeline") break;
-          assert.ok(Date.now() < viewDeadline, "the core did not save the Timeline view");
-          await new Promise((r) => setTimeout(r, 50));
-        }
-        await page.reload();
-        // Wait for useResumeView to restore Timeline before switching to Fill.
-        await page.locator("[data-testid=workspace-timeline][aria-pressed=true]").waitFor();
+        // Explicitly save Timeline before reloading and wait for useResumeView to restore it before switching to Fill.
+        await reloadSettledWorkspace(env, page, "timeline");
         await page.getByTestId("jobs-unsaved").filter({ hasText: "1 not saved" }).waitFor();
         await page.keyboard.press("Control+S");
         await says("info", /^1 job result is not saved\. Open Jobs and choose Save results again\./);
