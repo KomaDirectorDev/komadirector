@@ -16,6 +16,7 @@ import contextlib
 import json
 import os
 import random
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -1260,7 +1261,8 @@ def test_refresh_fence_returning_to_first_project_keeps_block_until_reload_succe
 
         # Come back to A (using another spelling of A's path) while A's reload still fails: the
         # block stays for validate, revert, and create with the same id.
-        alt_spelling = str(core.folder.parent / "B" / ".." / core.folder.name).upper() + os.sep
+        alt_base = str(core.folder.parent / "B" / ".." / core.folder.name)
+        alt_spelling = (alt_base.upper() if sys.platform == "win32" else alt_base) + os.sep
         assert core.client.post("/project/open", json={"folder": alt_spelling}).status_code == 200
         assert core.client.get(f"/plugins/{pid}").json()["workflowWriteFenced"] is True
         assert error_type(core.validate(pid, steps(35))) == "WorkflowTargetFencedError"
@@ -1325,7 +1327,8 @@ def test_refresh_fence_midway_write_failure_fences_only_its_project(
         assert error_type(core.validate(pid, steps(35))) == "WorkflowTargetFencedError"
 
         # Another spelling of A's path matches the resolved folder key.
-        alt_spelling = Path(str(core.folder.parent / "B" / ".." / core.folder.name).upper() + os.sep)
+        alt_base = str(core.folder.parent / "B" / ".." / core.folder.name)
+        alt_spelling = Path((alt_base.upper() if sys.platform == "win32" else alt_base) + os.sep)
         assert core.state.is_refresh_fenced(pid, alt_spelling)
 
         # Project B with the same pack id validates and applies normally.

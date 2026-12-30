@@ -278,9 +278,19 @@ def test_save_as_refuses_a_folder_in_use_and_keeps_the_untitled_project(
 @pytest.mark.parametrize(
     "unc_target",
     [
-        r"\\fileserver\share\ep01",
+        pytest.param(
+            r"\\fileserver\share\ep01",
+            marks=pytest.mark.skipif(
+                sys.platform != "win32", reason="backslash UNC paths are only absolute on Windows"
+            ),
+        ),
         "//fileserver/share/ep01",
-        r"\\?\UNC\fileserver\share\ep01",
+        pytest.param(
+            r"\\?\UNC\fileserver\share\ep01",
+            marks=pytest.mark.skipif(
+                sys.platform != "win32", reason="backslash UNC paths are only absolute on Windows"
+            ),
+        ),
     ],
 )
 def test_save_as_rejects_unc_paths_and_keeps_untitled_intact(

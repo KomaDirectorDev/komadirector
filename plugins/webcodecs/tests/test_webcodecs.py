@@ -50,6 +50,13 @@ import komadirector_webcodecs.plugin as plugin_module
 from komadirector_webcodecs import ELECTRON_ENV, ENTRY_ENV, Runtime, WebCodecsRender, find_runtime, plugins
 from komadirector_webcodecs.plugin import NON_TEXT_MESSAGE
 
+
+@pytest.fixture(autouse=True)
+def _no_ci_no_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fake runtime tests invoke Python as Electron; unset CI so Linux does not pass --no-sandbox."""
+    monkeypatch.delenv("CI", raising=False)
+
+
 FAKE = Runtime(electron=Path(sys.executable), entry=Path(__file__).with_name("fake_runtime.py"))
 
 
