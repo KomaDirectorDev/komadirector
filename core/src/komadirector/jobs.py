@@ -35,6 +35,10 @@ Each job may carry a `scope`: an opaque name for the project opening it was subm
 queue only stores it; the API lists and counts jobs by it, so a switched-away project's jobs do not
 show or block in the next one (`unfinished`).
 
+A job that nobody agreed to as an external one carries `local_only`: the facts for which it was taken
+as a job that stays on this computer. It runs only while its plugin is still that; else it fails with
+`PluginChangedError` before the plugin does anything, and the queue goes on.
+
 The queue knows plugins only through the contract; it names no model or service.
 """
 
@@ -67,10 +71,13 @@ from .plugins import (
     Job,
     JobInput,
     Plugin,
+    PluginFacts,
     PluginRegistry,
     Progress,
     Result,
     Role,
+    require_local,
+    run_plugin,
     validate_settings,
 )
 from .project.errors import ProjectError
@@ -249,6 +256,8 @@ class _Entry:
     deliver: Callable[[JobInfo], Mapping[str, JsonValue]] | None = None
     publish_root: Path | None = None
     publisher: Publisher | None = None
+    local_only: PluginFacts | None = None
+    """The facts the plugin must still have when the job runs; None: no such limit."""
     finishing: bool = False
     """The final state is decided but not visible yet: the finish hook is still running."""
     error_kind: str = ""
@@ -382,6 +391,7 @@ class JobQueue:
         plugin: Plugin | None = None,
         publish_root: Path | None = None,
         publisher: Publisher | None = None,
+        local_only: PluginFacts | None = None,
     ) -> JobInfo:
         """Validate and queue a job. Its outputs go to a new folder `output_root/<job id>`.
 
@@ -395,6 +405,7 @@ class JobQueue:
         it fails the job with its message (`DeliveryRefused`: the job keeps its result, undelivered).
         `scope` names the project opening it belongs to. `plugin` is the implementation the
         caller validated the job for: it runs exactly that one instead of looking the id up again.
+        `local_only` holds the job to those facts, now and when it runs (`PluginChangedError`).
         """
         if plugin is None:
             plugin = self._registry.get(plugin_id)
@@ -404,8 +415,10 @@ class JobQueue:
             raise JobError(f"plugin {plugin.id!r} was given for job of {plugin_id!r}")
         if job_input.role is not Role(plugin.role):
             raise JobError(f"{plugin_id} is a {plugin.role} plugin but got {job_input.role} input")
+        if local_only is not None:
+            require_local(plugin, local_only)
         try:
-            parsed = validate_settings(plugin, dict(settings or {}))
+            parsed = validate_settings(plugin, dict(settings or {}), local_only=local_only)
         except ValueError as e:  # pydantic.ValidationError is a ValueError
             raise JobError(f"invalid settings for {plugin_id}: {e}") from None
         job_id = uuid.uuid4().hex[:12]
@@ -437,6 +450,7 @@ class JobQueue:
             deliver=deliver,
             publish_root=Path(publish_root) if publish_root is not None else None,
             publisher=publisher,
+            local_only=local_only,
         )
         if cached is not None and not cached.ok:
             raise JobError("only a successful result can be reused")
@@ -744,7 +758,9 @@ class JobQueue:
             progress.check_cancelled()
             with logs.log_context(job=entry.id):  # what the plugin logs carries the job id
                 log.info("job started: %s (%s)", entry.plugin.id, entry.resource)
-                returned: object = entry.plugin.run(entry.job, entry.settings, progress)
+                returned: object = run_plugin(
+                    entry.plugin, entry.job, entry.settings, progress, entry.local_only
+                )
             if not isinstance(returned, Result):
                 raise TypeError(f"run() returned {type(returned).__name__}, not Result")
             result = returned

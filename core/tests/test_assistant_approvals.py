@@ -21,7 +21,11 @@ from komadirector.assistant.service import (
     Grant,
     _approval_detail,
 )
+from komadirector.plugins import PluginFacts
 from komadirector.project.model import Gap
+
+LOCAL = PluginFacts("in_process", "cpu", {})
+"""Facts of a plugin that counts as local; what they say does not matter here."""
 
 GENERATE: dict[str, Any] = {
     "after": "c0",
@@ -94,7 +98,7 @@ def test_app_approval_lifecycle(
         service = AssistantService(publish)
         make_ready(service)
         service.set_mode(mode)
-        service.plugin_external = lambda plugin_id: external
+        service.plugin_local = lambda plugin_id: None if external else LOCAL
         args = GENERATE if external else {"order": ["c1", "c0"]}
         tool = "generate_candidates" if external else "reorder_cuts"
         task = asyncio.create_task(service.request_grant(tool, args))
@@ -208,13 +212,13 @@ def test_a_mode_chosen_while_an_automatic_grant_is_decided_wins() -> None:
         service.set_mode("auto")
         chosen: list[str] = []
 
-        def external(plugin_id: str) -> bool:
+        def local(plugin_id: str) -> PluginFacts:
             if not chosen:
                 chosen.append("plan")
                 service.set_mode("plan")  # after the mode was read, before the grant is issued
-            return False
+            return LOCAL
 
-        service.plugin_external = external
+        service.plugin_local = local
         grant, reason = await service.request_grant("generate_candidates", GENERATE)
         assert (grant, reason) == (None, "plan")
         assert service._grants == {}
@@ -386,7 +390,7 @@ def test_a_draft_that_does_not_say_what_it_writes_gets_no_card(
         service = AssistantService(lambda event: None)
         make_ready(service)
         service.set_mode(mode)
-        service.plugin_external = lambda plugin_id: False
+        service.plugin_local = lambda plugin_id: LOCAL
         with pytest.raises(AssistantError):
             await asyncio.wait_for(service.request_grant("draft_gap_prompt", args), timeout=1)
         assert not service._entries and not service._grants and not service._always_tools

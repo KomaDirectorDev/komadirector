@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, ParamSpec, TypeVar, cast
 
 from .. import logs
-from ..assistant import AssistantService, GrantUse
+from ..assistant import AssistantError, AssistantService, GrantUse
 from ..assistant.approval_rules import World
 from ..assistant.history import MoveResult
 from ..assistant.permissions import MODES, SESSION_MODES, PermissionMode
@@ -35,6 +35,7 @@ from ..jobs import JobError, JobInfo, JobQueue, JobState, Publisher, ResultDisca
 from ..plugins import (
     REMOTE,
     Plugin,
+    PluginFacts,
     PluginRegistry,
     ProjectPluginTrustStore,
     Published,
@@ -1087,6 +1088,24 @@ class CoreState:
         tried again. A request that already committed an effect keeps its step spent.
         """
         self._release_grant(request_scope.get())
+
+    def job_limit(self) -> PluginFacts | None:
+        """The facts a job of the current request is held to; None when it has no such limit.
+
+        A request with an assistant grant is limited unless the user agreed to an external job on the card
+        (`Grant.external_consent`). A request of the user, who starts the job by hand, never is.
+
+        Raises:
+            AssistantError: If the grant has neither that consent nor any facts.
+        """
+        scope = request_scope.get()
+        if scope is None or scope.grant is None or scope.grant.grant.external_consent:
+            return None
+        facts = scope.grant.grant.local_only
+        if facts is None:
+            log.warning("job refused: its assistant grant allows no job")
+            raise AssistantError("this approval does not cover a job")
+        return facts
 
     def withdraw_grant(self) -> None:
         """End the assistant grant the current request holds: its change was refused for good.

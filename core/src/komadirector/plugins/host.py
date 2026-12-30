@@ -12,7 +12,7 @@ Protocol (JSON lines; requests on stdin, replies on stdout; logs on stderr):
     -> {"op": "describe"}                      <- {"ok": true, "value": {...describe...}}
     -> {"op": "health"}                        <- {"ok": true, "value": {"status", "message"}}
     -> {"op": "validate", "settings": {...}}   <- {"ok": true, "value": {"ok", "settings", "issues"}}
-    -> {"op": "run", "job": {...}, "settings": {...}, "network": false}
+    -> {"op": "run", "job": {...}, "settings": {...}}
                                                <- {"event": "progress", "fraction", "message"} ...
                                                <- {"ok": true, "value": {...result...}}
                                                   or {"ok": false, "cancelled": true}
@@ -20,9 +20,10 @@ Protocol (JSON lines; requests on stdin, replies on stdout; logs on stderr):
     -> {"op": "exit"}                          (or end of stdin; a run in progress is stopped and
                                                 gets no reply, so the core sees it fail, not cancel)
 
-`network` in a run is optional: `false` says the core let the job through as one that stays on the
-device. A plugin that does not declare `network = False` (any more) is then not run, and the reply is
-{"ok": false, "changed": true, "error": "..."}: the core's description of it is out of date.
+A `validate` or `run` request may carry `"localOnly": {...}`: the facts (`describe.described_facts`) for
+which the core took the job as one that stays on this computer, when nobody agreed to more. They are
+compared with the plugin as it is now, before it does anything; when they differ the reply is
+{"ok": false, "changed": true, "error": "..."} and the core's description of the plugin is out of date.
 
 A request that fails replies {"ok": false, "error": "..."}. Anything the plugin prints goes to
 stderr, so it cannot break the protocol.
@@ -46,7 +47,7 @@ from pathlib import Path
 from typing import IO, Any
 
 from . import wire
-from .contract import Cancelled, Plugin, Progress, check_plugin, declared_network
+from .contract import Cancelled, Plugin, Progress, check_plugin
 from .registry import ENTRY_POINT_GROUP, _expand, _import_file
 
 
@@ -128,11 +129,15 @@ class Host:
             if self._cancel is not None:
                 self._cancel.set()
             return True
+        if (
+            op in ("run", "validate")
+            and "localOnly" in request
+            and not self._as_approved(request["localOnly"])
+        ):
+            error = "the plugin is not what the job was let through for"
+            self.send({**tag, "ok": False, "changed": True, "error": error})
+            return True
         if op == "run":
-            if request.get("network") is False and declared_network(self.plugin) is not False:
-                error = "the plugin changed since it was described and may now use the network"
-                self.send({**tag, "ok": False, "changed": True, "error": error})
-                return True
             if self._run_thread is not None and self._run_thread.is_alive():
                 self.send({**tag, "ok": False, "error": "a run is already in progress"})
                 return True
@@ -155,6 +160,14 @@ class Host:
         except Exception as e:
             self.send({**tag, "ok": False, "error": f"{type(e).__name__}: {e}"})
         return True
+
+    def _as_approved(self, facts: object) -> bool:
+        """Whether the plugin is still what a local-only job was let through for; an error counts as no."""
+        try:
+            return bool(wire.live_facts(self.plugin) == facts)
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+            return False
 
     def _run(self, request: dict[str, Any], cancel: threading.Event, tag: dict[str, Any]) -> None:
         try:

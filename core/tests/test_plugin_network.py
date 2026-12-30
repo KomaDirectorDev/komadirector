@@ -1,8 +1,9 @@
 """The `network` flag of a plugin on its way to the assistant's permission check.
 
 Most tests ask a real process or a real plugin server for the description, so they cover the whole way:
-the plugin's class, `wire.describe`, the host or server, the proxy, the core's `plugin_external` and the
-decision of each mode.
+the plugin's class, `wire.describe`, the host or server, the proxy, the core's `plugin_local` and the
+decision of each mode. What happens to a job whose plugin changes afterwards is in
+`test_plugin_local_only.py`.
 """
 
 from __future__ import annotations
@@ -23,7 +24,6 @@ from komadirector import plugins as pl
 from komadirector.api import ApiConfig, create_app
 from komadirector.api.state import CoreState
 from komadirector.assistant.permissions import PermissionMode, plugin_reaches_outside, reaches_outside
-from komadirector.jobs import JobQueue, JobState
 from komadirector.plugins import wire
 from komadirector.plugins.runners import ExternalPlugin, Manifest, ProcessPlugin, RemotePlugin, load_manifest
 from komadirector.plugins.server import create_plugin_server
@@ -257,68 +257,3 @@ def test_reaches_outside_takes_only_false_as_local() -> None:
     assert reaches_outside("process", "gpu", SCHEMA, False) is False
     assert reaches_outside("process", "gpu", SCHEMA, True) is True
     assert reaches_outside("process", "gpu", SCHEMA, None) is True
-
-
-# ------------------------------------------------------------------ a kept description of a changed plugin
-
-
-def submit(queue: JobQueue, tmp_path: Path) -> str:
-    image = tmp_path / "in.png"
-    image.write_bytes(b"x")
-    return queue.submit(
-        PLUGIN_ID, pl.GenerateInput(cut_a=image, cut_b=image), output_root=tmp_path / "runs", settings={}
-    ).id
-
-
-@pytest.mark.parametrize("network", [TRUE, UNDECLARED, WRONG])
-def test_a_kept_description_does_not_hide_a_changed_flag(
-    load: LoadPlugin, tmp_path: Path, network: str, caplog: pytest.LogCaptureFixture
-) -> None:
-    """The description outlives the process. A plugin updated in between may use the network now: a job
-    let through on the old `network = False` never runs, nor does one that was queued with it."""
-    plugin = load(FALSE)
-    queue = JobQueue(registry_of(plugin), limits={"cpu": 1})
-    assert queue.wait(submit(queue, tmp_path), 60).state is JobState.SUCCEEDED
-
-    plugin.restart_when_idle()
-    write_plugin(tmp_path, network)
-    assert plugin_reaches_outside(plugin) is False  # what the core last heard
-    held = plugin._run_lock
-    with held:  # both are submitted while the old description is in force
-        first, second = submit(queue, tmp_path), submit(queue, tmp_path)
-    for job in (first, second):
-        info = queue.wait(job, 60)
-        assert info.state is JobState.FAILED
-        assert info.error is not None and "may now use the network" in info.error
-    assert plugin.network is (True if network == TRUE else None)
-    assert plugin_reaches_outside(plugin) is True
-    assert grant_status(plugin, "auto", True) == ("pending", True)
-    assert any("no longer says it stays off the network" in r.getMessage() for r in caplog.records)
-
-    # Submitted with the new description (the user was asked): it runs.
-    assert queue.wait(submit(queue, tmp_path), 60).state is JobState.SUCCEEDED
-
-
-def test_a_changed_plugin_that_cannot_be_described_again_asks(
-    load: LoadPlugin, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    plugin = load(FALSE)
-    queue = JobQueue(registry_of(plugin), limits={"cpu": 1})
-    plugin.restart_when_idle()
-    write_plugin(tmp_path, TRUE)
-
-    def broken() -> dict[str, Any]:
-        raise pl.PluginUnavailableError("gone")
-
-    monkeypatch.setattr(plugin, "_describe_call", broken)
-    assert queue.wait(submit(queue, tmp_path), 60).state is JobState.FAILED
-    assert plugin.is_described is False
-    assert plugin_reaches_outside(plugin) is True
-
-
-def test_a_plugin_that_stays_local_runs_after_a_restart(load: LoadPlugin, tmp_path: Path) -> None:
-    plugin = load(FALSE)
-    queue = JobQueue(registry_of(plugin), limits={"cpu": 1})
-    plugin.restart_when_idle()
-    info = queue.wait(submit(queue, tmp_path), 60)
-    assert info.state is JobState.SUCCEEDED, info.error

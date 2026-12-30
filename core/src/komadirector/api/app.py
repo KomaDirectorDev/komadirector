@@ -24,7 +24,7 @@ from .. import __version__
 from .. import plugins as pl
 from ..assistant import AssistantError, GrantUse
 from ..assistant.history import ThreadStore
-from ..assistant.permissions import plugin_reaches_outside
+from ..assistant.permissions import local_facts
 from ..assistant.service import WorkflowApprovalView
 from ..images import ImageError, ImageNotFoundError
 from ..jobs import JobError, JobNotFoundError
@@ -363,6 +363,7 @@ def _add_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(pl.WorkflowOutcomeUnknownError, workflow_conflict)
     app.add_exception_handler(pl.ProjectPluginUntrustedError, untrusted_project_plugin)
     app.add_exception_handler(pl.PluginUnavailableError, plugin_unavailable)
+    app.add_exception_handler(pl.PluginChangedError, assistant_error)
     app.add_exception_handler(StarletteHTTPException, http_error)
     app.add_exception_handler(RequestValidationError, validation_error)
 
@@ -377,13 +378,11 @@ def _add_routes(app: FastAPI, state: CoreState) -> None:
     state.assistant.job_view = assistant_job_view
     state.assistant.history = ThreadStore(config_dir())
 
-    def plugin_external(plugin_id: str) -> bool:
+    def plugin_local(plugin_id: str) -> pl.PluginFacts | None:
         plugin = state.plugins.get(plugin_id)
-        if plugin is None:
-            return True
-        return plugin_reaches_outside(plugin)
+        return local_facts(plugin) if plugin is not None else None
 
-    state.assistant.plugin_external = plugin_external
+    state.assistant.plugin_local = plugin_local
 
     def workflow_auto_safe(tool: str, args: Mapping[str, Any]) -> bool:
         if tool not in ("apply_workflow_edit", "create_workflow_pack"):

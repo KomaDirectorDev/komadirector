@@ -10,6 +10,7 @@ Keys are camelCase; settings keys stay as the plugin names them.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -32,7 +33,7 @@ from .contract import (
     model_licence,
     motion_limits,
 )
-from .describe import settings_schema, validate_settings
+from .describe import described_facts, settings_schema, validate_settings
 from .workflow import (
     WIRE_CAPABILITY_WORKFLOW_CONDITIONAL_WRITE,
     WIRE_CAPABILITY_WORKFLOW_EDIT,
@@ -83,6 +84,11 @@ def describe(
     if wire_versions is not None:
         description["wireVersions"] = list(wire_versions)
     return description
+
+
+def live_facts(plugin: Plugin) -> dict[str, Any]:
+    """`described_facts` of a plugin object as it is now, in the form its description takes on the wire."""
+    return described_facts(json.loads(json.dumps(describe(plugin))))
 
 
 def _wire_capabilities(plugin: object) -> list[str]:
