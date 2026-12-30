@@ -7,7 +7,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectSwitch, saveOnFailure, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, openUi, projectSwitch, reloadSettledWorkspace, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 type Driver = {
   stubSaveDialog(path: string | null): void;
@@ -274,7 +274,11 @@ for (const name of browserNames) {
       await page.getByTestId("dismiss-shelved-untitled").click();
       await notice.waitFor({ state: "detached" });
 
-      await page.reload(); // what a new start is for the page
+      // Fill can show for a moment after the reload, before Arrange is restored, and it classifies a gap without
+      // a class. Opening a kept project while that job runs asks about the job first, so classify the gap before.
+      await page.getByTestId("workspace-fill").click();
+      await settleShownGap(env, page);
+      await reloadSettledWorkspace(env, page, "arrange"); // what a new start is for the page
       await notice.waitFor();
       await page.getByTestId("show-kept-untitled").click();
       assert.equal(await items.count(), 2);

@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import type { Page, Request } from "playwright-core";
 import { PNG } from "pngjs";
-import { BROWSERS, browserNames, openUi, projectWithCuts, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, browserNames, openUi, projectWithCuts, reloadSettledWorkspace, startEnv, unrouteAndWait } from "./harness.ts";
 
 for (const name of browserNames) {
   test(`a refused length stays only until the real one changes or is made automatic (${name})`, { timeout: 60_000 }, async () => {
@@ -504,23 +504,28 @@ for (const name of browserNames) {
 
       const browser = await BROWSERS[name]!.launch({ headless: true });
       try {
-        page = await openUi(browser, env);
-        // Count decoded bitmaps and their release, to check the preview frees what it decoded.
-        await page.addInitScript(() => {
-          const decode = globalThis.createImageBitmap.bind(globalThis);
-          const counts = { created: 0, closed: 0 };
-          (globalThis as { __bitmaps?: typeof counts }).__bitmaps = counts;
-          globalThis.createImageBitmap = ((...args: Parameters<typeof createImageBitmap>) => decode(...args).then((bitmap) => {
-            counts.created++;
-            const close = bitmap.close.bind(bitmap);
-            bitmap.close = () => {
-              counts.closed++;
-              close();
-            };
-            return bitmap;
-          })) as typeof createImageBitmap;
+        const currentPage = await openUi(browser, env);
+        page = currentPage;
+        // Save a non-initial workspace (Arrange) so reload deterministically proves useResumeView ran before clicking Timeline.
+        await reloadSettledWorkspace(env, currentPage, "arrange", {
+          beforeReload: async () => {
+            // Count decoded bitmaps and their release, to check the preview frees what it decoded.
+            await currentPage.addInitScript(() => {
+              const decode = globalThis.createImageBitmap.bind(globalThis);
+              const counts = { created: 0, closed: 0 };
+              (globalThis as { __bitmaps?: typeof counts }).__bitmaps = counts;
+              globalThis.createImageBitmap = ((...args: Parameters<typeof createImageBitmap>) => decode(...args).then((bitmap) => {
+                counts.created++;
+                const close = bitmap.close.bind(bitmap);
+                bitmap.close = () => {
+                  counts.closed++;
+                  close();
+                };
+                return bitmap;
+              })) as typeof createImageBitmap;
+            });
+          },
         });
-        await page.reload();
         const widths = new Set<number>();
         page.on("request", (request) => {
           const url = new URL(request.url());

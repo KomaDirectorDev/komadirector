@@ -371,6 +371,7 @@ def test_discard_cancels_jobs_before_moving_folder_and_retries_rename(
     assert not folder.exists(), "previous untitled folder should be discarded once job released the file"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="open file handles only block folder rename on Windows")
 def test_discard_still_failing_returns_warning_and_keeps_project_on_new_and_close(
     client: TestClient, state: CoreState, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

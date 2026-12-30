@@ -5,7 +5,7 @@ import { call } from "@komadirector/core-client";
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, leavePage, openUi, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
 
 /** Waits until `read()` satisfies `ok`, or fails after `timeoutMs`. */
 async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, what: string, timeoutMs = 10_000): Promise<T> {
@@ -43,13 +43,10 @@ for (const name of browserNames) {
       page = await openUi(browser, env);
       let release = (): void => {};
       const released = new Promise<void>((resolve) => (release = resolve));
-      let reloaded = false;
       let held = 0;
-      page.on("framenavigated", (frame) => {
-        if (frame === page!.mainFrame()) reloaded = true;
-      });
+      const load = await leavePage(page); // the page before must not send the read that is held
       await page.route(/\/settings$/, async (route) => {
-        if (reloaded && route.request().method() === "GET") {
+        if (route.request().method() === "GET") {
           held += 1;
           if (held === 1) {
             // The core reads now, before the write: ui.assistant.open is false, ui.theme is "dark".
@@ -63,7 +60,7 @@ for (const name of browserNames) {
       });
 
       try {
-        await page.reload();
+        await load();
         await page.getByTestId("no-project").waitFor({ timeout: 10_000 });
         await page.getByTestId("core-events").filter({ hasText: /^open$/ }).waitFor({ timeout: 10_000 });
         await until(async () => held, (n) => n === 1, "first GET /settings to be held");
@@ -107,13 +104,10 @@ for (const name of browserNames) {
       page = await openUi(browser, env);
       let release = (): void => {};
       const released = new Promise<void>((resolve) => (release = resolve));
-      let reloaded = false;
       let reads = 0;
-      page.on("framenavigated", (frame) => {
-        if (frame === page!.mainFrame()) reloaded = true;
-      });
+      const load = await leavePage(page); // the page before must not send the read that is held
       await page.route(/\/settings$/, async (route) => {
-        if (reloaded && route.request().method() === "GET") {
+        if (route.request().method() === "GET") {
           reads += 1;
           if (reads === 1) {
             // The core reads now, before the write: no default plugin is stored.
@@ -130,7 +124,7 @@ for (const name of browserNames) {
       });
 
       try {
-        await page.reload();
+        await load();
         await page.getByTestId("no-project").waitFor({ timeout: 10_000 });
         await page.getByTestId("core-events").filter({ hasText: /^open$/ }).waitFor({ timeout: 10_000 });
         await until(async () => reads, (n) => n === 1, "first GET /settings to be held");
@@ -162,13 +156,10 @@ for (const name of browserNames) {
       await call(env.client.api.PUT("/settings/values/{key}", { params: { path: { key: "ui.assistant.open" } }, body: false as never }));
 
       page = await openUi(browser, env);
-      let reloaded = false;
       let failedReads = 0;
-      page.on("framenavigated", (frame) => {
-        if (frame === page!.mainFrame()) reloaded = true;
-      });
+      const load = await leavePage(page); // the page before must not send the read that is held
       await page.route(/\/settings$/, async (route) => {
-        if (reloaded && route.request().method() === "GET") {
+        if (route.request().method() === "GET") {
           failedReads += 1;
           await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { type: "InternalError", message: "read failed" } }) });
           return;
@@ -177,7 +168,7 @@ for (const name of browserNames) {
       });
 
       try {
-        await page.reload();
+        await load();
         await page.getByTestId("no-project").waitFor({ timeout: 10_000 });
         await until(async () => failedReads, (n) => n >= 1, "initial GET /settings to fail");
 

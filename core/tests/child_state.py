@@ -201,6 +201,8 @@ def _main_line(process: Process) -> str:
 
 
 def _pc(all_: dict[int, Process]) -> str:
+    if sys.platform != "win32":
+        raise OSError("read on Windows only")
     memory = _Memory(size=ctypes.sizeof(_Memory))
     ok = ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(memory))
     return f"the PC: {memory.free >> 20 if ok else '?'} MB of memory free, {len(all_)} processes"

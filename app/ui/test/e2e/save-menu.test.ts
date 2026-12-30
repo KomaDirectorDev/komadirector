@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Locator, Page, Request } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectSwitch, projectWithCuts, saveOnFailure, settleGapClassification, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleGapClassification, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 type Driver = { stubSaveDialog(path: string | null): void; clickMenu(command: string): void; readonly disabledMenu: readonly string[] };
 type WithDriver = { __komaDirectorMockDriver: Driver };
@@ -733,7 +733,8 @@ for (const name of browserNames) {
           assert.ok(Date.now() < deadline, "the job did not finish");
           await new Promise((r) => setTimeout(r, 50));
         }
-        await page.reload();
+        // Explicitly save Timeline before reloading and wait for useResumeView to restore it before switching to Fill.
+        await reloadSettledWorkspace(env, page, "timeline");
         await page.getByTestId("jobs-unsaved").filter({ hasText: "1 not saved" }).waitFor();
         await page.keyboard.press("Control+S");
         await says("info", /^1 job result is not saved\. Open Jobs and choose Save results again\./);

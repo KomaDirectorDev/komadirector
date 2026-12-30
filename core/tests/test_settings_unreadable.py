@@ -119,6 +119,43 @@ def test_a_file_held_for_a_moment_is_read(cfg: Path, clock: Clock, monkeypatch: 
     assert content(path) == before and not bad_files(cfg)
 
 
+def test_a_foreign_thread_does_not_move_the_fake_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pre-existing thread keeps real sleep and monotonic and cannot advance `Clock.now`."""
+    stop = threading.Event()
+    ticked = threading.Event()
+
+    def foreign() -> None:
+        while not stop.is_set():
+            time.sleep(0.005)
+            ticked.set()
+
+    other = threading.Thread(target=foreign, daemon=True)
+    other.start()
+    try:
+        assert ticked.wait(5.0)
+        clock = Clock(monkeypatch)
+        # Let the foreign thread run several real sleeps while the fake clock is installed.
+        ticked.clear()
+        assert ticked.wait(5.0)
+        assert clock.now == 0.0
+        # The test's own thread and a child it starts still advance the fake clock.
+        time.sleep(0.25)
+        child_done = threading.Event()
+
+        def own_child() -> None:
+            time.sleep(0.1)
+            child_done.set()
+
+        child = threading.Thread(target=own_child, daemon=True)
+        child.start()
+        assert child_done.wait(5.0)
+        child.join(5.0)
+        assert clock.now == pytest.approx(0.35)
+    finally:
+        stop.set()
+        other.join(5.0)
+
+
 @windows_only
 def test_a_file_held_for_longer_keeps_its_values_and_takes_a_later_change(cfg: Path, clock: Clock) -> None:
     path = write(cfg, **{"ui.theme": "dark"})

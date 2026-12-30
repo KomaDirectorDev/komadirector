@@ -121,7 +121,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(((github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.macos)) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        os: ${{ fromJSON(((github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.macos)) && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -145,24 +145,14 @@ jobs:
       - name: Type check
         run: uv run mypy
       - name: Test with coverage (core, plugins, and OpenAPI staleness check)
-        run: uv run pytest --cov
+        run: uv run pytest --cov --durations=30 --durations-min=1
       - name: Check full auth and approval coverage
         run: uv run python tools/check_approval_coverage.py
       - name: Example plugins (type check and tests)
-        if: runner.os != 'Windows'
         run: |
           EXAMPLE_SRC="../examples/plugins/generate-tint/src:../examples/plugins/evaluate-contrast/src"
           PYTHONPATH="$EXAMPLE_SRC" MYPYPATH="$EXAMPLE_SRC" uv run mypy ../examples/plugins/generate-tint/src ../examples/plugins/generate-tint/tests ../examples/plugins/evaluate-contrast/src ../examples/plugins/evaluate-contrast/tests
           PYTHONPATH="$EXAMPLE_SRC" uv run pytest ../examples/plugins/generate-tint/tests ../examples/plugins/evaluate-contrast/tests
-      - name: Example plugins (type check and tests)
-        if: runner.os == 'Windows'
-        run: |
-          $exampleSrc = "$((Resolve-Path '../examples/plugins/generate-tint/src').Path);$((Resolve-Path '../examples/plugins/evaluate-contrast/src').Path)"
-          $env:PYTHONPATH = $exampleSrc
-          $env:MYPYPATH = $exampleSrc
-          uv run mypy ../examples/plugins/generate-tint/src ../examples/plugins/generate-tint/tests ../examples/plugins/evaluate-contrast/src ../examples/plugins/evaluate-contrast/tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          uv run pytest ../examples/plugins/generate-tint/tests ../examples/plugins/evaluate-contrast/tests
       - name: Coverage summary
         shell: bash
         run: |
@@ -170,12 +160,130 @@ jobs:
             echo "### Core and plugins coverage (${{ matrix.os }})"
             uv run coverage report --format=markdown --skip-covered --fail-under=0
           } >> "$GITHUB_STEP_SUMMARY"
+
+  core-windows:
+    name: core (windows-latest, ${{ matrix.shard }}/2)
+    needs: changes
+    if: ${{ (github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.core) || (github.event_name == 'pull_request' && needs.changes.outputs.core == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: core/uv.lock
+      - name: Install
+        run: uv sync --locked
+      - name: Lint (core, plugins, and examples)
+        if: matrix.shard == 2
+        run: |
+          uv run ruff check . ../plugins/fake ../plugins/builtin ../plugins/gemini ../plugins/comfyui ../plugins/webcodecs ../plugins/acp ../plugins/waifu2x ../examples
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run ruff format --check . ../plugins/fake ../plugins/builtin ../plugins/gemini ../plugins/comfyui ../plugins/webcodecs ../plugins/acp ../plugins/waifu2x ../examples
+      - name: Type check
+        if: matrix.shard == 2
+        run: uv run mypy
+      - name: Test with coverage (shard ${{ matrix.shard }}/2)
+        run: |
+          $files = @(uv run python ../.github/scripts/split-core-tests.py --shard ${{ matrix.shard }} --total 2)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($files.Count -eq 0) {
+            Write-Error "No test files selected for shard ${{ matrix.shard }}."
+            exit 1
+          }
+          uv run pytest --cov --cov-fail-under=0 --durations=30 --durations-min=1 @files
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path .coverage)) {
+            Write-Error "Missing raw .coverage data for shard ${{ matrix.shard }}."
+            exit 1
+          }
+          Move-Item -Force .coverage "coverage-windows-${{ matrix.shard }}"
+      - name: Upload raw coverage data
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: core-coverage-windows-${{ matrix.shard }}
+          path: core/coverage-windows-${{ matrix.shard }}
+          if-no-files-found: error
+          retention-days: 1
+      - name: Example plugins (type check and tests)
+        if: matrix.shard == 2
+        run: |
+          $exampleSrc = "$((Resolve-Path '../examples/plugins/generate-tint/src').Path);$((Resolve-Path '../examples/plugins/evaluate-contrast/src').Path)"
+          $env:PYTHONPATH = $exampleSrc
+          $env:MYPYPATH = $exampleSrc
+          uv run mypy ../examples/plugins/generate-tint/src ../examples/plugins/generate-tint/tests ../examples/plugins/evaluate-contrast/src ../examples/plugins/evaluate-contrast/tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run pytest ../examples/plugins/generate-tint/tests ../examples/plugins/evaluate-contrast/tests
+
+  core-windows-coverage:
+    name: core (windows-latest, coverage)
+    needs: [changes, core-windows]
+    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.core) || (github.event_name == 'pull_request' && needs.changes.outputs.core == 'true')) }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - name: Verify both Windows test halves succeeded
+        if: needs.core-windows.result != 'success'
+        working-directory: . # nothing is checked out yet
+        run: |
+          Write-Error "Windows core test matrix did not succeed (result: ${{ needs.core-windows.result }})."
+          exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: true
+          cache-dependency-glob: core/uv.lock
+      - name: Install
+        run: uv sync --locked
+      - name: Download raw coverage data (shard 1/2)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: core-coverage-windows-1
+          path: core
+      - name: Download raw coverage data (shard 2/2)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: core-coverage-windows-2
+          path: core
+      - name: Combine coverage and enforce floor
+        run: |
+          uv run python ../.github/scripts/check-coverage-halves.py coverage-windows-1 coverage-windows-2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run coverage combine coverage-windows-1 coverage-windows-2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run coverage report
+      - name: Check full auth and approval coverage
+        run: uv run python tools/check_approval_coverage.py
+      - name: Coverage summary
+        shell: bash
+        run: |
+          {
+            echo "### Core and plugins coverage (windows-latest)"
+            uv run coverage report --format=markdown --skip-covered --fail-under=0
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Build the core bundle (Windows)
-        if: ${{ runner.os == 'Windows' && ((github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.installer) || (github.event_name == 'pull_request' && needs.changes.outputs.bundle == 'true')) }}
+        if: ${{ (github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.installer) || (github.event_name == 'pull_request' && needs.changes.outputs.bundle == 'true') }}
         shell: powershell
         run: ./packaging/build-bundle.ps1 -Out (Join-Path $env:RUNNER_TEMP 'core-bundle')
       - name: Smoke-test the core bundle in a clean environment
-        if: ${{ runner.os == 'Windows' && ((github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.installer) || (github.event_name == 'pull_request' && needs.changes.outputs.bundle == 'true')) }}
+        if: ${{ (github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.installer) || (github.event_name == 'pull_request' && needs.changes.outputs.bundle == 'true') }}
         shell: bash
         run: uv run python tools/bench_bundle.py "$RUNNER_TEMP/core-bundle/komadirector-core" --runs 3 --install ../plugins/fake --run-job preprocess.fake-tone preprocess.bubbles-heuristic --expect generate.gemini render.webcodecs segment.opencv preprocess.bubbles-heuristic prompt.template
 

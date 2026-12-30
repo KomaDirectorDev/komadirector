@@ -10,9 +10,11 @@ import path from "node:path";
  * Files that another file's load could make fail:
  * - memory-latency has a limit on a measured time;
  * - timeline plays in real time and compares which items were shown. A player that is late skips frames, so a page that
- *   stalls for about 0.3 s misses an item, and CI does not retry a failed comparison.
+ *   stalls for about 0.3 s misses an item, and CI does not retry a failed comparison;
+ * - leave-typed and leave-unapplied each run three browsers and cores of their own (PARTS = 3), so running them side
+ *   by side with other files would put seven browsers and cores on a four-core runner at once.
  */
-const ALONE = ["memory-latency.test.ts", "timeline.test.ts"];
+const ALONE = ["leave-typed.test.ts", "leave-unapplied.test.ts", "memory-latency.test.ts", "timeline.test.ts"];
 
 const files = readdirSync(import.meta.dirname).filter((name) => name.endsWith(".test.ts")).sort();
 const missing = ALONE.filter((name) => !files.includes(name));

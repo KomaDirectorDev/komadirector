@@ -516,7 +516,8 @@ def test_quarantine_refuses_another_folder_at_the_name(tmp_path: Path) -> None:
     folder = tmp_path / "p"
     folder.mkdir()
     captured = store.folder_identity(folder)
-    folder.rmdir()
+    # Rename rather than rmdir so POSIX filesystems cannot immediately reuse the same inode.
+    folder.rename(tmp_path / "p-moved")
     folder.mkdir()
     with pytest.raises(ProjectError, match="no longer the project"):
         staging.quarantine(folder, captured)

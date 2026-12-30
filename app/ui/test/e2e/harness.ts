@@ -9,12 +9,13 @@ import { type CoreClient, call } from "@komadirector/core-client";
 import { followingClient } from "../../../test/current-opening.ts";
 import type { UpdateStatus } from "@komadirector/shell-contract";
 import { CoreProcess, developmentCore } from "@komadirector/shell-electron/core";
-import { copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type Browser, type BrowserType, chromium, type Page, webkit } from "playwright-core";
 import { PNG } from "pngjs";
 import { type PreviewServer, preview } from "vite";
+import { PROJECT_VIEWS_KEY, isProjectViews, viewFor } from "../../src/frame/resume-model.ts";
 
 /** Opens the assistant dock without racing against persisted `GET /settings`; waits for it to be saved. */
 export { ASSISTANT_DOCK_TIMEOUT_MS, assistantDockSaved, openAssistantDock } from "../../../test/assistant-dock.ts";
@@ -50,7 +51,7 @@ export interface EnvOptions {
 
 /** Serves ui/dist and starts a core that allows its origin. The fake plugins are always installed. */
 export async function startEnv(options: EnvOptions = {}): Promise<Env> {
-  const work = await mkdtemp(path.join(tmpdir(), "komadirector-ui-"));
+  const work = await realpath(await mkdtemp(path.join(tmpdir(), "komadirector-ui-")));
   let server: PreviewServer | undefined;
   let core: CoreProcess | undefined;
   try {
@@ -181,6 +182,64 @@ export async function settleShownGap(env: Env, page: Page, timeoutMs = 30_000): 
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   console.log(`settleShownGap: gap classified and no job left after ${Date.now() - started} ms`);
+}
+
+/**
+ * Leaves the app's page for an empty one and returns what loads the app again, as a reload does.
+ *
+ * For tests that count or hold what a page does from its start. During `page.reload()` the old page goes on
+ * reading and opening event streams until the new one replaces it, and on a slow machine the test took those for
+ * the new page's. Listen and add routes between the two steps: only the new page is left to cause anything.
+ */
+export async function leavePage(page: Page): Promise<() => Promise<void>> {
+  const url = page.url();
+  await page.goto("about:blank");
+  return async () => {
+    await page.goto(url);
+  };
+}
+
+/** Workspace tab ids remembered per project in `ui.projectViews`. */
+export type WorkspaceId = "arrange" | "fill" | "timeline";
+
+/**
+ * Ensures the open project's remembered workspace `workspace` is saved in the core before
+ * reloading `page`, then waits after the reload until `useResumeView` restores `workspace`.
+ *
+ * Workaround for #87: clicking another workspace right after `page.reload()` can be overwritten
+ * when `GET /settings` finishes and `useResumeView` restores the remembered view. Pass a
+ * workspace that differs from the post-reload default (`fill` when the project has at least 2
+ * cuts, `arrange` otherwise) to prove `useResumeView` has run before clicking another workspace.
+ *
+ * When `workspace` is that default, usually `fill`, its button is already active before the settings are
+ * read, so this can return before the restore. Do not choose another workspace or gap after such a call.
+ */
+export async function reloadSettledWorkspace(
+  env: Env,
+  page: Page,
+  workspace: WorkspaceId,
+  options: { beforeReload?: () => Promise<void>; timeoutMs?: number } = {},
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const { folder } = await call(env.client.api.GET("/project"));
+  const button = page.locator(`[data-testid=workspace-${workspace}]`);
+  if ((await button.getAttribute("aria-pressed")) !== "true") {
+    await button.click();
+  }
+  const active = page.locator(`[data-testid=workspace-${workspace}][aria-pressed=true]`);
+  await active.waitFor({ timeout: timeoutMs });
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const views: unknown = (await call(env.client.api.GET("/settings"))).values[PROJECT_VIEWS_KEY];
+    if (isProjectViews(views) && viewFor(views, folder)?.workspace === workspace) break;
+    if (Date.now() > deadline) {
+      throw new Error(`the core did not save the ${workspace} workspace for ${folder}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (options.beforeReload) await options.beforeReload();
+  await page.reload();
+  await active.waitFor({ timeout: timeoutMs });
 }
 
 export async function cutOrder(env: Env): Promise<string[]> {

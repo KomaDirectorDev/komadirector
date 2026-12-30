@@ -28,7 +28,7 @@ def _direct() -> str:
     if sys.platform != "win32" or sys.prefix == sys.base_prefix:
         return sys.executable
     os.environ[LAUNCHER_ENV] = sys.executable
-    return str(sys._base_executable)  # type: ignore[attr-defined]
+    return str(getattr(sys, "_base_executable", sys.executable))
 
 
 PYTHON = _direct()

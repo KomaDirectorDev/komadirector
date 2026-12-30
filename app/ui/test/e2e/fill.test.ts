@@ -9,7 +9,7 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Locator, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectSwitch, saveOnFailure, projectWithCuts, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
 
 // The step suggestion test must use the deterministic fake even on a developer's machine.
 delete process.env.GEMINI_API_KEY;
@@ -358,7 +358,9 @@ for (const name of browserNames) {
     });
 
     test("writes intent, reviews suggested steps, generates and accepts without Advanced", async () => {
-      await page.reload();
+      // Wait for the previous test's switch to Fill to be remembered before reloading, otherwise
+      // useResumeView can restore the earlier Arrange view after GET /settings resolves.
+      await reloadSettledWorkspace(env, page, "fill");
       await page.getByTestId("intent-card").waitFor();
       assert.equal(await page.getByTestId("fill-advanced-settings").isVisible(), false);
       assert.equal(await page.getByTestId("gap-runs").isVisible(), false);

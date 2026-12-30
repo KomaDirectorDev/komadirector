@@ -248,23 +248,65 @@ function definePart(name: string, part: number): void {
     test("a file drop switches after saving too, and never gives up text that cannot be saved", async () => {
       const folder = await start();
       const files = await writeImages(path.join(env.work, "dropped"), 1);
-      const drop = () => page.evaluate((f) => (globalThis as unknown as WithDriver).__komaDirectorMockDriver.dropFiles(f), files);
-      await showLength();
-      await refuse(LENGTHS);
+      // Track each POST /cuts/import whose JSON body the page has consumed and finished handling (`importing: false`).
+      await page.evaluate(() => {
+        const hook = { active: true, count: 0, origJson: Response.prototype.json };
+        const w = window as unknown as { __importHook?: typeof hook };
+        w.__importHook = hook;
+        Response.prototype.json = async function (this: Response) {
+          const data: unknown = await hook.origJson.call(this);
+          if (hook.active && this.url && new URL(this.url, location.href).pathname.endsWith("/cuts/import")) {
+            // Runs after the `mutateAsync` and `finally { importing: false }` microtasks drain.
+            setTimeout(() => { if (hook.active) hook.count += 1; }, 0);
+          }
+          return data;
+        };
+      });
+      // Each file drop starts POST /cuts/import and ignores further drops while importing is true.
+      let cuts = 2;
+      let drops = 0;
+      const drop = async () => {
+        const imported = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/cuts/import"));
+        await page.evaluate((f) => (globalThis as unknown as WithDriver).__komaDirectorMockDriver.dropFiles(f), files);
+        const resp = await imported;
+        assert.equal(resp.status(), 200);
+        const body = (await resp.json()) as { project: { project: { cuts: unknown[] } } };
+        cuts += 1;
+        drops += 1;
+        assert.equal(body.project.project.cuts.length, cuts);
+        await page.waitForFunction(
+          (expected) => (window as unknown as { __importHook?: { count: number } }).__importHook?.count === expected,
+          drops,
+        );
+      };
       try {
-        await frames().fill("43");
-        for (let n = 0; n < 2; n += 1) {
-          await drop();
-          await says("failed", /^Not saved: No space left on device/);
-          await page.waitForTimeout(AGAIN_AFTER_MS + 100);
-          assert.equal(await frames().inputValue(), "43", `after drop ${n + 1}`);
+        await showLength();
+        await refuse(LENGTHS);
+        try {
+          await frames().fill("43");
+          for (let n = 0; n < 2; n += 1) {
+            await drop();
+            await says("failed", /^Not saved: No space left on device/);
+            await page.waitForTimeout(AGAIN_AFTER_MS + 100);
+            assert.equal(await frames().inputValue(), "43", `after drop ${n + 1}`);
+          }
+        } finally {
+          await unrouteAndWait(page);
         }
+        await drop();
+        await onWorkspace("arrange");
+        await page.getByTestId("cut-count").filter({ hasText: `${cuts} cuts` }).waitFor();
+        assert.equal((await onDisk(folder)).length, 43);
       } finally {
-        await unrouteAndWait(page);
+        await page.evaluate(() => {
+          const w = window as unknown as { __importHook?: { active: boolean; origJson: typeof Response.prototype.json } };
+          if (w.__importHook) {
+            w.__importHook.active = false;
+            Response.prototype.json = w.__importHook.origJson;
+            delete w.__importHook;
+          }
+        });
       }
-      await drop();
-      await onWorkspace("arrange");
-      assert.equal((await onDisk(folder)).length, 43);
     });
 
     for (const room of [true, false]) {

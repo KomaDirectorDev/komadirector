@@ -199,17 +199,22 @@ def add_grant(state: CoreState, after: str, before: str, text: str) -> tuple[str
     """A `set_gap_prompt` grant the user allowed in the open opening, as `request_grant` makes it."""
     service = state.assistant
     with service._lock:
+        opening = service._opening
+    # Match production lock order (`CoreState.lock` before `AssistantService._lock`):
+    # `issued` reads `approval_world()` under `CoreState.lock`, so call it outside `service._lock`.
+    grant = Grant(
+        time.monotonic() + 60,
+        "set_gap_prompt",
+        "{}",
+        "",
+        {"after": after, "before": before, "text": text},
+        opening=opening,
+    )
+    bound = issued(service, grant)
+    grant_id = secrets.token_hex(4)
+    with service._lock:
         service._token = AGENT_TOKEN
-        grant = Grant(
-            time.monotonic() + 60,
-            "set_gap_prompt",
-            "{}",
-            "",
-            {"after": after, "before": before, "text": text},
-            opening=service._opening,
-        )
-        grant_id = secrets.token_hex(4)
-        service._grants[grant_id] = issued(service, grant)
+        service._grants[grant_id] = bound
     return grant_id, grant
 
 

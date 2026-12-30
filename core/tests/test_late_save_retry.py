@@ -897,22 +897,22 @@ def test_late_save_compares_entry_text_when_ids_match(app: App, disk: Disk) -> N
     saved1 = app.thread_store.get(app.folder, thread_id)
     assert saved1 is not None
 
-    # Extend the same entry id with more text while disk refuses, then switch.
+    # Extend the same entry id with more text while disk refuses, then switch and let the
+    # background retirement attempts fail before disk recovers.
     disk.full = True
     app.assistant._put(stream_entry.model_copy(update={"text": "partial and full streamed answer"}), t1)
     other = app.tmp_path / "other"
     app.switch("/project/create", {"folder": str(other)})
-    until(lambda: t1.retired and t1.record is not None, "t1 did not retire with record")
+    fut1.result(timeout=10.0)
+    until(lambda: t1 not in app.assistant._retiring, "t1 did not finish retiring")
+    assert t1.retired and t1.record is not None
 
     # Write a newer file on disk that still has the shorter text for the same entry id.
     disk.full = False
-    assert t1.record is not None
     newer = saved1.model_copy(update={"updated": t1.record.updated + 5.0})
     app.thread_store.save(app.folder, newer)
 
     app.assistant._save_retired(t1)
-    app.release_agent(a1)
-    fut1.result(timeout=10.0)
     until(lambda: t1.record is None, "t1 did not settle")
 
     all_threads = app.threads()
