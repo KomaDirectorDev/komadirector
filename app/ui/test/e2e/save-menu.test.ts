@@ -734,6 +734,8 @@ for (const name of browserNames) {
           await new Promise((r) => setTimeout(r, 50));
         }
         await page.reload();
+        // Wait for useResumeView to restore the preceding test's Timeline view before switching to Fill.
+        await page.locator("[data-testid=workspace-timeline][aria-pressed=true]").waitFor();
         await page.getByTestId("jobs-unsaved").filter({ hasText: "1 not saved" }).waitFor();
         await page.keyboard.press("Control+S");
         await says("info", /^1 job result is not saved\. Open Jobs and choose Save results again\./);

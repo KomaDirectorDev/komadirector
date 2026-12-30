@@ -131,6 +131,10 @@ for (const name of browserNames) {
       await page.getByTestId("cut-count").or(page.getByTestId("fill-workspace")).first().waitFor();
       await page.getByTestId("core-events").filter({ hasText: /^open$/ }).waitFor();
       await page.getByTestId("assistant-input").waitFor();
+      // Wait for GET /settings to load the configured custom agent so Enter does not launch a default ACP agent.
+      await page.waitForFunction(
+        () => (document.querySelector<HTMLSelectElement>("[data-testid=assistant-agent-select]")?.value ?? "") === "prompt.acp-custom",
+      );
     }
 
     /** Chooses a mode in the dock and waits until the core has stored it. */
