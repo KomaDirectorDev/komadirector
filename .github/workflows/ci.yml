@@ -264,12 +264,8 @@ jobs:
           path: core
       - name: Combine coverage and enforce floor
         run: |
-          foreach ($f in @('coverage-windows-1', 'coverage-windows-2')) {
-            if (-not (Test-Path $f) -or (Get-Item $f).Length -eq 0) {
-              Write-Error "Missing or empty raw coverage file: $f"
-              exit 1
-            }
-          }
+          uv run python ../.github/scripts/check-coverage-halves.py coverage-windows-1 coverage-windows-2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run coverage combine coverage-windows-1 coverage-windows-2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run coverage report

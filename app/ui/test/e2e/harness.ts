@@ -195,6 +195,9 @@ export type WorkspaceId = "arrange" | "fill" | "timeline";
  * when `GET /settings` finishes and `useResumeView` restores the remembered view. Pass a
  * workspace that differs from the post-reload default (`fill` when the project has at least 2
  * cuts, `arrange` otherwise) to prove `useResumeView` has run before clicking another workspace.
+ *
+ * When `workspace` is that default, usually `fill`, its button is already active before the settings are
+ * read, so this can return before the restore. Do not choose another workspace or gap after such a call.
  */
 export async function reloadSettledWorkspace(
   env: Env,

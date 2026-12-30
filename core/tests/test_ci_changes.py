@@ -11,10 +11,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from coverage import CoverageData
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT_PATH = REPO_ROOT / ".github" / "scripts" / "ci-changes.py"
 SPLIT_SCRIPT_PATH = REPO_ROOT / ".github" / "scripts" / "split-core-tests.py"
+HALVES_SCRIPT_PATH = REPO_ROOT / ".github" / "scripts" / "check-coverage-halves.py"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "release.yml"
 DEMOS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "demos.yml"
@@ -118,7 +120,8 @@ def test_workflows_security_and_structure() -> None:
     assert "needs.core-windows.result != 'success'" in ci_non_comment
     assert "name: core-coverage-windows-1" in ci_non_comment
     assert "name: core-coverage-windows-2" in ci_non_comment
-    assert "uv run coverage combine coverage-windows-1 coverage-windows-2" in ci_non_comment
+    check = ci_non_comment.index("check-coverage-halves.py coverage-windows-1 coverage-windows-2")
+    assert check < ci_non_comment.index("uv run coverage combine coverage-windows-1 coverage-windows-2")
     assert ci_non_comment.count("tools/check_approval_coverage.py") == 2
     # The two halves run the steps that are needed once in only one of them.
     halves = ci_non_comment.split("\n  core-windows:\n")[1].split("\n  core-windows-coverage:\n")[0]
@@ -370,3 +373,56 @@ def test_split_core_tests_includes_new_files_and_rejects_bad_shards(tmp_path: Pa
     new_plugin_test.parent.rmdir()
     with pytest.raises(FileNotFoundError):
         SPLIT_CORE_TESTS.discover_test_files(core_dir)
+
+
+def _coverage_half(path: Path, arcs: set[tuple[int, int]]) -> None:
+    """Write a valid raw coverage file with branch data that measured one file."""
+    data = CoverageData(basename=str(path))
+    data.add_arcs({"src/example.py": arcs})
+    data.write()
+    data.close()
+
+
+@pytest.mark.parametrize(
+    ("bad", "reason"),
+    [
+        (None, ""),
+        ("missing", "the file is missing"),
+        ("empty", "the file is empty"),
+        ("corrupt", "it cannot be read"),
+        ("zero-hit", "it has no recorded arc"),
+        ("line-only", "it has no branch data"),
+    ],
+)
+@pytest.mark.parametrize("half", [1, 2])
+def test_coverage_halves_must_both_hold_branch_data(
+    tmp_path: Path, half: int, bad: str | None, reason: str
+) -> None:
+    """Two good halves pass; one that is missing, empty, corrupt or without hits fails and is named."""
+    paths = [tmp_path / f"coverage-windows-{n}" for n in (1, 2)]
+    for path in paths:
+        _coverage_half(path, {(-1, 1), (1, -1)})
+    target = paths[half - 1]
+    if bad is not None:
+        target.unlink()
+    if bad == "empty":
+        target.touch()
+    elif bad == "corrupt":
+        target.write_bytes(b"not a db")
+    elif bad == "zero-hit":
+        _coverage_half(target, set())
+    elif bad == "line-only":
+        lines = CoverageData(basename=str(target))
+        lines.add_lines({"src/example.py": {1}})
+        lines.write()
+        lines.close()
+
+    proc = subprocess.run(
+        [sys.executable, str(HALVES_SCRIPT_PATH), *map(str, paths)], capture_output=True, text=True
+    )
+    if bad is None:
+        assert proc.returncode == 0, proc.stderr
+    else:
+        assert proc.returncode == 1
+        assert f"{target.name} cannot be used: {reason}" in proc.stderr
+        assert proc.stderr.count("cannot be used") == 1
