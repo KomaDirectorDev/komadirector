@@ -87,8 +87,8 @@ core/
 cd core
 uv sync                      # create .venv with dev tools (+ fake and built-in plugins, editable)
 uv run pytest                # tests (core, ../plugins/fake/tests, ../plugins/builtin/tests, ../plugins/gemini/tests)
-uv run pytest --cov          # same, with branch coverage (`[tool.coverage.*]` in pyproject.toml; CI uses this; fails below the floor)
-uv run pytest -n 8 --cov     # same in 8 pytest-xdist workers: tests must stay parallel-safe and not depend on their order or on their file staying in one worker
+uv run pytest --cov          # same, with branch coverage (`[tool.coverage.*]` in pyproject.toml; fails below the floor)
+uv run pytest -n 4 --dist worksteal --cov --durations=30 --durations-min=1  # same in 4 pytest-xdist workers (CI uses this): tests must stay parallel-safe and not depend on their order or on their file staying in one worker
 uv run ruff check . ../plugins/fake ../plugins/builtin && uv run ruff format --check . ../plugins/fake ../plugins/builtin
 uv run mypy                  # strict type check
 ```

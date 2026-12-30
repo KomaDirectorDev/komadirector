@@ -250,14 +250,14 @@ function definePart(name: string, part: number): void {
       const files = await writeImages(path.join(env.work, "dropped"), 1);
       // Track each POST /cuts/import whose JSON body the page has consumed and finished handling (`importing: false`).
       await page.evaluate(() => {
-        const w = window as unknown as { __origJson?: typeof Response.prototype.json; __importsConsumed?: number };
-        w.__origJson = Response.prototype.json;
-        w.__importsConsumed = 0;
+        const hook = { active: true, count: 0, origJson: Response.prototype.json };
+        const w = window as unknown as { __importHook?: typeof hook };
+        w.__importHook = hook;
         Response.prototype.json = async function (this: Response) {
-          const data: unknown = await w.__origJson!.call(this);
-          if (this.url && new URL(this.url, location.href).pathname.endsWith("/cuts/import")) {
+          const data: unknown = await hook.origJson.call(this);
+          if (hook.active && this.url && new URL(this.url, location.href).pathname.endsWith("/cuts/import")) {
             // Runs after the `mutateAsync` and `finally { importing: false }` microtasks drain.
-            setTimeout(() => { w.__importsConsumed = (w.__importsConsumed ?? 0) + 1; }, 0);
+            setTimeout(() => { if (hook.active) hook.count += 1; }, 0);
           }
           return data;
         };
@@ -275,7 +275,7 @@ function definePart(name: string, part: number): void {
         drops += 1;
         assert.equal(body.project.project.cuts.length, cuts);
         await page.waitForFunction(
-          (expected) => (window as unknown as { __importsConsumed?: number }).__importsConsumed === expected,
+          (expected) => (window as unknown as { __importHook?: { count: number } }).__importHook?.count === expected,
           drops,
         );
       };
@@ -299,10 +299,12 @@ function definePart(name: string, part: number): void {
         assert.equal((await onDisk(folder)).length, 43);
       } finally {
         await page.evaluate(() => {
-          const w = window as unknown as { __origJson?: typeof Response.prototype.json; __importsConsumed?: number };
-          if (w.__origJson) Response.prototype.json = w.__origJson;
-          delete w.__origJson;
-          delete w.__importsConsumed;
+          const w = window as unknown as { __importHook?: { active: boolean; origJson: typeof Response.prototype.json } };
+          if (w.__importHook) {
+            w.__importHook.active = false;
+            Response.prototype.json = w.__importHook.origJson;
+            delete w.__importHook;
+          }
         });
       }
     });
