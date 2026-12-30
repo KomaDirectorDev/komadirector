@@ -24,6 +24,13 @@ This document is the hub for KomaDirector. Find the area you are working on in t
 - **Handling review findings:** Fix **regressions** and defects in the **ordinary user flow** covered by a PR within that PR. File rare edge cases as future work issues (e.g. `#15`). Never expand the support scope solely in response to a review comment.
 - **Working rules:** Add or update CI checks for every new package or test command. Agents do not commit or push changes without explicit authorization.
 
+## Private and secret values
+
+- **Never put these anywhere in the project** (files, commits, branch names, issues, pull requests, logs, screenshots): secret keys and tokens; private mail addresses; names, addresses or hosts of an employer or a customer; paths that contain a user name.
+- **Check before a push.** A pushed value counts as leaked, even if a later commit removes it; a secret must then be replaced.
+- Write repository text in English.
+- How to check, and which placeholders to use: [`docs/contributing.md`](docs/contributing.md#private-and-secret-values).
+
 ## Directory map
 
 | Folder | Purpose | Owns | Does not own | Details |
@@ -33,7 +40,7 @@ This document is the hub for KomaDirector. Find the area you are working on in t
 | `plugins/` | Plugin contract reference and plugin packages | Built-in (`builtin`, `gemini`, `comfyui`, `webcodecs`), opt-in (`acp`, `waifu2x`), and test (`fake`) plugins | Direct project-file I/O, core job queue, bundled weights or GPL binaries | [`plugins/AGENTS.md`](plugins/AGENTS.md) |
 | `docs/` | Specifications, design records, and guides | Requirements, plan, status, format/authoring/logging/release/contributing guides, design, wireframes, demo images, MkDocs hooks | Runtime product code, committed generated site/API outputs | [`docs/AGENTS.md`](docs/AGENTS.md) |
 | `examples/` | Third-party example plugins | Minimal installable example packages (`examples/plugins/generate-tint`, `examples/plugins/evaluate-contrast`) and sample manifests (MIT License) | Default bundled plugins or core runtime | [`examples/README.md`](examples/README.md), [`docs/plugin-authoring.md`](docs/plugin-authoring.md) |
-| `.github/` | CI, release, and repo automation | Workflows (`workflows/`: `ci.yml`, `release.yml`, `demos.yml`), CI/doc/audit scripts (`scripts/`), dependency audit allowlist (`audit/`) | Application or core runtime logic | [`.github/workflows/AGENTS.md`](.github/workflows/AGENTS.md), [`docs/contributing.md`](docs/contributing.md) |
+| `.github/` | CI, release, and repo automation | Workflows (`workflows/`: `ci.yml`, `release.yml`, `demos.yml`), CI/doc/audit scripts (`scripts/`), dependency audit allowlist (`audit/`), private value allowlist (`private-values/`) | Application or core runtime logic | [`.github/workflows/AGENTS.md`](.github/workflows/AGENTS.md), [`docs/contributing.md`](docs/contributing.md) |
 
 ## Reading order
 1. This file (architecture principles, support scope, and directory map)

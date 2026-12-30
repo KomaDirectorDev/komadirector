@@ -99,6 +99,30 @@ Check new or changed public symbols relative to `origin/main` (falls back to `ma
 .venv-docs/Scripts/python .github/scripts/check-doc-comments.py --base origin/main --files core/src/komadirector/logs.py app/core-client/src/client.ts
 ```
 
+## Private and secret values
+
+Never put these in files, commits, branch names, issues, pull requests, logs or screenshots:
+
+- secret keys and tokens;
+- private mail addresses;
+- names, addresses or hosts of an employer or a customer;
+- paths that contain a user name.
+
+Check before a push. A pushed value counts as leaked, even if a later commit removes it, and a secret must then be replaced. Repository text is in English.
+
+```sh
+# The files of the current commit, and every commit after origin/main:
+python .github/scripts/check-private-values.py --base origin/main
+# The same, when you contribute from a fork:
+python .github/scripts/check-private-values.py --base origin/main --fork
+```
+
+The script needs Python 3.12 or later and nothing else. CI runs it on every pull request and manual run. It finds common key formats, mail addresses and home paths, and prints the place and kind only. It cannot recognize names, hosts or the contents of screenshots, so check those yourself.
+
+- **In examples and tests** use the domains `example.com`, `example.org`, `example.net` or a name ending in `.example`, `.invalid`, `.test` or `.localhost`. In home paths use `user`, `username`, `name`, `me`, `you`, `yourname`, `someone`, `example`, `alice`, `bob`, a single letter, or a form such as `<name>`. Build values that look like a secret at run time.
+- **Commit addresses:** your commit address becomes public. A [GitHub noreply address](https://docs.github.com/en/account-and-profile/setting-up-and-managing-your-personal-account-on-github/managing-email-preferences/setting-your-commit-email-address) keeps it private. In a pull request from a fork the address is your own choice, so the check only notes it. In a pull request from this repository it must be a noreply address or one that the base history already has, which catches a commit made with the wrong Git identity. The same applies to trailers such as `Co-authored-by:`.
+- **Exceptions:** only an address that a third-party licence text or package metadata must keep goes into `.github/private-values/allowlist.toml`, with its files and a reason. For any other false positive, make the pattern better.
+
 ## CI documentation checks
 
 `.github/workflows/ci.yml` runs on GitHub-hosted runners (`ubuntu-latest`):

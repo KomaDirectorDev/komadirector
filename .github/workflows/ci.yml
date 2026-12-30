@@ -10,6 +10,8 @@
 #
 # Security: GitHub-hosted runners only, contents: read token, SHA-pinned actions,
 # persist-credentials: false on checkout, no pull_request_target, and no secrets in any job.
+# The `changes` job also looks for private and secret values (.github/scripts/check-private-values.py),
+# whatever files changed; a finding stops the jobs that depend on it.
 name: CI
 
 on:
@@ -89,6 +91,8 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Check for private and secret values
+        run: python .github/scripts/check-private-values.py
       - name: Classify changed paths
         id: filter
         run: python .github/scripts/ci-changes.py
@@ -229,7 +233,7 @@ jobs:
   core-windows-coverage:
     name: core (windows-latest, coverage)
     needs: [changes, core-windows]
-    if: ${{ !cancelled() && ((github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.core) || (github.event_name == 'pull_request' && needs.changes.outputs.core == 'true')) }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && ((github.event_name == 'schedule' && github.event.repository.private == false) || (github.event_name == 'workflow_dispatch' && inputs.core) || (github.event_name == 'pull_request' && needs.changes.outputs.core == 'true')) }}
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:

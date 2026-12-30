@@ -47,6 +47,9 @@ SPLIT_CORE_TESTS = _load_module("split_core_tests", SPLIT_SCRIPT_PATH)
         ("app/ui/src/App.tsx", {"app", "docs", "ui"}),
         ("app/shell-electron/test/quit.test.ts", {"app"}),
         (".github/workflows/ci.yml", set(CI_CHANGES.ALL_OUTPUTS)),
+        (".github/scripts/check-private-values.py", set(CI_CHANGES.ALL_OUTPUTS)),
+        (".github/private-values/allowlist.toml", set(CI_CHANGES.ALL_OUTPUTS)),
+        ("core/tests/test_private_values.py", {"core"}),
     ],
 )
 def test_classify_path_rules(path: str, expected_true: set[str]) -> None:

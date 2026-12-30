@@ -1,0 +1,11 @@
+# Mail addresses that .github/scripts/check-private-values.py accepts in repository files.
+#
+# Reserved example domains and GitHub noreply addresses are always accepted and need no entry. Add an
+# entry only for an address that a third party published and that its licence text or package metadata
+# must keep. Each entry names the address, the files it may appear in and the reason. Never add a
+# private address, and never add an address only to make the check pass.
+
+[[address]]
+address = "i@izs.me"
+paths = ["app/package-lock.json"]
+reason = "Published contact address in an npm package's own metadata, which npm copies into the lockfile."
