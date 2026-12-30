@@ -166,6 +166,7 @@ export function FillInspector({
       if (event.defaultPrevented || event.repeat || event.isComposing || !event.altKey ||
           event.ctrlKey || event.metaKey || event.shiftKey || event.code !== "KeyA") return;
       event.preventDefault();
+      useUi.getState().settleView(); // the key can be pressed with nothing in the workspace in focus
       setAdvanced((open) => !open);
     };
     window.addEventListener("keydown", toggleAdvanced);

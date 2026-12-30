@@ -69,9 +69,9 @@ for (const name of browserNames) {
 
     /**
      * A new project with three cuts whose remembered view is `workspace` on its second gap, opened in a page whose
-     * settings reads are held until `release`. `failing`: they fail until then instead.
+     * settings reads are held until `release`. `failing`: they fail until then instead, or only the first `failing` do.
      */
-    async function open(workspace: WorkspaceId, { failing = false } = {}): Promise<{ classified: () => number }> {
+    async function open(workspace: WorkspaceId, { failing = 0 } = {}): Promise<{ classified: () => number }> {
       await call(env.client.api.POST("/project/close"));
       page = await openUi(browser, env); // on no project, so no view is written and no gap is classified yet
       await page.goto("about:blank");
@@ -89,7 +89,7 @@ for (const name of browserNames) {
       await page.route(/\/settings$/, async (route) => {
         if (route.request().method() !== "GET") return route.continue();
         reads += 1;
-        if (held && failing) {
+        if (held && reads <= failing) {
           return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: { type: "InternalError", message: "read failed" } }) });
         }
         await released;
@@ -102,9 +102,9 @@ for (const name of browserNames) {
       await page.goto(`${env.origin}/`);
       await page.getByTestId("fill-workspace").waitFor();
       await page.getByTestId("core-events").filter({ hasText: /^open$/ }).waitFor();
-      // Failing: the first read and its one retry are over.
       const deadline = Date.now() + 10_000;
-      while (reads < (failing ? 2 : 1)) {
+      while (reads < (failing > 0 ? 2 : 1)) // the first read, and its one retry if it fails
+      {
         assert.ok(Date.now() < deadline, "the page did not read the settings");
         await page.waitForTimeout(20);
       }
@@ -193,13 +193,59 @@ for (const name of browserNames) {
     });
 
     test("settings that could not be read at first do not take typed text away when they arrive", async () => {
-      await open("timeline", { failing: true });
+      await open("timeline", { failing: Infinity });
       await intent().fill(INTENT);
       release();
       await setting("ui.arrange.thumbSize", "small"); // the page reads its settings again
       await untilRemembered(folder, { workspace: "fill", gap: [ids[1]!, ids[2]!] });
       await shows("fill");
       assert.equal(await intent().inputValue(), INTENT);
+    });
+
+    test("settings that cannot be read: Fill classifies its gap by itself, and stays when they arrive later", async () => {
+      const { classified } = await open("timeline", { failing: Infinity });
+      await settleShownGap(env, page); // the user does nothing
+      assert.equal(classified(), 1);
+      release();
+      await setting("ui.arrange.thumbSize", "medium"); // the page reads its settings again
+      await page.waitForTimeout(QUIET_MS);
+      await shows("fill");
+      await showsGap(0);
+      const kept = { workspace: "timeline", gap: [ids[1], ids[2]] };
+      assert.deepEqual(await remembered(folder), kept, "the user has chosen nothing, so nothing else is remembered");
+      await button("arrange").click();
+      await untilRemembered(folder, { workspace: "arrange", gap: [ids[1]!, ids[2]!] });
+    });
+
+    test("a first read that fails and a retry that answers: the remembered view comes back without a job", async () => {
+      const { classified } = await open("timeline", { failing: 1 });
+      await settingsArrive();
+      await shows("timeline");
+      assert.equal(classified(), 0);
+      assert.deepEqual(await remembered(folder), { workspace: "timeline", gap: [ids[1], ids[2]] });
+    });
+
+    test("Alt+A without a field in focus is a choice", async () => {
+      await open("timeline");
+      await page.keyboard.press("Alt+a");
+      await page.getByTestId("gap-prompt").waitFor();
+      await settingsArrive();
+      await shows("fill");
+      assert.equal(await page.getByTestId("gap-prompt").isVisible(), true);
+      await untilRemembered(folder, { workspace: "fill", gap: [ids[1]!, ids[2]!] });
+    });
+
+    test("a modifier key, a press beside every control and a script's event are no choice", async () => {
+      await open("timeline");
+      await page.getByTestId("gap-select").first().evaluate((element) => (element as HTMLElement).focus());
+      for (const key of ["Shift", "Control", "Alt", "Meta"]) await page.keyboard.press(key);
+      await page.getByTestId("intent-card").locator("strong").first().click(); // a caption
+      await intent().dispatchEvent("pointerdown");
+      await intent().dispatchEvent("input");
+      await page.getByTestId("fill-workspace").dispatchEvent("click");
+      await settingsArrive();
+      await shows("timeline");
+      assert.deepEqual(await remembered(folder), { workspace: "timeline", gap: [ids[1], ids[2]] });
     });
 
     test("an early choice does not reach another project opened meanwhile", async () => {
@@ -232,21 +278,37 @@ for (const name of browserNames) {
       assert.deepEqual(await remembered(folder), { workspace: "arrange", gap: [ids[1], ids[2]] });
     });
 
-    test("Save as into a folder with a remembered view keeps the workspace on screen and what is typed there", async () => {
-      await call(env.client.api.POST("/project/untitled"));
-      await call(env.client.api.POST("/cuts/import", { body: { files: await writeImages(path.join(env.work, "untitled-images"), 2, "untitled") } }));
-      const target = path.join(env.work, `saved-${Date.now()}`);
-      await setting(PROJECT_VIEWS_KEY, { [target]: { workspace: "timeline", gap: null } });
-      page = await openUi(browser, env);
-      await button("fill").click();
-      await settleShownGap(env, page);
-      await intent().fill(INTENT);
-      const { folder: untitled } = await call(env.client.api.GET("/project"));
-      await call(env.client.api.POST("/project/save-as", { body: { folder: untitled, target } }));
-      await page.getByTestId("project-name").filter({ hasText: path.basename(target) }).waitFor();
-      await page.waitForTimeout(QUIET_MS);
-      await shows("fill");
-      assert.equal(await intent().inputValue(), INTENT);
-    });
+    for (const when of ["after", "before"] as const) {
+      test(`Save as into a folder with a remembered view, ${when} the settings arrive: the screen and its gap stay`, async () => {
+        await call(env.client.api.POST("/project/untitled"));
+        await call(env.client.api.POST("/cuts/import", { body: { files: await writeImages(path.join(env.work, "untitled-images"), 3, "untitled") } }));
+        const { folder: untitled, project } = await call(env.client.api.GET("/project"));
+        ids = project.cuts.map((c) => c.id);
+        const target = path.join(env.work, `saved-${Date.now()}`);
+        await setting(PROJECT_VIEWS_KEY, { [target]: { workspace: "timeline", gap: [ids[1], ids[2]] } });
+        page = await openUi(browser, env);
+        await button("fill").click();
+        await settleShownGap(env, page);
+        await untilRemembered(untitled, { workspace: "fill", gap: null });
+        if (when === "before") {
+          const released = new Promise<void>((resolve) => (release = resolve));
+          await page.route(/\/settings$/, async (route) => {
+            if (route.request().method() === "GET") await released;
+            await route.continue();
+          });
+          await page.reload();
+          await page.getByTestId("fill-workspace").waitFor();
+        }
+        await intent().fill(INTENT);
+        await call(env.client.api.POST("/project/save-as", { body: { folder: untitled, target } }));
+        await page.getByTestId("project-name").filter({ hasText: path.basename(target) }).waitFor();
+        if (when === "before") await settingsArrive();
+        // No gap was chosen, so none is remembered for the copy: not the one of the project that was there before.
+        await untilRemembered(target, { workspace: "fill", gap: null });
+        await shows("fill");
+        await showsGap(0);
+        assert.equal(await intent().inputValue(), INTENT);
+      });
+    }
   });
 }

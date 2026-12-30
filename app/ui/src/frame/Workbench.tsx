@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
+import { type SyntheticEvent, useEffect, useEffectEvent, useLayoutEffect, useRef } from "react";
 import { AssistantDock } from "../assistant/AssistantDock.tsx";
 import { useAssistantDraftStore } from "../assistant/draft.ts";
 import { isDockShortcut } from "../assistant/model.ts";
@@ -30,6 +30,7 @@ import { TopBar, projectName } from "./TopBar.tsx";
 import { useProjectCommands } from "./projectCommands.ts";
 import { useResumeView } from "./resume.ts";
 import { saveAsProgressText, useSaveAsState } from "./saveAsState.ts";
+import { isUserAction } from "./userAction.ts";
 
 /** Everything below a ready core: top bar, the current workspace, the drawer beside it and the assistant dock. */
 export function Workbench({ core }: { core: CoreConnection }) {
@@ -93,11 +94,11 @@ export function Workbench({ core }: { core: CoreConnection }) {
   useProjectImports(current);
   useResumeView(current);
   // Whatever the user does in the workspace on screen, also typing without a choice of workspace, keeps it there: the
-  // remembered view can arrive later. A press counts at once, so the workspace does not change under it. Input and
-  // clicks (without a press or key before them, such as dictation) are not captured: that would draw the field again
-  // before its own handler has the new text, and lose it.
-  const settleView = () => {
-    if (current) useUi.getState().settleView();
+  // remembered view can arrive later. A press counts at once, so the workspace does not change under it. The others are
+  // not captured: a key is judged by whether its handler took it, and settling before a field's own handler has the new
+  // text would draw the field again and lose it.
+  const onAction = ({ nativeEvent }: SyntheticEvent) => {
+    if (current && isUserAction(nativeEvent)) useUi.getState().settleView();
   };
   const screen = projectScreen(project);
   let body;
@@ -170,7 +171,7 @@ export function Workbench({ core }: { core: CoreConnection }) {
       ) : null}
       {trustDialogPluginId ? <PluginTrustDialog pluginId={trustDialogPluginId} onClose={closeTrustDialog} /> : null}
       <div className="body">
-        <main className="workspace" onPointerDownCapture={settleView} onKeyDownCapture={settleView} onClick={settleView} onInput={settleView}>
+        <main className="workspace" onPointerDownCapture={onAction} onKeyDown={onAction} onClick={onAction} onInput={onAction}>
           {body}
         </main>
         {drawer === "jobs" ? <JobDrawer onClose={closeDrawer} /> : null}

@@ -83,10 +83,12 @@ export function leaveForFlipbook(go: () => void): void {
 interface UiState {
   workspace: Workspace;
   /**
-   * The view on screen is the one to keep in this opening: the remembered one was restored, or the user chose or did
-   * something first. Until then `useResumeView` may still replace it, so nothing is started for it alone.
+   * The view on screen is the one to keep in this opening: the remembered one was restored or could not be read, or the
+   * user was first (`viewChosen`). Until then `useResumeView` may still replace it, so nothing is started for it alone.
    */
   viewSettled: boolean;
+  /** The user chose a workspace or did something in the one on screen in this opening: it becomes the remembered view. */
+  viewChosen: boolean;
   selection: Selection;
   arrangePageId: string | null;
   arrangeSplitIndex: number | null;
@@ -116,8 +118,11 @@ interface UiState {
    * the assistant or a file drop, which never give up what is not saved or applied.
    */
   setWorkspace(workspace: Workspace, by?: "user" | "app"): void;
-  /** Keeps the view on screen from being replaced by the remembered one (`viewSettled`). */
-  settleView(): void;
+  /**
+   * Keeps the view on screen from being replaced by the remembered one (`viewSettled`). `by`: "app" when nothing was
+   * chosen, but there is no remembered view to wait for.
+   */
+  settleView(by?: "user" | "app"): void;
   /** Shows a gap in Fill for the assistant, under the same rule. */
   showGapForAssistant(gap: [string, string]): void;
   setSelection(selection: Selection): void;
@@ -171,6 +176,7 @@ export const useUi = create<UiState>((set) => ({
   // Fill is the default workspace.
   workspace: "fill",
   viewSettled: false,
+  viewChosen: false,
   selection: EMPTY_SELECTION,
   arrangePageId: null,
   arrangeSplitIndex: null,
@@ -191,10 +197,13 @@ export const useUi = create<UiState>((set) => ({
   exportState: NO_EXPORT,
   setWorkspace: (workspace, by = "user") => {
     // Also for the workspace already shown, and for a switch the guard holds back: the user has chosen.
-    if (by === "user") set({ viewSettled: true });
+    if (by === "user") set({ viewSettled: true, viewChosen: true });
     guarded({ workspace, byUser: by === "user" }, () => set({ workspace }));
   },
-  settleView: () => set((s) => (s.viewSettled ? s : { viewSettled: true })),
+  settleView: (by = "user") => set((s) => {
+    const viewChosen = s.viewChosen || by === "user";
+    return s.viewSettled && s.viewChosen === viewChosen ? s : { viewSettled: true, viewChosen };
+  }),
   showGapForAssistant: (gap) =>
     guarded({ workspace: "fill", view: { kind: "gap", gap }, byUser: false }, () => set({ workspace: "fill", activeGap: gap })),
   setSelection: (selection) => set({ selection }),
@@ -234,6 +243,7 @@ export const useUi = create<UiState>((set) => ({
     }
     return {
       viewSettled: false,
+      viewChosen: false,
       selection: EMPTY_SELECTION,
       arrangePageId: null,
       arrangeSplitIndex: null,

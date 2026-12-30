@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { useUi } from "../../src/state/ui.ts";
+import { isUserAction } from "../../src/frame/userAction.ts";
 import { MAX_PROJECT_VIEWS, gapBesideChoice, isProjectViews, isReopenLast, rememberView, restoredGap, sameView, viewFor } from "../../src/frame/resume-model.ts";
 
 test("reopenLast takes only booleans", () => {
@@ -88,7 +89,26 @@ test("a workspace chosen by the user settles the view until the next opening; on
   assert.equal(ui().viewSettled, true, "also the workspace already shown");
   ui().resetProjectState();
   assert.equal(ui().viewSettled, false);
+  assert.equal(ui().viewChosen, false);
+  ui().settleView("app");
+  assert.deepEqual([ui().viewSettled, ui().viewChosen], [true, false], "settled without a choice");
   ui().settleView();
-  assert.equal(ui().viewSettled, true);
+  assert.equal(ui().viewChosen, true, "the user acts after that");
+  ui().settleView("app");
+  assert.equal(ui().viewChosen, true);
   ui().resetProjectState();
+});
+
+test("only what has an effect is an action of the user", () => {
+  const on = (control: boolean) => ({ closest: () => (control ? {} : null) });
+  const event = (type: string, change: object = {}) => ({ type, isTrusted: true, defaultPrevented: false, target: on(true), ...change });
+  assert.equal(isUserAction(event("input")), true);
+  assert.equal(isUserAction(event("pointerdown")), true);
+  assert.equal(isUserAction(event("click")), true);
+  assert.equal(isUserAction(event("click", { target: on(false) })), false, "beside every control");
+  assert.equal(isUserAction(event("pointerdown", { target: null })), false);
+  assert.equal(isUserAction(event("keydown")), false, "a modifier, or a key nothing takes");
+  assert.equal(isUserAction(event("keydown", { defaultPrevented: true })), true, "a shortcut the app took");
+  assert.equal(isUserAction(event("focus")), false);
+  for (const type of ["input", "pointerdown", "click"]) assert.equal(isUserAction(event(type, { isTrusted: false })), false, "made by a script");
 });
