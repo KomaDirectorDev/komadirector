@@ -67,9 +67,13 @@ export function showTypedFields(opening: string, read: ReadTyped): () => void {
 const writesTo = (opening: string, gap: string, field: PromptField, lost: boolean): NotedWrite[] =>
   [...ownWrites].filter((write) => write.lost === lost && write.opening === opening && write.gap === gap && write.unseen[field] !== undefined);
 
+/** Whether `by` matches `now.by` for `field` (`negative` writes do not carry `by` independently). */
+const sameWriter = (field: PromptField, by: string | null | undefined, now: SavedPrompt): boolean =>
+  field !== "text" || (by ?? null) === (now.by ?? null);
+
 /** Takes the text off the page's own write that brought it, if one did. */
 function takeOwn(opening: string, gap: string, field: PromptField, now: SavedPrompt): boolean {
-  const own = writesTo(opening, gap, field, false).find((write) => write.unseen[field] === now[field] && (field !== "text" || write.by === now.by));
+  const own = writesTo(opening, gap, field, false).find((write) => write.unseen[field] === now[field] && sameWriter(field, write.by, now));
   if (own) delete own.unseen[field];
   return own !== undefined;
 }
@@ -118,15 +122,16 @@ function noteGap(opening: string, gap: string, was: SavedPrompt | undefined, now
     if (imported || takeOwn(opening, gap, field, now)) continue;
     const held = heldText(opening, gap, field);
     // The user's own text can also come like this: typed the same, or saved by a request whose answer was lost.
-    const maybeOwn = held?.value === value || writesTo(opening, gap, field, true).some((write) => write.unseen[field] === value);
+    const maybeOwn =
+      (held !== undefined && held.value === value && sameWriter(field, held.by, now)) ||
+      writesTo(opening, gap, field, true).some((write) => write.unseen[field] === value && sameWriter(field, write.by, now));
     const openUse = ui.offeredDrafts.get(gap)?.[field]?.use;
-    // A Put back / Use this text whose answer was lost still has its own pending use open; keep it so its draft is not overwritten.
-    if (
-      maybeOwn &&
-      openUse !== undefined &&
-      openUse.used.text.value === value &&
-      (field !== "text" || (openUse.used.text.by ?? null) === (now.by ?? null))
-    ) {
+    // A pending use whose answer was lost matches this refresh: apply its metadata, and settle+retire if automatic.
+    if (maybeOwn && openUse !== undefined && openUse.used.text.value === value && sameWriter(field, openUse.used.text.by, now)) {
+      if (field === "text" && !held) ui.setDraftMeta(gap, openUse.used.text.meta);
+      if (openUse.automatic && !held) {
+        ui.changeOffers(gap, field, (offers) => afterNewDraft(endUse(offers, openUse.write, true, value), undefined));
+      }
       continue;
     }
     changed.push(field);

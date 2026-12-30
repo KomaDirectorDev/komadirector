@@ -608,7 +608,7 @@ export function FillInspector({
           };
           if (!keepReplaced(replaced, next)) continue;
           const draft: OfferText = { value: next, by, meta };
-          startOfferUse(targetKey, field, { used: { text: draft, draft }, replaced, write });
+          startOfferUse(targetKey, field, { used: { text: draft, draft }, replaced, write, automatic: true });
           startedUses.add(field);
         }
         if (startedUses.size > 0) console.info(`fill: the draft replaces ${[...startedUses].join(" and ")}; Put back is offered`);
