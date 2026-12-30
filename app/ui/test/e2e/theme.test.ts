@@ -4,7 +4,7 @@ import { call } from "@komadirector/core-client";
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, leavePage, openUi, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
 
 const LIGHT_BG = "rgb(244, 244, 245)";
 const DARK_BG = "rgb(27, 27, 30)";
@@ -434,16 +434,17 @@ for (const name of browserNames) {
       });
       let heldOnce = false;
       const settingsUrl = "**/settings";
+      const load = await leavePage(page); // the page before must not send the read that is held
       await page.route(settingsUrl, async (route) => {
         if (route.request().method() === "GET" && !heldOnce) {
           heldOnce = true;
           await getHeld;
         }
-        await route.continue().catch(() => undefined); // page.reload() may abort a pre-reload GET /settings
+        await route.continue();
       });
 
       try {
-        await page.reload();
+        await load();
         await page.getByTestId("settings-button").waitFor();
         await selectTheme(page, "dark");
         await page.waitForFunction((bg) => getComputedStyle(document.body).backgroundColor === bg, DARK_BG);

@@ -7,30 +7,34 @@ import { call } from "@komadirector/core-client";
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectWithCuts, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, leavePage, openUi, projectWithCuts, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
 
 /**
- * Holds the first GET of `url` that the reloaded page sends until `release`; `held()` counts that page's GETs.
- * The page before the reload may still read, such as the settings after `settings.changed`: those
- * reads go through and are not counted.
+ * Leaves the page and holds the first GET of `url` that the page sends after `load`, until `release`; `held()`
+ * counts that page's GETs. The page before could still read, such as the settings after `settings.changed`, so it
+ * is gone before anything is held. `load` ends once the first GET is held: on a slow computer the page can show the
+ * project and an open connection before that request gets here.
  */
-async function holdFirstRead(page: Page, url: RegExp): Promise<{ held: () => number; release: () => void }> {
+async function holdFirstRead(page: Page, url: RegExp): Promise<{ held: () => number; load: () => Promise<void>; release: () => void }> {
   let release = (): void => {};
   const released = new Promise<void>((resolve) => (release = resolve));
-  let reloaded = false;
   let held = 0;
-  page.on("framenavigated", (frame) => {
-    if (frame === page.mainFrame()) reloaded = true;
-  });
+  const loadPage = await leavePage(page);
   await page.route(url, async (route) => {
-    if (reloaded && route.request().method() === "GET" && ++held === 1) {
+    if (route.request().method() === "GET" && ++held === 1) {
       // The core answers now, for the project that is open; only the delivery is late.
       const response = await route.fetch();
       await released;
       await route.fulfill({ response });
     } else await route.continue();
   });
-  return { held: () => held, release };
+  const load = async (): Promise<void> => {
+    await loadPage();
+    for (const deadline = Date.now() + 10_000; held === 0; await page.waitForTimeout(20)) {
+      if (Date.now() > deadline) throw new Error(`the page sent no GET of ${url.source}`);
+    }
+  };
+  return { held: () => held, load, release };
 }
 
 for (const name of browserNames) {
@@ -53,10 +57,10 @@ for (const name of browserNames) {
     });
 
     test("a first read that answers after the project still fills the dock", async () => {
-      const { held, release } = await holdFirstRead(page, /\/assistant$/);
+      const { held, load, release } = await holdFirstRead(page, /\/assistant$/);
       try {
         // Load again with the route in place: every read starts over, as at launch.
-        await page.reload();
+        await load();
         await page.getByTestId("fill-workspace").waitFor();
         await page.getByTestId("core-events").filter({ hasText: /^open$/ }).waitFor();
         await page.getByTestId("assistant-indicator").click();
@@ -74,9 +78,9 @@ for (const name of browserNames) {
       const stored = async () => (await call(env.client.api.GET("/settings"))).values["assistant.mode"];
       for (let i = 0; i < 50 && (await stored()) !== "plan"; i++) await page.waitForTimeout(100);
       assert.equal(await stored(), "plan");
-      const { held, release } = await holdFirstRead(page, /\/settings$/);
+      const { held, load, release } = await holdFirstRead(page, /\/settings$/);
       try {
-        await page.reload();
+        await load();
         await page.getByTestId("project-name").waitFor();
         await page.getByTestId("core-events").filter({ hasText: /^open$/ }).waitFor();
         assert.equal(held(), 1, "the first settings read is still on its way and the later ones joined it");

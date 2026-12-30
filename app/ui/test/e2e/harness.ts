@@ -184,6 +184,21 @@ export async function settleShownGap(env: Env, page: Page, timeoutMs = 30_000): 
   console.log(`settleShownGap: gap classified and no job left after ${Date.now() - started} ms`);
 }
 
+/**
+ * Leaves the app's page for an empty one and returns what loads the app again, as a reload does.
+ *
+ * For tests that count or hold what a page does from its start. During `page.reload()` the old page goes on
+ * reading and opening event streams until the new one replaces it, and on a slow machine the test took those for
+ * the new page's. Listen and add routes between the two steps: only the new page is left to cause anything.
+ */
+export async function leavePage(page: Page): Promise<() => Promise<void>> {
+  const url = page.url();
+  await page.goto("about:blank");
+  return async () => {
+    await page.goto(url);
+  };
+}
+
 /** Workspace tab ids remembered per project in `ui.projectViews`. */
 export type WorkspaceId = "arrange" | "fill" | "timeline";
 

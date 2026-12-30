@@ -11,7 +11,7 @@ import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page, Request } from "playwright-core";
 import { CLOSE_HELD_LOG } from "../../src/frame/leaving.ts";
 import { PROJECT_VIEWS_KEY, isProjectViews, viewFor } from "../../src/frame/resume-model.ts";
-import { BROWSERS, type Env, browserNames, openUi, projectWithCuts, saveOnFailure, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, leavePage, openUi, projectWithCuts, saveOnFailure, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 const coreDir = path.resolve(import.meta.dirname, "../../../../core");
 /** The core's scripted test agent. */
@@ -80,26 +80,19 @@ async function viewSaved(env: Env): Promise<void> {
 async function reloadHolding(page: Page, url: RegExp): Promise<{ heard: (...parts: string[]) => boolean; release: () => void }> {
   let release = (): void => {};
   const released = new Promise<void>((resolve) => (release = resolve));
-  let reloaded = false;
   let reads = 0;
   let answered = false;
   const streams: string[][] = [];
-  // Mark the reload on the main-frame navigation request rather than `framenavigated`:
-  // `framenavigated` can arrive after the new document's first fetch hits `page.route`.
-  page.on("request", (req) => {
-    if (req.isNavigationRequest() && req.frame() === page.mainFrame()) {
-      reloaded = true;
-      streams.length = 0;
-    }
-  });
+  // The old page may still classify its gap, which reads the project and opens an event stream of its own.
+  const load = await leavePage(page);
   page.on("websocket", (socket) => {
-    if (!reloaded || !new URL(socket.url()).pathname.endsWith("/events")) return;
+    if (!new URL(socket.url()).pathname.endsWith("/events")) return;
     const received: string[] = [];
     streams.push(received);
     socket.on("framereceived", ({ payload }) => received.push(String(payload)));
   });
   await page.route(url, async (route) => {
-    if (reloaded && route.request().method() === "GET" && ++reads === 1) {
+    if (route.request().method() === "GET" && ++reads === 1) {
       const response = await route.fetch();
       answered = true;
       await released;
@@ -109,7 +102,7 @@ async function reloadHolding(page: Page, url: RegExp): Promise<{ heard: (...part
   const heard = (...parts: string[]) =>
     streams.length === 2 && streams.every((events) => events.some((event) => parts.every((part) => event.includes(part))));
   try {
-    await page.reload();
+    await load();
     await until(() => answered && heard('"hello"'), "the held answer and the page's event streams");
   } catch (error) {
     await unrouteAndWait(page, release);
