@@ -5,9 +5,10 @@
  * texts shown when the user asked for it.
  */
 import { CoreError } from "@komadirector/core-client";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { Scoped } from "../../core/projectScope.ts";
+import { LEAVE_TIMEOUT_MS } from "../../frame/leaving.ts";
 import { type ProjectView, useGapActions, useOpeningNow, useShownOpening } from "../../core/queries.ts";
 import { type FieldDraft, draftSaved, isUnsaved, stillToSave, typedValue } from "../../state/fieldDraft.ts";
 import { trackProjectEdit, useProjectDraft } from "../../state/projectDrafts.ts";
@@ -17,6 +18,7 @@ import {
 } from "./draftedTexts.ts";
 import { gonePrompts } from "./droppedInputs.ts";
 import { noteOwnWrite, showTypedFields } from "./outsideTexts.ts";
+import { promptWritesOf } from "./promptWrites.ts";
 import { reportDropped } from "./useDroppedWithGap.ts";
 import { type GapPair, type RefusedPrompt, gapEnds, refusedPromptTexts } from "./model.ts";
 
@@ -78,14 +80,6 @@ interface DraftWrite {
   seen: Set<PromptField>;
 }
 
-/** One request that writes a field: `by` is the plugin that drafted it, null for the user. */
-interface FieldSave {
-  value: string;
-  by: string | null;
-  opening: string;
-  done: Promise<unknown>;
-}
-
 /** Typed texts by `keyOf`. */
 type Drafts = Record<string, FieldDraft<string>>;
 
@@ -138,11 +132,13 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
     const recorded = useUi.getState().draftedNegative.get(target.key);
     return recorded && recorded.value === value ? recorded.by : null;
   };
-  /** The last request per field and gap: the next one waits for it, so the core gets them in the order typed. */
-  const saves = useRef(new Map<string, FieldSave>());
+  /** The writes of this opening, also those of an earlier visit to Fill: the core gets them in the order asked. */
+  const writes = useMemo(() => promptWritesOf(opening), [opening]);
+  /** Names this visit to Fill: a write of another one does not show in these fields when it is over. */
+  const visit = useRef(Symbol("visit")).current;
   /** The drafts being written: what the user typed on in the field before the answer is not offered again. */
   const draftWrites = useRef(new Set<DraftWrite>());
-  /** Counts the requests that are over: `saves` alone draws nothing. */
+  /** Counts the requests that are over: `writes` alone draws nothing. */
   const [savesOver, setSavesOver] = useState(0);
 
   /**
@@ -152,15 +148,11 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
   const send = (
     target: GapPair, values: DraftedTexts, by: string | null, onSaved: (answer: Scoped) => void, pick: () => DraftedTexts = () => values,
   ): Promise<void> => {
-    const written = PROMPT_FIELDS.flatMap((field) => (values[field] === undefined ? [] : [{ key: keyOf(target, field), value: values[field] }]));
-    const before = written.flatMap(({ key }) => saves.current.get(key)?.done ?? []);
-    const work = async (): Promise<void> => {
-      if (before.length > 0) {
-        console.info("fill: a prompt waits for the gap's previous one");
-        // Waiting here is invisible to Save, which looks at requests; a refusal is reported to its own caller.
-        const finishWait = trackProjectEdit();
-        await Promise.allSettled(before).finally(finishWait);
-      }
+    // Waiting is invisible to Save, which looks at requests.
+    const waits = PROMPT_FIELDS.some((field) => values[field] !== undefined && writes.last(target.key, field));
+    const finishWait = waits ? trackProjectEdit() : undefined;
+    const done = writes.inTurn({ gap: target.key, texts: values, by, visit }, LEAVE_TIMEOUT_MS, async (writeId) => {
+      finishWait?.();
       const picked = pick();
       if (!hasTexts(picked)) return;
       // The project can show the write before its answer comes: it must not be taken for one from outside (point 21).
@@ -168,7 +160,7 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
       let answer: Scoped;
       try {
         answer = await setPrompt.mutateAsync({
-          opening, after: target.after.id, before: target.before.id, ...picked, ...(picked.text !== undefined && { by }),
+          opening, after: target.after.id, before: target.before.id, writeId, ...picked, ...(picked.text !== undefined && { by }),
         });
       } catch (reason) {
         // Only a refusal says that nothing was written.
@@ -177,17 +169,9 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
       }
       over();
       onSaved(answer);
-    };
-    const done = work();
-    for (const { key, value } of written) {
-      const entry: FieldSave = { value, by, opening, done };
-      saves.current.set(key, entry);
-      const forget = () => {
-        if (saves.current.get(key) === entry) saves.current.delete(key);
-        setSavesOver((n) => n + 1);
-      };
-      done.then(forget, forget);
-    }
+    });
+    const over = () => setSavesOver((n) => n + 1);
+    done.then(over, over);
     return done;
   };
 
@@ -197,8 +181,8 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
     if (!draft || !isUnsaved(draft)) return;
     const { value } = draft;
     // Save and then leaving the field ask for the same text twice: the second joins the first request.
-    const last = saves.current.get(key);
-    if (last && last.value === value && last.by === null && last.opening === opening) {
+    const last = writes.last(target.key, field);
+    if (last && last.value === value && last.by === null && last.visit === visit) {
       await last.done;
       return;
     }
@@ -207,7 +191,7 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
     // this resolves.
     const request = send(target, { [field]: value }, null, (answer) => flushSync(() => change((prev) => {
       // A newer text of the user is queued behind this one and decides what the project ends up with.
-      const newest = saves.current.get(key);
+      const newest = writes.last(target.key, field);
       if (newest && newest.by === null && newest.value !== value) return prev;
       const next = draftSaved(prev[key], value, answer);
       if (next && next === prev[key]) console.info(`fill: the prompt (${field}) was typed on while it was saved; it is still unsaved`);
@@ -327,7 +311,10 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
   // A text of a gap that is gone cannot be saved: the user is told and gets it to copy. One whose save is under
   // way waits for the end of that.
   useEffect(() => {
-    const { keys, inputs } = gonePrompts(drafts, { gaps: allGaps, records: version.project.gaps }, (key) => saves.current.has(key));
+    const { keys, inputs } = gonePrompts(drafts, { gaps: allGaps, records: version.project.gaps }, (key) => {
+      const [field, gap] = key.split(" ") as [PromptField, string];
+      return writes.last(gap, field) !== undefined;
+    });
     if (keys.length === 0) return;
     reportDropped(inputs);
     change((prev) => Object.fromEntries(Object.entries(prev).filter(([key]) => !keys.includes(key))));

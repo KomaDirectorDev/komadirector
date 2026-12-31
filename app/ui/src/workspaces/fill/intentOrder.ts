@@ -97,14 +97,19 @@ export class IntentOrder {
   }
 }
 
-/** Waits until `request` is over, for at most `limitMs`. Its failure is reported to its own caller. */
-async function over(request: Promise<void>, limitMs: number): Promise<void> {
-  console.info("fill: an intent waits for the gap's previous one");
+/** Waits until `request` is over, for at most `limitMs`; true when it is. Its failure is reported to its own caller. */
+export async function overWithin(request: Promise<unknown>, limitMs: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), limitMs)));
   const ended = await Promise.race([request.then(() => undefined, () => undefined), late]);
   clearTimeout(timer);
-  if (ended === "late") console.info(`fill: the gap's previous intent has no answer after ${limitMs} ms; the next one goes on`);
+  return ended !== "late";
+}
+
+/** Waits for the gap's intent before this one, and says so in the log. */
+async function over(request: Promise<void>, limitMs: number): Promise<void> {
+  console.info("fill: an intent waits for the gap's previous one");
+  if (!(await overWithin(request, limitMs))) console.info(`fill: the gap's previous intent has no answer after ${limitMs} ms; the next one goes on`);
 }
 
 let current: { opening: string; order: IntentOrder } | null = null;
