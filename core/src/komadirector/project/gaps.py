@@ -48,7 +48,7 @@ from .model import (
     check_relative,
     retime_items,
 )
-from .store import OpenProject
+from .store import OpenProject, PromptField, PromptWrite
 
 if TYPE_CHECKING:
     from ..runs import RunRecord
@@ -178,11 +178,13 @@ def set_prompt(
     by: str | None = None,
     *,
     negative: str | None = None,
+    write_id: str | None = None,
 ) -> Project:
     """Set the prompt and the negative prompt for gap `(after, before)`, creating the gap if needed.
 
     None keeps what the gap has, so a client that writes one of them never replaces the other with an old
-    value. `by` credits `text` and is used only with it.
+    value. In the project `by` credits `text` and is used only with it. Once saved, the write is noted in
+    `op.prompt_writes` for each field it gave, with `write_id` and `by`, also when the words are the same.
     """
 
     def update(gap: Gap) -> Gap:
@@ -198,6 +200,12 @@ def set_prompt(
         project = _update_gap(op, after, before, update)
     except ValidationError as e:
         raise GapError(str(e)) from e
+    written = PromptWrite(write_id, by, op.revision)
+    fields: tuple[tuple[PromptField, str | None], ...] = (("text", text), ("negative", negative))
+    op.prompt_writes = {
+        **op.prompt_writes,
+        **{(after, before, name): written for name, value in fields if value is not None},
+    }
     # Only which fields were written: a prompt is the user's text and never goes to the log.
     log.debug("gap prompt saved (text: %s, negative: %s)", text is not None, negative is not None)
     return project

@@ -908,6 +908,7 @@ class CoreState:
         op.opening = old.opening
         op.revision = old.revision + 1
         op.incarnation = new_incarnation()
+        op.prompt_writes = old.prompt_writes
         self.proposals.clear()
         with self.lock:
             old_key = self._snapshot.folder_key

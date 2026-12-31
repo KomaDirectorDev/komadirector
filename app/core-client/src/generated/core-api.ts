@@ -2843,7 +2843,7 @@ export type components = {
         GapPromptRequest: {
             /**
              * By
-             * @description Who wrote `text`; null is the user. Used only with `text`
+             * @description Who wrote the given texts; null is the user. The project keeps it only for `text`, `promptWrites` for both
              */
             by?: string | null;
             /**
@@ -2853,6 +2853,11 @@ export type components = {
             negative?: string | null;
             /** Text */
             text?: string | null;
+            /**
+             * Writeid
+             * @description A name the client makes up for this write; `promptWrites` returns it
+             */
+            writeId?: string | null;
         };
         /**
          * GapRoute
@@ -3709,6 +3714,11 @@ export type components = {
             opening: string;
             project: components["schemas"]["Project"];
             /**
+             * Promptwrites
+             * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
+             */
+            promptWrites: components["schemas"]["PromptWriteView"][];
+            /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)
              */
@@ -3746,6 +3756,36 @@ export type components = {
              * @default
              */
             text: string;
+        };
+        /**
+         * PromptWriteView
+         * @description The last write of one prompt field of a gap in this opening.
+         */
+        PromptWriteView: {
+            /** After */
+            after: string;
+            /** Before */
+            before: string;
+            /**
+             * By
+             * @description Who wrote it, as the request said: a plugin, or null for the user or when not known
+             */
+            by: string | null;
+            /**
+             * Field
+             * @enum {string}
+             */
+            field: "text" | "negative";
+            /**
+             * Revision
+             * @description The project revision this write made
+             */
+            revision: number;
+            /**
+             * Writeid
+             * @description The `writeId` of the request that wrote it; null: it gave none
+             */
+            writeId: string | null;
         };
         /** QueueView */
         QueueView: {
@@ -3943,6 +3983,11 @@ export type components = {
              */
             opening: string;
             project: components["schemas"]["Project"];
+            /**
+             * Promptwrites
+             * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
+             */
+            promptWrites: components["schemas"]["PromptWriteView"][];
             /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)
@@ -4177,6 +4222,11 @@ export type components = {
             opening: string;
             project: components["schemas"]["Project"];
             /**
+             * Promptwrites
+             * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
+             */
+            promptWrites: components["schemas"]["PromptWriteView"][];
+            /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)
              */
@@ -4408,6 +4458,11 @@ export type components = {
              */
             opening: string;
             project: components["schemas"]["Project"];
+            /**
+             * Promptwrites
+             * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
+             */
+            promptWrites: components["schemas"]["PromptWriteView"][];
             /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)

@@ -747,8 +747,8 @@ export function useTimelineActions(folder: string) {
           : call(client.api.POST("/timeline/build", { body: { folder }, ...inOpening(opening) })),
       onMutate: started,
       // The answer also lists the edits the rebuild dropped (`droppedEdits`); the cache keeps the project.
-      onSuccess: ({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope }, vars, context) =>
-        doneProject({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope }, vars, context),
+      onSuccess: ({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites }, vars, context) =>
+        doneProject({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites }, vars, context),
     }),
     editItem: useMutation({
       mutationFn: ({ index, opening, ...body }: InOpening<{ index: number } & Omit<Schema<"TimelineItemEditRequest">, "folder">>) =>

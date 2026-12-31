@@ -52,7 +52,9 @@ def create_router(state: CoreState) -> APIRouter:
     @state.operation("gaps.set_gap_prompt")
     def set_gap_prompt(after: str, before: str, body: GapPromptRequest) -> ProjectView:
         with state.project() as op:
-            gap_ops.set_prompt(op, after, before, body.text, body.by, negative=body.negative)
+            gap_ops.set_prompt(
+                op, after, before, body.text, body.by, negative=body.negative, write_id=body.write_id
+            )
             view = project_view(op)
         project_changed(state, "gaps.prompt", opening=op.opening)
         return view

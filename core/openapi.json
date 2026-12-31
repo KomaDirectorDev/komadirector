@@ -9712,7 +9712,7 @@
               }
             ],
             "title": "By",
-            "description": "Who wrote `text`; null is the user. Used only with `text`"
+            "description": "Who wrote the given texts; null is the user. The project keeps it only for `text`, `promptWrites` for both"
           },
           "negative": {
             "anyOf": [
@@ -9725,6 +9725,21 @@
             ],
             "title": "Negative",
             "description": "The negative prompt"
+          },
+          "writeId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9-]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writeid",
+            "description": "A name the client makes up for this write; `promptWrites` returns it"
           }
         },
         "additionalProperties": false,
@@ -11770,6 +11785,14 @@
             "type": "string",
             "title": "Jobscope",
             "description": "The same value as `opening`, under its name for the job list. `GET /jobs` lists only jobs whose `jobScope` matches; a client drops job events of another opening"
+          },
+          "promptWrites": {
+            "items": {
+              "$ref": "#/components/schemas/PromptWriteView"
+            },
+            "type": "array",
+            "title": "Promptwrites",
+            "description": "The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it"
           }
         },
         "additionalProperties": false,
@@ -11785,7 +11808,8 @@
           "opening",
           "session",
           "revision",
-          "jobScope"
+          "jobScope",
+          "promptWrites"
         ],
         "title": "ProjectView",
         "description": "The open project as the API returns it, with its opening and revision."
@@ -11823,6 +11847,67 @@
         ],
         "title": "Prompt",
         "description": "The texts a gap is generated from, written by the user or drafted by a prompt plugin."
+      },
+      "PromptWriteView": {
+        "properties": {
+          "after": {
+            "type": "string",
+            "title": "After"
+          },
+          "before": {
+            "type": "string",
+            "title": "Before"
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "text",
+              "negative"
+            ],
+            "title": "Field"
+          },
+          "writeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writeid",
+            "description": "The `writeId` of the request that wrote it; null: it gave none"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By",
+            "description": "Who wrote it, as the request said: a plugin, or null for the user or when not known"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision",
+            "description": "The project revision this write made"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "after",
+          "before",
+          "field",
+          "writeId",
+          "by",
+          "revision"
+        ],
+        "title": "PromptWriteView",
+        "description": "The last write of one prompt field of a gap in this opening."
       },
       "QueueView": {
         "properties": {
@@ -12320,6 +12405,14 @@
             "title": "Jobscope",
             "description": "The same value as `opening`, under its name for the job list. `GET /jobs` lists only jobs whose `jobScope` matches; a client drops job events of another opening"
           },
+          "promptWrites": {
+            "items": {
+              "$ref": "#/components/schemas/PromptWriteView"
+            },
+            "type": "array",
+            "title": "Promptwrites",
+            "description": "The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it"
+          },
           "warning": {
             "anyOf": [
               {
@@ -12353,6 +12446,7 @@
           "session",
           "revision",
           "jobScope",
+          "promptWrites",
           "warning",
           "unsavedResults"
         ],
@@ -12814,6 +12908,14 @@
             "title": "Jobscope",
             "description": "The same value as `opening`, under its name for the job list. `GET /jobs` lists only jobs whose `jobScope` matches; a client drops job events of another opening"
           },
+          "promptWrites": {
+            "items": {
+              "$ref": "#/components/schemas/PromptWriteView"
+            },
+            "type": "array",
+            "title": "Promptwrites",
+            "description": "The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it"
+          },
           "droppedEdits": {
             "items": {
               "$ref": "#/components/schemas/DroppedTimelineEdit"
@@ -12837,6 +12939,7 @@
           "session",
           "revision",
           "jobScope",
+          "promptWrites",
           "droppedEdits"
         ],
         "title": "TimelineBuildView"
@@ -13337,6 +13440,14 @@
             "title": "Jobscope",
             "description": "The same value as `opening`, under its name for the job list. `GET /jobs` lists only jobs whose `jobScope` matches; a client drops job events of another opening"
           },
+          "promptWrites": {
+            "items": {
+              "$ref": "#/components/schemas/PromptWriteView"
+            },
+            "type": "array",
+            "title": "Promptwrites",
+            "description": "The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it"
+          },
           "warning": {
             "anyOf": [
               {
@@ -13364,6 +13475,7 @@
           "session",
           "revision",
           "jobScope",
+          "promptWrites",
           "warning"
         ],
         "title": "UntitledCreateView",
