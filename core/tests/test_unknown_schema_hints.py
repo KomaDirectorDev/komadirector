@@ -298,8 +298,10 @@ def test_undescribed_process_plugin_is_external_until_described() -> None:
 
 @pytest.mark.parametrize("bad_root", [None, [], False, [{"x-komadirector": "env-var"}]])
 def test_non_object_schema_root_counts_as_external_for_process_and_native(bad_root: Any) -> None:
-    """non-object schema roots count as external instead of collapsing to an empty schema."""
-    proc = _make_external_plugin("process", "generate.bad-root-proc", bad_root)
+    """non-object schema roots count as external; a process plugin with one is not described at all."""
+    proc = _make_external_plugin("process", "generate.bad-root-proc", bad_root, describe=False)
+    with pytest.raises(PluginUnavailableError):
+        proc.describe()
     assert _decisions_for(proc)[("auto", False)] == "ask"
     assert _decisions_for(proc)[("auto", True)] == "ask"
 

@@ -854,6 +854,8 @@ MAX_SCHEMA_DEPTH = 64
 MAX_SCHEMA_CONTAINERS = 10_000
 """How many objects and lists a settings schema may hold, counted as they are written out as JSON."""
 
+NO_SETTINGS_HINT = 'a plugin without settings sends {"type": "object", "properties": {}}'
+
 
 def schema_problem(schema: object) -> str | None:
     """Say why the core cannot use a settings schema, in words that quote nothing of it.
@@ -864,6 +866,14 @@ def schema_problem(schema: object) -> str | None:
     Returns:
         The rest of a sentence that starts with "the settings schema", or None when it can be used.
     """
+    if not isinstance(schema, dict):
+        return f"is not a JSON object ({NO_SETTINGS_HINT})"
+    properties = schema.get("properties", {})
+    if not isinstance(properties, dict) or not all(isinstance(p, dict) for p in properties.values()):
+        return 'has "properties" that are not an object with a schema for each setting'
+    required = schema.get("required", [])
+    if not isinstance(required, (list, tuple)) or not all(isinstance(name, str) for name in required):
+        return 'has a "required" that is not a list of setting names'
     count = 0
     stack: list[tuple[object, int]] = [(schema, 1)]
     while stack:

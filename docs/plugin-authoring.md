@@ -462,6 +462,7 @@ Point the core at the server with `<config_dir>/plugins/my-remote.plugin.json`:
   - **v1:** `POST /jobs` sends JSON with base64-encoded `files`; `GET /jobs/{id}` returns base64 `result.files`.
   - **v2:** `POST /jobs` sends `multipart/form-data` (JSON `payload` field + streamed `files` parts); `GET /jobs/{id}` returns metadata with relative `/jobs/{id}/outputs/{i}` URLs downloaded via `GET /jobs/{id}/outputs/{i}` (streamed, confined to the job output folder, protected by the same Bearer token).
 - **Routes:** `GET /describe`, `GET /health`, `POST /validate`, `POST /jobs`, `GET /jobs/{id}`, `GET /jobs/{id}/outputs/{i}`, `POST /jobs/{id}/cancel`, `DELETE /jobs/{id}` (defers folder deletion until active downloads close).
+- **Without settings:** a description must have a `settingsSchema` that is a JSON object. A plugin without settings sends `{"type": "object", "properties": {}}` (`create_plugin_server` and the process host do this for you); with a missing or unusable schema the plugin is unavailable, and its reason says what is wrong.
 
 ---
 

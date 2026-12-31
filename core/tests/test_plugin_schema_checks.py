@@ -303,3 +303,71 @@ def test_a_description_without_its_parts_takes_only_its_own_plugin_away() -> Non
         assert set(shown) == {"generate.good", "generate.odd"}
         assert "author" in shown["generate.odd"]["unavailableReason"]
         assert shown["generate.odd"]["version"] == "unknown"
+
+
+# ------------------------------------------------------------------ not a schema the core can use
+
+NOT_AN_OBJECT = "not a JSON object"
+UNUSABLE: dict[str, tuple[Any, str]] = {
+    "null": (None, NOT_AN_OBJECT),
+    "list": ([{"title": MARK}], NOT_AN_OBJECT),
+    "text": (MARK, NOT_AN_OBJECT),
+    "properties are a list": ({"properties": [MARK]}, '"properties"'),
+    "a setting is no object": ({"properties": {MARK: True}}, '"properties"'),
+    "required is no list": ({"properties": {}, "required": MARK}, '"required"'),
+    "required holds an object": ({"properties": {}, "required": [{MARK: 1}]}, '"required"'),
+}
+NO_FORM: dict[str, tuple[Any, str]] = {
+    "name": ({"properties": {f"{MARK}-a": {"type": "string"}}}, "letters, digits and _"),
+    "name of pydantic": ({"properties": {"model_config": {"title": MARK}}}, "turned into a form"),
+}
+
+
+@pytest.mark.parametrize("what", UNUSABLE)
+def test_a_plugin_object_without_a_usable_schema_is_a_load_problem(what: str, quiet: None) -> None:
+    schema, says = UNUSABLE[what]
+    with listed(in_process(schema)) as (client, _):
+        assert set(views(client)) == {"generate.good"}
+        (problem,) = client.get("/plugins").json()["problems"]
+        assert says in problem["error"] and MARK not in problem["error"]
+
+
+@pytest.mark.parametrize("runner", ["process", "remote"])
+@pytest.mark.parametrize("what", [*UNUSABLE, *NO_FORM, "missing"])
+def test_a_plugin_elsewhere_without_a_usable_schema_is_unavailable(
+    runner: str, what: str, quiet: None
+) -> None:
+    """Not healthy with an empty form. It is read again on the next use, so an update repairs it."""
+    schema, says = {**UNUSABLE, **NO_FORM, "missing": (None, "no settingsSchema")}[what]
+    described = description(schema)
+    if what == "missing":
+        del described["settingsSchema"]
+    plugin = external(runner, described)
+    with listed(plugin) as (client, _):
+        health = client.get("/plugins/generate.odd/health").json()
+        assert health["status"] == "unavailable"
+        shown = views(client)
+        reason = shown["generate.odd"]["unavailableReason"]
+        assert reason == health["message"]
+        assert says in reason and "author" in reason and MARK not in reason
+        if says == NOT_AN_OBJECT or what == "missing":
+            assert '{"type": "object", "properties": {}}' in reason  # what to send instead
+        assert plugin_reaches_outside(plugin)
+        with pytest.raises(pl.PluginUnavailableError):
+            plugin.check_settings({})
+        described["settingsSchema"] = {"type": "object", "properties": {"steps": {"default": 1}}}
+        assert plugin.try_describe()
+        after = views(client)["generate.odd"]
+        assert (after["unavailableReason"], after["defaultSettings"]) == (None, {"steps": 1})
+
+
+def test_a_real_process_without_a_usable_schema_says_so(tmp_path: Path) -> None:
+    (tmp_path / "_odd.py").write_text(PROCESS.replace("SCHEMA", "None"), encoding="utf-8")
+    manifest = tmp_path / "odd.plugin.json"
+    manifest.write_text(json.dumps({"id": "generate.odd", "runner": "process", "target": "_odd.py:Plugin"}))
+    plugin = load_manifest(manifest)
+    try:
+        assert not plugin.is_described
+        assert NOT_AN_OBJECT in (plugin.unavailable_reason or "")
+    finally:
+        plugin.close()

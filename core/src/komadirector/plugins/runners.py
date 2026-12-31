@@ -58,6 +58,7 @@ from .contract import (
     ASK_THE_AUTHOR,
     DEFAULT_RESOURCE,
     ID_PATTERN,
+    NO_SETTINGS_HINT,
     USES_SEED_DEFAULT,
     Cancelled,
     EnvVarName,
@@ -325,12 +326,11 @@ class ExternalSettings(BaseModel):
 
 
 def settings_model(plugin_id: str, schema: dict[str, Any]) -> type[ExternalSettings]:
+    """The settings model of a plugin elsewhere, from a schema `_settings_form` found usable."""
     properties = schema.get("properties") or {}
     required = set(schema.get("required") or [])
     fields: dict[str, Any] = {}
     for name, prop in properties.items():
-        if not name.isidentifier() or name.startswith("_"):
-            raise ValueError(f"{plugin_id}: setting name {name!r} is not usable")
         if name in required or "default" not in prop:
             fields[name] = (JsonValue, ...)
         else:
@@ -343,6 +343,26 @@ def settings_model(plugin_id: str, schema: dict[str, Any]) -> type[ExternalSetti
 
 
 # ------------------------------------------------------------------ the shared proxy
+
+
+def _settings_form(plugin_id: str, desc: dict[str, Any]) -> tuple[type[ExternalSettings] | None, str]:
+    """The settings model for a plugin's description, or None and what is wrong, quoting nothing of it."""
+    if "settingsSchema" not in desc:
+        return None, f"description has no settingsSchema ({NO_SETTINGS_HINT})"
+    schema = desc["settingsSchema"]
+    if (problem := schema_problem(schema)) is not None:
+        return None, f"settings schema {problem}"
+    if any(not name.isidentifier() or name.startswith("_") for name in schema.get("properties", {})):
+        return (
+            None,
+            "settings schema has a setting name that is not a letter followed by letters, digits and _",
+        )
+    try:
+        return settings_model(plugin_id, schema), ""
+    except Exception as e:  # a name pydantic keeps for itself, for example
+        kind = logs.describe_error(e)
+        log.warning("plugin %s: no form can be made of its settings schema (%s)", plugin_id, kind)
+        return None, f"settings schema cannot be turned into a form ({kind})"
 
 
 class ExternalPlugin:
@@ -510,15 +530,15 @@ class ExternalPlugin:
                 self.unavailable_reason = reason
                 raise PluginUnavailableError(reason)
             raw_schema = desc.get("settingsSchema")
-            if (problem := schema_problem(raw_schema)) is not None:
-                reason = f"the plugin's settings schema {problem}; {ASK_THE_AUTHOR}"
+            model, problem = _settings_form(self.id, desc)
+            if model is None:
+                reason = f"the plugin's {problem}; {ASK_THE_AUTHOR}"
                 self.unavailable_reason = reason
-                log.warning("plugin %s cannot be used: its settings schema %s", self.id, problem)
+                log.warning("plugin %s cannot be used: its %s", self.id, problem)
                 raise PluginUnavailableError(reason)
             self._wire_version = negotiated
             self._raw_settings_schema = raw_schema
-            schema_for_model = raw_schema if isinstance(raw_schema, dict) else {}
-            self._settings_model = settings_model(self.id, schema_for_model)
+            self._settings_model = model
             self._description = desc
             self._outdated = False
             self.unavailable_reason = None

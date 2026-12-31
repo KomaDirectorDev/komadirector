@@ -95,7 +95,7 @@ def _inspect_schema(schema: Any) -> tuple[bool, tuple[str, ...], bool]:
         targeted by a `$ref`. A schema the core cannot use (`schema_problem`) counts as malformed and
         is not walked.
     """
-    if not isinstance(schema, dict) or schema_problem(schema) is not None:
+    if schema_problem(schema) is not None:
         return False, (), True
     nodes, unresolved = _schema_nodes(schema)
     unknown = {
