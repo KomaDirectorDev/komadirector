@@ -63,9 +63,9 @@ log = logging.getLogger(__name__)
 def _require_editable(state: CoreState, plugin_id: str) -> pl.WorkflowEditable:
     plugin = state.plugins.get(plugin_id)
     if plugin is None:
-        raise PluginNotFoundError(f"no plugin {plugin_id!r}")
+        raise PluginNotFoundError(f"no plugin {outside(plugin_id)}")
     if not pl.is_workflow_editable(plugin):
-        raise pl.WorkflowEditError(f"plugin {plugin_id!r} does not support workflow editing")
+        raise pl.WorkflowEditError(f"plugin {outside(plugin_id)} does not support workflow editing")
     return cast(pl.WorkflowEditable, plugin)
 
 
@@ -92,11 +92,11 @@ def _pid(plugin: object) -> str:
 def _require_writable(state: CoreState, plugin: pl.WorkflowEditable) -> None:
     """Editing is opt-in: the provider must compare and write atomically. Refused before dispatch."""
     if not pl.supports_conditional_write(plugin):
-        log.info("workflow edit refused: plugin %s has no conditional writes", _pid(plugin))
+        log.info("workflow edit refused: plugin %s has no conditional writes", outside(_pid(plugin)))
         state.release_grant()
         raise pl.WorkflowEditError(
-            f"plugin {_pid(plugin)!r} can be read and run, but not edited: it cannot compare and write "
-            "a workflow atomically"
+            f"plugin {outside(_pid(plugin))} can be read and run, but not edited: it cannot compare "
+            "and write a workflow atomically"
         )
 
 
@@ -143,7 +143,7 @@ def _reconcile(state: CoreState, plugin: object, pack_id: str, folder: Path | No
         log.warning("workflow edit of %s refused: an earlier write's outcome is still unknown", pack)
         state.release_grant()
         raise pl.WorkflowTargetFencedError(
-            f"edits of {pack} wait until {entry.plugin_id!r} confirms what became of an earlier "
+            f"edits of {pack} wait until {outside(entry.plugin_id)} confirms what became of an earlier "
             f"{entry.action}; try again later ({e})"
         ) from None
     written = outcome.result
@@ -169,7 +169,7 @@ def _reconcile(state: CoreState, plugin: object, pack_id: str, folder: Path | No
         state.release_grant()
         about = f"for pack {outside(written.plugin_id)}" if written is not None else "without a result"
         raise pl.WorkflowTargetFencedError(
-            f"edits of {pack} wait: {entry.plugin_id!r} answered {outcome.status} {about} when asked "
+            f"edits of {pack} wait: {outside(entry.plugin_id)} answered {outcome.status} {about} when asked "
             f"about an earlier {entry.action} of {pack}; its outcome is still unknown"
         )
     if committed:
@@ -457,10 +457,12 @@ def create_router(state: CoreState) -> APIRouter:
             proposal_id = staged.proposal_id
             if body.new_pack:
                 # the id is the provider's word, not a registered plugin's: never in a default log line
-                log.info("new workflow pack validated and staged by %s", plugin_id)
-                log.debug("new workflow pack from %s: its mapping names %s", plugin_id, outside(target_id))
+                log.info("new workflow pack validated and staged by %s", outside(plugin_id))
+                log.debug(
+                    "new workflow pack from %s: its mapping names %s", outside(plugin_id), outside(target_id)
+                )
             else:
-                log.info("workflow edit of %s validated and staged", plugin_id)
+                log.info("workflow edit of %s validated and staged", outside(plugin_id))
         return WorkflowStageView(
             ok=result.ok,
             proposal_id=proposal_id,
@@ -501,11 +503,13 @@ def create_router(state: CoreState) -> APIRouter:
             mapped_id = proposal.mapping.get("id")
             if mapped_id is not None and mapped_id != plugin_id:
                 # the approval covers this pack; an edit that renames it would write another one.
-                log.info("workflow edit of %s refused: its mapping names another pack", plugin_id)
-                log.debug("workflow edit of %s: its mapping names pack %s", plugin_id, outside(mapped_id))
+                log.info("workflow edit of %s refused: its mapping names another pack", outside(plugin_id))
+                log.debug(
+                    "workflow edit of %s: its mapping names pack %s", outside(plugin_id), outside(mapped_id)
+                )
                 raise pl.WorkflowEditError(
-                    f"the validated mapping names pack {outside(mapped_id)}, not {plugin_id!r}; an edit "
-                    "keeps its pack id (create a new pack instead)"
+                    f"the validated mapping names pack {outside(mapped_id)}, not {outside(plugin_id)}; "
+                    "an edit keeps its pack id (create a new pack instead)"
                 )
         except pl.WorkflowEditError:
             state.release_grant()
@@ -529,7 +533,7 @@ def create_router(state: CoreState) -> APIRouter:
             ),
         )
         untrusted = _trust_written(state, plugin, written)
-        log.info("workflow edit applied to %s", written.plugin_id)
+        log.info("workflow edit applied to %s", outside(written.plugin_id))
         written = _refresh(state, plugin, folder, written)
         _note(state, request, written, [*proposal.diff.lines, *untrusted])
         return written
@@ -550,7 +554,7 @@ def create_router(state: CoreState) -> APIRouter:
             log.info("workflow create refused: the requested provider is not the one that validated it")
             state.release_grant()
             raise pl.WorkflowEditError(
-                f"proposal {body.proposal_id!r} was validated by {provider_id!r}, not "
+                f"proposal {body.proposal_id!r} was validated by {outside(provider_id)}, not "
                 f"{outside(body.provider_plugin_id)}; validate it with that plugin"
             )
         with _selected(state, provider_id, write=True) as (provider, folder, opening):
@@ -644,7 +648,7 @@ def create_router(state: CoreState) -> APIRouter:
                 folder, body.revision_id, expected=expected, operation_key=key
             ),
         )
-        log.info("workflow pack %s reverted", written.plugin_id)
+        log.info("workflow pack %s reverted", outside(written.plugin_id))
         written = _refresh(state, plugin, folder, written)
         if written.deactivated:
             diff = [f"Reverted {plugin_id} to base pack (project override deactivated)"]
@@ -669,9 +673,9 @@ def create_router(state: CoreState) -> APIRouter:
                 and registry.base_get(plugin_id) is not None
             )
         if entry is None:
-            raise PluginNotFoundError(f"no plugin {plugin_id!r}")
+            raise PluginNotFoundError(f"no plugin {outside(plugin_id)}")
         if not pl.is_workflow_editable(entry.plugin):
-            raise pl.WorkflowEditError(f"plugin {plugin_id!r} has no workflow pack to inspect")
+            raise pl.WorkflowEditError(f"plugin {outside(plugin_id)} has no workflow pack to inspect")
         editable = cast(pl.WorkflowEditable, entry.plugin)
         safety = editable.check_workflow_safety()
         is_project = entry.source is pl.Source.PROJECT
@@ -698,22 +702,22 @@ def create_router(state: CoreState) -> APIRouter:
             registry = state.plugins
             entry = registry.get_entry(plugin_id)
             if entry is None:
-                raise PluginNotFoundError(f"no plugin {plugin_id!r}")
+                raise PluginNotFoundError(f"no plugin {outside(plugin_id)}")
             overrides_base = entry.source is pl.Source.PROJECT and registry.base_get(plugin_id) is not None
         if not pl.is_workflow_editable(entry.plugin):
-            raise pl.WorkflowEditError(f"plugin {plugin_id!r} has no workflow pack to trust")
+            raise pl.WorkflowEditError(f"plugin {outside(plugin_id)} has no workflow pack to trust")
         editable = cast(pl.WorkflowEditable, entry.plugin)
         safety = editable.check_workflow_safety()
         if not safety.ok:
             raise pl.WorkflowEditError(
-                f"cannot trust {plugin_id!r}: blocked nodes present: {_blocked(safety.blocked_nodes)}"
+                f"cannot trust {outside(plugin_id)}: blocked nodes present: {_blocked(safety.blocked_nodes)}"
             )
         if body.workflow_hash != safety.workflow_hash or body.mapping_hash != safety.mapping_hash:
             raise pl.WorkflowEditError(
-                f"hashes for {plugin_id!r} changed since inspection; inspect again before confirming"
+                f"hashes for {outside(plugin_id)} changed since inspection; inspect again before confirming"
             )
         state.trust.trust(plugin_id, safety.workflow_hash, safety.mapping_hash)
-        log.info("workflow pack of %s trusted", plugin_id)
+        log.info("workflow pack of %s trusted", outside(plugin_id))
         state._publish_plugins_changed([plugin_id])
         return ProjectPluginTrustView(
             plugin_id=plugin_id,

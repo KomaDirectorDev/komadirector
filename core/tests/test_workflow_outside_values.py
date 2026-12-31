@@ -206,3 +206,98 @@ def test_a_refused_trust_shows_the_packs_node_names_escaped_and_cut(
         message = refusal(named(core).client.post(f"/plugins/{plugin.id}/trust", json=body), limit=1000)
     assert READABLE in message and "may run code" in message
     assert "'Node0'" in message and "more" in message
+
+
+FILLER = "a" * 200
+"""Every id below is a valid plugin id (they have no length limit) that must not be shown whole."""
+
+
+def assert_cut(response: Any, status: int, kind: str) -> str:
+    """The message of an error of this status and type, which names an id but never all of it."""
+    assert (response.status_code, error_type(response)) == (status, kind), response.text
+    assert set(response.json()["error"]) == {"type", "message"}
+    message = str(response.json()["error"]["message"])
+    assert_safe(message)
+    assert "generate.a" in message and FILLER not in message
+    return message
+
+
+def test_a_long_provider_id_is_cut_in_logs_and_errors(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    provider = FakeWorkflowPlugin(f"generate.{FILLER}")
+    other = FakeWorkflowPlugin(f"generate.{FILLER}-other")
+    caplog.set_level("DEBUG")
+    with make_core(tmp_path, provider, other) as core:
+        named(core)
+        mapping = {"id": "generate.new-pack", "role": "generate"}
+        new = core.validate(provider.id, [], mapping=mapping, newPack=True).json()
+        hashes = {"workflowHash": new["workflowHash"], "mappingHash": new["mappingHash"]}
+        validated = [line for line in route_lines(caplog) if line.startswith("new workflow pack")]
+        assert len(validated) == 2  # the INFO line and its debug line
+        assert not [line for line in validated if FILLER in line]
+
+        body = hashes | {"proposalId": new["proposalId"], "packId": "generate.new-pack", "role": "generate"}
+        refused = core.client.post("/workflows", json=body | {"providerPluginId": other.id})
+        assert "was validated by" in assert_cut(refused, 400, "WorkflowEditError")
+
+        # Another plugin's proposal, a renamed pack, and the lines of a write, a revert and a trust.
+        staged = core.staged(provider.id)
+        refused = core.apply(other.id, staged)
+        assert "was staged for" in assert_cut(refused, 400, "WorkflowEditError")
+        renamed = core.validate(provider.id, mapping=mapping).json()
+        refused = core.apply(provider.id, renamed)
+        assert "keeps its pack id" in assert_cut(refused, 400, "WorkflowEditError")
+        assert core.apply(provider.id, staged).status_code == 200
+        assert core.client.post(f"/plugins/{provider.id}/workflow/revert", json={}).status_code == 200
+        trust = f"/plugins/{provider.id}/trust"
+        assert_cut(
+            core.client.post(trust, json={"workflowHash": "w", "mappingHash": "m"}), 400, "WorkflowEditError"
+        )
+        view = core.client.get(trust).json()
+        seen = {"workflowHash": view["workflowHash"], "mappingHash": view["mappingHash"]}
+        assert core.client.post(trust, json=seen).status_code == 200
+
+        provider.conditional = False
+        assert "not edited" in assert_cut(core.validate(provider.id), 400, "WorkflowEditError")
+
+        with pytest.raises(pl.WorkflowEditError) as changed:
+            core.state.proposals.peek(
+                new["proposalId"],
+                workflow_hash=new["workflowHash"],
+                mapping_hash=new["mappingHash"],
+                project_folder=core.folder,
+                provider=other,
+            )
+        assert "changed since proposal" in str(changed.value) and FILLER not in str(changed.value)
+    lines = route_lines(caplog)
+    for part in ("applied to", "reverted", "trusted", "names another pack", "no conditional writes"):
+        assert [line for line in lines if part in line and "generate.a" in line], part
+    assert not [line for line in lines if FILLER in line]
+
+
+def test_a_long_id_of_a_plugin_without_a_workflow_is_cut(tmp_path: Path) -> None:
+    plugin = FakeWorkflowPlugin(f"generate.{FILLER}")
+    plugin.supports_workflow_edit = lambda: False  # type: ignore[attr-defined]
+    seen = {"workflowHash": "w", "mappingHash": "m"}
+    with make_core(tmp_path, plugin) as core:
+        client = named(core).client
+        for response in (
+            client.get(f"/plugins/{plugin.id}/workflow"),
+            client.get(f"/plugins/{plugin.id}/trust"),
+            client.post(f"/plugins/{plugin.id}/trust", json=seen),
+        ):
+            assert_cut(response, 400, "WorkflowEditError")
+
+
+def test_an_unknown_plugin_id_in_the_url_is_cut_in_the_404(tmp_path: Path) -> None:
+    url = f"/plugins/generate.{FILLER}"
+    seen = {"workflowHash": "w", "mappingHash": "m"}
+    with make_core(tmp_path, FakeWorkflowPlugin("generate.local-graph")) as core:
+        client = named(core).client
+        for response in (
+            client.get(f"{url}/workflow"),
+            client.get(f"{url}/trust"),
+            client.post(f"{url}/trust", json=seen),
+        ):
+            assert "no plugin 'generate.a" in assert_cut(response, 404, "PluginNotFoundError")

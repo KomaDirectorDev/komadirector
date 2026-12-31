@@ -219,7 +219,8 @@ class WorkflowProposalStore:
                 raise WorkflowEditError("staged workflow proposal belongs to a different project")
             if expected_plugin_id is not None and item.plugin_id != expected_plugin_id:
                 raise WorkflowEditError(
-                    f"proposal {proposal_id!r} was staged for {item.plugin_id!r}, not {expected_plugin_id!r}"
+                    f"proposal {proposal_id!r} was staged for {outside(item.plugin_id)}, "
+                    f"not {outside(expected_plugin_id)}"
                 )
             if expected_pack_id is not None and item.target_pack_id != expected_pack_id:
                 raise WorkflowEditError(
@@ -238,7 +239,7 @@ class WorkflowProposalStore:
             if provider is not None and item.provider is not provider:
                 log.info("workflow proposal refused: another plugin instance would write it")
                 raise WorkflowEditError(
-                    f"plugin {item.plugin_id!r} changed since proposal {proposal_id!r} was validated; "
+                    f"plugin {outside(item.plugin_id)} changed since proposal {proposal_id!r} was validated; "
                     "validate the edit again"
                 )
             return item
