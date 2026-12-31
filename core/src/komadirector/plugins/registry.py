@@ -30,7 +30,7 @@ from pathlib import Path
 from types import ModuleType
 
 from .contract import Plugin, PluginContractError, Role, check_plugin
-from .describe import settings_schema, warn_unknown_schema_extensions
+from .describe import settings_schema, unknown_schema_extensions, warn_unknown_schema_extensions
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +107,8 @@ class Published:
 
 @dataclass
 class PluginRegistry:
+    """The plugins the core knows, by id, those of the open project before the others."""
+
     _plugins: dict[str, Registered] = field(default_factory=dict)
     _base_problems: list[LoadProblem] = field(default_factory=list, repr=False)
     _project_plugins: dict[str, Registered] = field(default_factory=dict, init=False, repr=False)
@@ -116,6 +118,8 @@ class PluginRegistry:
         default_factory=list, init=False, repr=False
     )
     _use_project_entry_points: bool = field(default=False, init=False, repr=False)
+    _hints_seen: set[tuple[str, tuple[str, ...]]] = field(default_factory=set, init=False, repr=False)
+    """The plugin ids and unknown schema hints that were looked at (`_warn_of_hints`)."""
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
 
     # -------------------------------------------------------------- queries
@@ -184,8 +188,29 @@ class PluginRegistry:
                 )
                 return
             self._plugins[plugin.id] = Registered(plugin, source, origin)
-            if getattr(plugin, "runner", None) is None:
-                warn_unknown_schema_extensions(plugin.id, settings_schema(plugin))
+            self._warn_of_hints(plugin)
+
+    def _warn_of_hints(self, plugin: Plugin) -> None:
+        """Log the unknown schema hints of a plugin object in this process, once for each set of them.
+
+        Project plugins are made anew at every reload. A process or remote plugin warns itself, each time
+        it is described.
+        """
+        from .runners import ExternalPlugin  # imported here so plugin processes stay light
+
+        if isinstance(plugin, ExternalPlugin):
+            return
+        try:
+            schema = settings_schema(plugin)
+            hints = (plugin.id, unknown_schema_extensions(schema))
+        except Exception as e:  # its schema could be made a moment ago (`check_plugin`)
+            log.warning("plugin %s: its settings schema cannot be read (%s)", plugin.id, type(e).__name__)
+            return
+        with self._lock:
+            if hints in self._hints_seen:
+                return
+            self._hints_seen.add(hints)
+        warn_unknown_schema_extensions(plugin.id, schema)
 
     def add_provided(self, provided: object, source: Source, origin: str) -> None:
         """Register whatever a source provides (see module docstring)."""
@@ -319,8 +344,6 @@ class PluginRegistry:
                         )
                         continue
                     new_plugins[plugin.id] = Registered(plugin, Source.PROJECT, origin)
-                    if getattr(plugin, "runner", None) is None:
-                        warn_unknown_schema_extensions(plugin.id, settings_schema(plugin))
 
         for origin, loader in loaders:
             try:
@@ -375,6 +398,8 @@ class PluginRegistry:
                 or old_plugins[pid].plugin is not new_plugins[pid].plugin
             )
         )
+        for r in new_plugins.values():
+            self._warn_of_hints(r.plugin)
         if changed_ids or new_problems:
             log.info("project plugins loaded: %s", ", ".join(sorted(new_plugins)) or "none")
         for problem in new_problems:
@@ -421,6 +446,7 @@ class PluginRegistry:
         plugin = check_plugin(obj)
         with self._lock:
             self._project_plugins[plugin.id] = Registered(plugin, Source.PROJECT, origin)
+        self._warn_of_hints(plugin)
         return plugin
 
     def unregister_project_plugin(self, plugin_id: str) -> bool:

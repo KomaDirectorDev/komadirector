@@ -371,3 +371,65 @@ def test_a_real_process_without_a_usable_schema_says_so(tmp_path: Path) -> None:
         assert NOT_AN_OBJECT in (plugin.unavailable_reason or "")
     finally:
         plugin.close()
+
+
+# ------------------------------------------------------------------ the warning about unknown hints
+
+
+def hinted(*keys: str) -> dict[str, Any]:
+    return {"type": "object", "properties": {"s": {"type": "string", **dict.fromkeys(keys, MARK)}}}
+
+
+def hint_warnings(caplog: pytest.LogCaptureFixture) -> int:
+    """How many warnings about unknown hints there were since the last look."""
+    found = sum("unknown extension hint" in r.getMessage() for r in caplog.records)
+    caplog.clear()
+    return found
+
+
+def test_every_way_to_register_a_plugin_object_warns_once(caplog: pytest.LogCaptureFixture) -> None:
+    registry = pl.PluginRegistry()
+    stated = in_process(hinted("x-a"), "generate.stated")
+    stated.runner = "in_process"
+    registry.add(stated, pl.Source.BUILTIN, "test")
+    assert hint_warnings(caplog) == 1
+    for _ in range(2):
+        registry.register_project_plugin(in_process(hinted("x-a"), "generate.single"), origin="test")
+    assert hint_warnings(caplog) == 1
+
+
+def test_reloads_warn_again_only_for_other_hints(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    registry, keys = pl.PluginRegistry(), ["x-a"]
+    registry.register_project_loader(lambda folder: in_process(hinted(*keys)))
+    registry.discard_staged(registry.load_project(tmp_path))
+    assert hint_warnings(caplog) == 0  # never published
+    registry.set_project(tmp_path)
+    registry.reload_project()
+    registry.reload_project()
+    assert hint_warnings(caplog) == 1
+    keys.append("x-b")
+    registry.reload_project()
+    registry.reload_project()
+    assert hint_warnings(caplog) == 1
+
+
+def test_a_plugin_elsewhere_warns_once_when_it_is_registered(caplog: pytest.LogCaptureFixture) -> None:
+    plugin = external("process", description(hinted("x-a")))
+    plugin.describe()
+    pl.PluginRegistry().add(plugin, pl.Source.FOLDER, "test")
+    assert hint_warnings(caplog) == 1
+
+
+def test_a_schema_that_fails_right_after_the_check_does_not_stop_the_registration(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    calls: list[int] = []
+
+    def schema() -> Any:
+        calls.append(1)
+        return hinted() if len(calls) == 1 else broken()
+
+    registry = pl.PluginRegistry()
+    registry.add(in_process(schema), pl.Source.BUILTIN, "test")
+    assert registry.get("generate.odd") is not None
+    assert "cannot be read (RuntimeError)" in caplog.text and MARK not in caplog.text
