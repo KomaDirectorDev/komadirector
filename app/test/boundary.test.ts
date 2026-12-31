@@ -1,4 +1,5 @@
-// Proves that the shell boundary lint rules in eslint.config.ts fire (app/AGENTS.md, "Shell boundary").
+// Proves that the shell boundary lint rules in eslint.config.ts fire (app/AGENTS.md, "Shell boundary"), and the one
+// that keeps `route.fetch()` out of the tests.
 import { ESLint } from "eslint";
 import assert from "node:assert/strict";
 import { glob, readFile } from "node:fs/promises";
@@ -95,4 +96,13 @@ test("shell-electron may use electron and Node", async () => {
 test("UI component using the shell entry point is clean", async () => {
   const code = 'import { getShell } from "../shell/index.ts";\nexport const info = () => getShell().invoke("app.info");\n';
   assert.deepEqual(await rules(COMPONENT, code), []);
+});
+
+test("tests send a held request on with fetchRoute, never with route.fetch()", async () => {
+  const direct = "export const f = (held: { fetch(): Promise<unknown> }) => held.fetch();\n";
+  for (const file of ["ui/test/e2e/x.test.ts", "ui/test/e2e/x.ts", "shell-electron/test/x.test.ts", "test/x.ts"]) {
+    assert.ok((await rules(file, direct)).includes("no-restricted-syntax"), file);
+  }
+  assert.deepEqual(await rules("test/fetch-route.ts", direct), []);
+  assert.deepEqual(await rules("ui/test/e2e/x.test.ts", 'void fetch("/x");\nvoid globalThis.fetch("/x");\n'), []);
 });

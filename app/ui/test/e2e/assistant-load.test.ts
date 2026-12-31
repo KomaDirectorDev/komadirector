@@ -7,7 +7,7 @@ import { call } from "@komadirector/core-client";
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, leavePage, openUi, projectWithCuts, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, leavePage, openUi, projectWithCuts, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
 
 /**
  * Leaves the page and holds the first GET of `url` that the page sends after `load`, until `release`; `held()`
@@ -23,7 +23,7 @@ async function holdFirstRead(page: Page, url: RegExp): Promise<{ held: () => num
   await page.route(url, async (route) => {
     if (route.request().method() === "GET" && ++held === 1) {
       // The core answers now, for the project that is open; only the delivery is late.
-      const response = await route.fetch();
+      const response = await fetchRoute(route);
       await released;
       await route.fulfill({ response });
     } else await route.continue();

@@ -13,6 +13,7 @@ import {
   BROWSERS,
   type Env,
   browserNames,
+  fetchRoute,
   openUi,
   projectSwitch,
   projectWithCuts,
@@ -404,7 +405,7 @@ for (const name of browserNames) {
       const startDone = new Promise<void>((resolve) => (started = resolve));
       // The core starts the agent in the old project; the page gets that answer only after the switch.
       await page.route("**/assistant/start", async (route) => {
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         started();
         await gate;
         await route.fulfill({ response });
@@ -522,7 +523,7 @@ for (const name of browserNames) {
       const gate = new Promise<void>((resolve) => (release = resolve));
       // The core takes the message; the page gets the answer only after the agent has ended.
       await page.route("**/assistant/prompt", async (route) => {
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         await gate;
         await route.fulfill({ response });
       });
@@ -555,7 +556,7 @@ for (const name of browserNames) {
       await page.route("**/assistant/prompt", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
         firstRequests += 1;
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         await firstGate;
         await route.fulfill({ response });
       });
@@ -590,7 +591,7 @@ for (const name of browserNames) {
       await page.route("**/assistant/prompt", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
         secondRequests += 1;
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         await secondGate;
         await route.fulfill({ response });
       });
@@ -628,7 +629,7 @@ for (const name of browserNames) {
       const oldGate = new Promise<void>((resolve) => (releaseOld = resolve));
       await page.route("**/assistant/prompt", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         await oldGate;
         await route.fulfill({ response });
       });
@@ -701,7 +702,7 @@ for (const name of browserNames) {
       await page.route("**/assistant/prompt", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
         requests += 1;
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         await heldGate;
         await route.fulfill({ response });
       });
@@ -737,7 +738,7 @@ for (const name of browserNames) {
       const closeGate = new Promise<void>((resolve) => (releaseClose = resolve));
       await page.route("**/assistant/prompt", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         await closeGate;
         await route.fulfill({ response });
       });
@@ -762,7 +763,7 @@ for (const name of browserNames) {
       const firstGate = new Promise<void>((resolve) => (releaseFirst = resolve));
       await page.route("**/assistant/prompt", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         await firstGate;
         await route.fulfill({ response });
       });

@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Locator, Page, Request } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleGapClassification, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleGapClassification, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 type Driver = { stubSaveDialog(path: string | null): void; clickMenu(command: string): void; readonly disabledMenu: readonly string[] };
 type WithDriver = { __komaDirectorMockDriver: Driver };
@@ -722,7 +722,7 @@ for (const name of browserNames) {
       await page.waitForFunction(async () => document.querySelector("[data-testid=jobs-indicator]") !== null);
       await page.route("**/jobs", async (route) => {
         if (route.request().method() !== "GET") return route.continue();
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         const list = (await response.json()) as { jobs: { id: string; saveError: string | null }[] };
         for (const j of list.jobs) if (j.id === job.id) j.saveError = "No space left on device";
         await route.fulfill({ response, json: list });

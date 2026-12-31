@@ -6,7 +6,7 @@ import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Locator, Page } from "playwright-core";
 import { PNG } from "pngjs";
-import { BROWSERS, type Env, browserNames, openUi, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, openUi, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
 
 /** Draws a synthetic 600×900 manga page with 4 bordered panels separated by white gutters. */
 async function writeSyntheticPage(filePath: string): Promise<void> {
@@ -135,7 +135,7 @@ for (const name of browserNames) {
       assert.equal(await page.locator("[data-testid=split-vertex][data-split-index='0']").count(), 5);
       // A late answer, as on a busy machine: the next edit must still wait for it.
       await page.route("**/pages/*/splits", async (route) => {
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         await new Promise((resolve) => setTimeout(resolve, 500));
         await route.fulfill({ response });
       }, { times: 1 });

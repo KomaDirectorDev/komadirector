@@ -5,6 +5,7 @@
 // The window stays off screen and never steals focus (KOMADIRECTOR_TEST=1, test/launch.ts).
 import { type CoreClient, call, createCoreClient } from "@komadirector/core-client";
 import { followingClient } from "../../test/current-opening.ts";
+import { fetchRoute } from "../../test/fetch-route.ts";
 import { projectSwitch } from "../../test/project-switch.ts";
 import { unrouteAndWait } from "../../test/route-cleanup.ts";
 import assert from "node:assert/strict";
@@ -333,7 +334,7 @@ describe("cross-feature regressions (B1–B5)", () => {
         if (used || route.request().method() !== "PUT") return route.fallback();
         used = true;
         if (stage === "answer") {
-          const response = await route.fetch();
+          const response = await fetchRoute(route);
           reached();
           await gate;
           await route.fulfill({ response });
@@ -601,7 +602,7 @@ describe("cross-feature regressions (B1–B5)", () => {
     let releaseStart = () => {};
     const startGate = new Promise<void>((resolve) => { releaseStart = resolve; });
     const holdStart = async (route: Route) => {
-      const answer = await route.fetch();
+      const answer = await fetchRoute(route);
       await startGate;
       await route.fulfill({ response: answer });
     };
@@ -642,7 +643,7 @@ describe("cross-feature regressions (B1–B5)", () => {
       const holdAnswer = async (route: Route) => {
         if (held || route.request().method() !== "PUT") return route.fallback();
         held = true;
-        const answer = await route.fetch(); // the core has taken Accept edits
+        const answer = await fetchRoute(route); // the core has taken Accept edits
         reached();
         await answerGate;
         await route.fulfill({ response: answer });
@@ -684,7 +685,7 @@ describe("cross-feature regressions (B1–B5)", () => {
       const lateAnswer = async (route: Route) => {
         if (held || route.request().method() !== "PUT") return route.fallback();
         held = true;
-        const answer = await route.fetch();
+        const answer = await fetchRoute(route);
         reached();
         await answerGate;
         const own = (await answer.json()) as Record<string, unknown>;

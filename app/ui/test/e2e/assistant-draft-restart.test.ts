@@ -12,7 +12,7 @@ import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
 import { followingClient } from "../../../test/current-opening.ts";
-import { BROWSERS, type Env, assistantDockSaved, browserNames, openUi, projectSwitch, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, assistantDockSaved, browserNames, fetchRoute, openUi, projectSwitch, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
 
 type Driver = {
   emit(event: "core.status", status: { state: string; endpoint: CoreEndpoint | null; message: null }): void;
@@ -302,7 +302,7 @@ for (const name of browserNames) {
       // The core takes the message; the page never gets the answer before the core dies.
       const taken = page.waitForRequest("**/assistant/prompt", { timeout: 10_000 });
       await page.route("**/assistant/prompt", async (route) => {
-        await route.fetch().catch(() => undefined); // the core is killed while fetching
+        await fetchRoute(route).catch(() => undefined); // the core is killed while fetching
         await gate;
         await route.abort("connectionreset").catch(() => undefined); // the core or request is already gone after killCore
       });

@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 type WithDriver = { __komaDirectorMockDriver: { stubOpenDialog(paths: string[] | null): void; stubSaveDialog(path: string | null): void } };
 /** Asking again counts only this long after the reason came up (`AGAIN_AFTER_MS` in ui/src/frame/leaving.ts). */
@@ -34,7 +34,7 @@ for (const name of browserNames) {
       page.on("dialog", (dialog) => void dialog.accept().catch(() => undefined));
       await page.route("**/jobs", async (route) => {
         if (route.request().method() !== "GET") return route.continue();
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         const list = (await response.json()) as { jobs: { id: string; saveError: string | null }[] };
         for (const job of list.jobs) if (unsaved.has(job.id)) job.saveError = "No space left on device";
         await route.fulfill({ response, json: list });

@@ -4,7 +4,7 @@
  */
 import path from "node:path";
 import type { Page } from "playwright-core";
-import { type Env, watchProjectSwitch } from "./harness.ts";
+import { type Env, fetchRoute, watchProjectSwitch } from "./harness.ts";
 
 type WithDriver = { __komaDirectorMockDriver: { clickMenu(command: string): void; stubOpenDialog(paths: string[]): void } };
 
@@ -49,7 +49,7 @@ export async function openHeld(page: Page, folder: string, route: string, releas
   let coreAnswered!: () => void;
   const answered = new Promise<void>((resolve) => (coreAnswered = resolve));
   await page.route("**/project/open", async (held) => {
-    const response = await held.fetch();
+    const response = await fetchRoute(held);
     coreAnswered();
     await gate;
     await held.fulfill({ response });

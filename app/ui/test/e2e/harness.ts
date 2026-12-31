@@ -19,6 +19,8 @@ import { PROJECT_VIEWS_KEY, isProjectViews, viewFor } from "../../src/frame/resu
 
 /** Opens the assistant dock without racing against persisted `GET /settings`; waits for it to be saved. */
 export { ASSISTANT_DOCK_TIMEOUT_MS, assistantDockSaved, openAssistantDock } from "../../../test/assistant-dock.ts";
+/** Sends a held request on to the core; tests never call `route.fetch()` itself. */
+export { fetchRoute } from "../../../test/fetch-route.ts";
 /** For a New, Open or Close chosen in the page: the page can show the next project before the switch is over. */
 export { type ProjectSwitch, projectSwitch, watchProjectSwitch } from "../../../test/project-switch.ts";
 /** Releases held Playwright route handlers and waits for `unrouteAll({ behavior: "wait" })` with a time limit. */

@@ -5,6 +5,7 @@ import path from "node:path";
 import { MenuCommand } from "@komadirector/shell-contract";
 import type { ElectronApplication, Page, Route } from "playwright-core";
 import { PNG } from "pngjs";
+import { fetchRoute } from "../../test/fetch-route.ts";
 
 export async function writeImages(dir: string, count: number, prefix: string): Promise<string[]> {
   await mkdir(dir, { recursive: true });
@@ -102,7 +103,7 @@ export async function hold(page: Page, url: string, method: string, stage: "requ
       await gate;
       await route.continue();
     } else {
-      const response = await route.fetch();
+      const response = await fetchRoute(route);
       reached();
       await gate;
       await route.fulfill({ response });

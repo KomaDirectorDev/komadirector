@@ -69,6 +69,12 @@ const bridgeAccess = [
 ];
 const bridgeGlobals = BRIDGE_NAMES.split("|").map((name) => ({ name, message: SHELL_MESSAGE }));
 
+/** `route.fetch()` can use a connection that the core is just closing; the page's request is then never answered. */
+const routeFetch = {
+  selector: "CallExpression[callee.property.name='fetch']:not([callee.object.name=/^(globalThis|window|self)$/])",
+  message: "Send a held request on with fetchRoute (app/test/fetch-route.ts), not route.fetch(): the core may just be closing the kept connection.",
+};
+
 /** Custom title-bar drag regions have no Tauri equivalent (Shell boundary rule 10). */
 const appRegion = {
   selector: "Literal[value=/-webkit-app-region|WebkitAppRegion/]",
@@ -101,6 +107,11 @@ export default tseslint.config(
       "no-restricted-globals": ["error", ...nodeGlobals, ...storageGlobals, ...bridgeGlobals],
       "no-restricted-syntax": ["error", appRegion, ...bridgeAccess],
     },
+  },
+  {
+    files: ["test/**/*.ts", "*/test/**/*.ts"],
+    ignores: ["test/fetch-route.ts"],
+    rules: { "no-restricted-syntax": ["error", routeFetch] },
   },
   {
     files: ["ui/src/**/*.tsx"],
