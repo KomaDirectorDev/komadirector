@@ -180,7 +180,8 @@ the process plugins' stderr and the tail kept to explain a process death, the re
 non-JSON lines it prints on stdout) and the tail that becomes its job error, the ACP job helpers' agent stderr, the
 assistant agent's stderr, the waifu2x executable's stderr in its probe and job failure text, and the core's own stderr
 in the shell's `core failed` line. Left out:
-- a line longer than 16,000 characters: `(a line of N characters, not logged)`;
+- a line longer than 16,000 characters: `(a line of N characters, not logged)`; one of the assistant agent over 64 KiB
+  is not even held in memory, so its note has the bytes: `(a line of N bytes, not logged)`;
 - a continuation line, whatever came before it: a line that starts with a space or a tab, or that has a carriage
   return followed by one (a folded header value whose header was on an earlier line):
   `(a continuation line, not logged)`. Python tracebacks' indented frame lines are left out with them; the exception

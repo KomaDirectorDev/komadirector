@@ -23,6 +23,7 @@
     options                  replies "options: model=<value> effort=<value>" (its session settings)
     setoption <id> <value>   changes one of its own session settings and tells the client
                              (config_option_update), replies "set"
+    stderr <how>             writes to stderr as `_write_stderr` says, then replies "written"
     session                  replies "session: <session id>" (a new session gets a new id; a loaded one
                              keeps its own)
 
@@ -50,6 +51,7 @@ import asyncio
 import json
 import os
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -102,6 +104,38 @@ def _refusal() -> str | None:
     folder = os.environ.get(LOADS_ENV)
     file = Path(folder, "refuse-load") if folder else None
     return file.read_text(encoding="utf-8") if file is not None and file.exists() else None
+
+
+LONG = 100_000
+"""Bytes of a stderr line that is over the core's stream limit (64 KiB)."""
+
+
+def _write_stderr(how: str) -> None:
+    """Write much more to stderr than its pipe holds, as an agent whose logging gets out of hand does.
+
+    `lines`: one line of `LONG` bytes, then a million bytes in short lines, then "the end". `unbroken`: five
+    million bytes without a line break. `exit`: `LONG` bytes without a line break, then the process ends
+    with code 5. `endless`: a thread that writes without a line break for good. Each write waits for the
+    reader, as Python's `sys.stderr` does.
+    """
+    out = sys.stderr.buffer
+    if how == "lines":
+        out.write(b"x" * LONG + b"\n" + b"an ordinary line\n" * 60_000 + b"the end\n")
+    elif how == "unbroken":
+        out.write(b"x" * 5_000_000)
+    elif how == "exit":
+        out.write(b"x" * LONG)
+        out.flush()
+        os._exit(5)
+    elif how == "endless":
+
+        def write() -> None:
+            while True:
+                out.write(b"x" * 10_000)
+                out.flush()
+
+        threading.Thread(target=write, daemon=True).start()
+    out.flush()
 
 
 class FakeAgent:
@@ -293,6 +327,9 @@ class FakeAgent:
             os._exit(3)
         elif command == "exitsoon":
             asyncio.get_running_loop().call_later(0.5, os._exit, 3)
+        elif command == "stderr":
+            _write_stderr(rest)
+            await self._say(session_id, "written")
         elif command == "session":
             await self._say(session_id, f"session: {session_id}")
         elif command == "mode":

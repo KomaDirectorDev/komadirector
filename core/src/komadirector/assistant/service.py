@@ -2775,6 +2775,8 @@ class AssistantService:
             ],
         )
         failure = None
+        drain: asyncio.Task[None] | None = None
+        closing = asyncio.Event()
         timer = thread.start_timer = _StartTimer(thread.instance)
         try:
             # The agent inherits the user's environment: it reads its own API keys and login from there.
@@ -2786,13 +2788,16 @@ class AssistantService:
                 proc,
             ):
                 log.info("assistant agent started: %s (pid %s)", Path(exe).name, proc.pid)
-                drain = asyncio.create_task(self._drain(proc.stderr, f"acp:{Path(exe).stem}"))
+                drain = asyncio.create_task(self._drain(proc.stderr, f"acp:{Path(exe).stem}", closing))
                 exited = asyncio.create_task(proc.wait())
                 try:
                     await self._session(thread, conn, exited, cwd, mcp, timer)
                 finally:
                     timer.ended()  # before the process is closed: that is not part of the start
-                    drain.cancel()
+                    # Its stderr is still read while the process is closed: asyncio tells the end of a
+                    # process only once its pipes are closed. With a full one that nobody reads, every step of
+                    # the closing waits for its limit.
+                    closing.set()
                     exited.cancel()
             log.info("assistant agent stopped")
         except asyncio.CancelledError:
@@ -2804,6 +2809,8 @@ class AssistantService:
             self._note_failed_load(thread)
         finally:
             timer.ended()  # the process could not be started
+            if drain is not None:
+                drain.cancel()
             thread.conn = None
             thread.session_id = None
             self._agent_ended(thread, failure)
@@ -3528,15 +3535,42 @@ class AssistantService:
             raise AssistantError(f"the agent exited (code {exited.result()})")
         raise AssistantError("the agent did not answer in time")
 
-    async def _drain(self, stream: asyncio.StreamReader | None, source: str) -> None:
+    async def _drain(
+        self, stream: asyncio.StreamReader | None, source: str, closing: asyncio.Event | None = None
+    ) -> None:
+        """Read the agent's stderr to its end, keeping and logging its lines (nothing once `closing`).
+
+        A line over the stream's limit is dropped piece by piece as it comes and noted once, by its length,
+        when it ends: the agent must never block on a pipe that nobody reads.
+        """
         if stream is None:
             return
-        while line := await stream.readline():
-            text = line.decode("utf-8", "replace").rstrip()
+
+        def keep(text: str) -> None:
+            if closing is not None and closing.is_set():
+                return
             # The tail becomes the "Agent stopped" notice, which the thread keeps: redacted (and
             # unparseable lines as notes) as it is kept, like every child tail.
             logs.keep_child_line(self._stderr, text)
             logs.log_child_line(log, source, text)
+
+        dropped, last = 0, b""  # bytes of the present line, when it is too long, and the end of them
+        ended = False
+        while not ended:
+            try:
+                line = await stream.readuntil(b"\n")
+            except asyncio.LimitOverrunError as e:
+                piece = await stream.readexactly(e.consumed)  # in the buffer already
+                dropped, last = dropped + len(piece), piece[-1:]
+                continue
+            except asyncio.IncompleteReadError as e:
+                line, ended = e.partial, True
+            if dropped:
+                size = dropped + len(line) - len(last + line) + len((last + line).rstrip(b"\r\n"))
+                keep(f"(a line of {size} bytes, not logged)")
+                dropped = 0
+            elif line:
+                keep(line.decode("utf-8", "replace").rstrip())
 
     # -------------------------------------------------------------- agent → client
 
