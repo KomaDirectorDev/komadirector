@@ -39,6 +39,7 @@ from ..plugins import (
     PluginRegistry,
     ProjectPluginTrustStore,
     Published,
+    Registered,
     ReloadResult,
     StagedProject,
     WorkflowEditable,
@@ -46,6 +47,7 @@ from ..plugins import (
     close_entries,
     discover,
     is_workflow_editable,
+    plugin_identity,
     runner_of,
 )
 from ..project.cleanup import CleanupConflict
@@ -128,9 +130,9 @@ class GrantWithdrawnError(ProjectError):
 
 
 class ApprovalOutdatedError(ProjectError):
-    """What an assistant's change replaces is not what it was when it was approved (HTTP 409).
+    """What an assistant's change replaces, or the plugin of its job, is not what was approved (HTTP 409).
 
-    Nothing was written and the approval ended: the user allowed replacing something else.
+    Nothing was written or started and the approval ended: the user allowed something else.
     """
 
 
@@ -1107,6 +1109,29 @@ class CoreState:
             log.warning("job refused: its assistant grant allows no job")
             raise AssistantError("this approval does not cover a job")
         return facts
+
+    def check_job_plugin(self, entry: Registered) -> None:
+        """Refuse a job of the assistant on another plugin than its approval was given for.
+
+        In the slot that admits the job, which then runs exactly this entry's plugin. A request of the
+        user has no approval and is never refused.
+
+        Args:
+            entry: The registry entry that would run the job.
+
+        Raises:
+            ApprovalOutdatedError: If the plugin was replaced, or its workflow pack edited; the approval
+                has ended.
+        """
+        scope = request_scope.get()
+        if scope is None or scope.grant is None or scope.grant.grant.plugin == plugin_identity(entry):
+            return
+        log.warning("job refused: plugin %s was replaced or edited after its approval", entry.plugin.id)
+        self.withdraw_grant()
+        raise ApprovalOutdatedError(
+            f"the plugin {entry.plugin.id} was replaced or edited after this job was allowed, so the job was "
+            "not started and the approval has ended; ask for the job again to run it as it is now"
+        )
 
     def withdraw_grant(self) -> None:
         """End the assistant grant the current request holds: its change was refused for good.

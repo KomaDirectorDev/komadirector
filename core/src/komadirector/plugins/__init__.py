@@ -88,6 +88,7 @@ from .registry import (
     ENTRY_POINT_GROUP,
     PROJECT_ENTRY_POINT_GROUP,
     LoadProblem,
+    PluginIdentity,
     PluginRegistry,
     ProjectPluginLoader,
     Published,
@@ -97,6 +98,7 @@ from .registry import (
     StagedProject,
     close_entries,
     discover,
+    plugin_identity,
 )
 from .runners import (
     IN_PROCESS,
@@ -207,6 +209,7 @@ __all__ = [
     "PluginChangedError",
     "PluginContractError",
     "PluginFacts",
+    "PluginIdentity",
     "PluginRegistry",
     "PluginUnavailableError",
     "PreprocessInput",
@@ -255,6 +258,7 @@ __all__ = [
     "load_render_timeline",
     "model_licence",
     "motion_limits",
+    "plugin_identity",
     "render_problems",
     "require_local",
     "run_plugin",

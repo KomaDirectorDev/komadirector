@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 from .contract import Plugin, PluginContractError, Role, check_plugin
 from .describe import settings_schema, unknown_schema_extensions, warn_unknown_schema_extensions
@@ -58,6 +59,50 @@ class Registered:
     source: Source
     origin: str
     """Where it came from: a factory name, `dist:entry-point`, or a file path."""
+
+
+@dataclass(frozen=True)
+class PluginIdentity:
+    """Which plugin an id stands for, by value: a reload makes new objects of the same plugins.
+
+    An approval of the assistant is good only for the plugin it was given for (`plugin_identity`).
+    """
+
+    source: Source
+    origin: str
+    version: str | None
+    """None for a process or remote plugin: it is described again when its process was started again,
+    which ends no approval. Whether such a job may still run is decided by `PluginFacts`."""
+    workflow_hash: str | None = None
+    """For a workflow pack in this process: the graph it runs; an edit does not change its version."""
+    mapping_hash: str | None = None
+
+
+def plugin_identity(entry: Registered) -> PluginIdentity:
+    """Return which plugin a registry entry is, for comparison with a later one of the same id.
+
+    Args:
+        entry: The registry entry.
+
+    Returns:
+        Its source, origin and version, and the hashes of a workflow pack in this process (None when the
+        pack cannot be read).
+    """
+    from .runners import ExternalPlugin  # imported here so plugin processes stay light
+    from .workflow import is_workflow_editable
+
+    plugin: Any = entry.plugin
+    if isinstance(plugin, ExternalPlugin):
+        return PluginIdentity(entry.source, entry.origin, None)
+    if not is_workflow_editable(plugin):
+        return PluginIdentity(entry.source, entry.origin, plugin.version)
+    try:
+        pack = plugin.read_workflow_pack(None)  # the pack the plugin holds, not the file it came from
+        hashes = (pack.workflow_hash, pack.mapping_hash)
+    except Exception as e:  # its jobs may still run; it only differs from the time it could be read
+        log.warning("plugin %s: its workflow pack cannot be read (%s)", plugin.id, type(e).__name__)
+        hashes = (None, None)
+    return PluginIdentity(entry.source, entry.origin, plugin.version, *hashes)
 
 
 @dataclass(frozen=True)

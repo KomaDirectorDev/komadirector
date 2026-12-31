@@ -340,8 +340,9 @@ def _denied(tool: str, reason: str | None = None) -> str:
         )
     if reason == "outdated":
         return (
-            f"{tool} was not run: what its approval showed changed before the user answered. Read the "
-            "project again, and ask the user before you try it with what is there now."
+            f"{tool} was not run: what its approval showed, or the plugin of its job, changed before the "
+            "user answered. Read the project again, and ask the user before you try it with what is there "
+            "now."
         )
     return f"The user denied {tool}. Do not retry it; ask the user what to do instead."
 

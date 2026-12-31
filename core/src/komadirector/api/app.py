@@ -386,6 +386,12 @@ def _add_routes(app: FastAPI, state: CoreState) -> None:
 
     state.assistant.plugin_local = plugin_local
 
+    def plugin_identity(plugin_id: str) -> pl.PluginIdentity | None:
+        entry = state.plugins.get_entry(plugin_id)
+        return pl.plugin_identity(entry) if entry is not None else None
+
+    state.assistant.plugin_identity = plugin_identity
+
     def workflow_auto_safe(tool: str, args: Mapping[str, Any]) -> bool:
         if tool not in ("apply_workflow_edit", "create_workflow_pack"):
             return False

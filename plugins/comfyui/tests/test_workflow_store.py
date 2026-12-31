@@ -263,6 +263,36 @@ def test_tampered_snapshot_detected_and_path_traversal_rejected(tmp_path: Path) 
 # ------------------------------------------------------------------ Run data & live reload integration
 
 
+def test_an_edited_pack_is_another_plugin_and_a_reloaded_one_is_not(tmp_path: Path) -> None:
+    """What the core compares before a job of the assistant; the pack's version stays the same."""
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    store = ProjectWorkflowStore(proj)
+    first = store.copy_from_pack(_bundled_t2i())
+    registry = pl.PluginRegistry()
+    registry.register_project_loader(_project_plugin_factories, origin="packs")
+    registry.set_project(proj)
+
+    def now() -> tuple[pl.Registered, pl.PluginIdentity]:
+        entry = registry.get_entry(first.mapping.id)
+        assert entry is not None
+        return entry, pl.plugin_identity(entry)
+
+    before, identity = now()
+    assert identity.workflow_hash == first.workflow_hash
+    registry.reload_project()
+    again, same = now()
+    assert again.plugin is not before.plugin and same == identity
+
+    workflow = copy.deepcopy(first.workflow)
+    workflow["6"]["inputs"]["steps"] = 7
+    store.save_revision(first.mapping.id, workflow, first.mapping)
+    assert now()[1] == identity  # what runs is the pack the plugin holds, until the reload
+    registry.reload_project()
+    edited, other = now()
+    assert edited.plugin.version == before.plugin.version and other != identity
+
+
 def test_run_records_revision_and_snapshot_paths_in_result_and_run_store(tmp_path: Path) -> None:
     proj_dir = tmp_path / "proj"
     op = project_store.create(proj_dir)

@@ -193,6 +193,7 @@ class JobSubmission:
             if entry is None:
                 raise PluginNotFoundError(f"no plugin {plugin_id!r}")
             plugin = entry.plugin
+            state.check_job_plugin(entry)
             local_only = state.job_limit()
             if local_only is not None:
                 pl.require_local(plugin, local_only)
