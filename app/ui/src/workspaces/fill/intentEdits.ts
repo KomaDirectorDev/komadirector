@@ -84,8 +84,9 @@ function overSaved(field: IntentField, edited: EditedField, saved: Value, positi
   if (edited.queued !== undefined) return edited; // nothing is over or asked before that save had its turn
   const { clicks, ...change } = edited;
   if (!clicks) return changeOver(field, edited, saved, positions);
-  // The user is asked as ever, but the field stays: an action is still to save what it held at the click.
-  const live = { ...(changeOver(field, change, saved, positions) ?? { value: edited.value, on: saved }), clicks };
+  // The user is asked as ever, but the field stays: an action is still to save what it held at the click. One that is no
+  // change by itself shows what is saved.
+  const live = { ...(changeOver(field, change, saved, positions) ?? { value: saved, on: saved }), clicks };
   return JSON.stringify(live) === JSON.stringify({ ...change, clicks }) ? edited : live;
 }
 
@@ -107,6 +108,8 @@ function changeOver(field: IntentField, edited: EditedField, saved: Value, posit
     return edited.savedChanged ? { value, on, ...(sent && { sent }) } : edited;
   }
   if (same(value, saved)) return null; // the project holds what was typed
+  // Put back while a save waited, then saved elsewhere: no change of the user's, so nothing to ask.
+  if (identical(value, on) && !sent && !edited.savedChanged) return null;
   return edited.savedChanged ? edited : { value, on, ...(sent && { sent }), savedChanged: true };
 }
 
@@ -223,11 +226,15 @@ export const intentReleased = (edit: IntentEdit, click: number): IntentEdit =>
 
 /**
  * `edit` with every field of `values` as a change. One the user put back to the saved value since the click is none any
- * more: it becomes one again, with its text on screen, because the save of `values` is about to replace that.
+ * more: it becomes one again, with its text on screen, because the save of `values` is about to replace that. A `stored`
+ * one keeps its marks and is changed over that text, as in `typeIntent`: without the save it is `stored` again.
  */
 function reopened(edit: IntentEdit, saved: IntentDraft, values: Partial<IntentDraft>): IntentEdit {
-  const undone = INTENT_FIELDS.flatMap((field) => (values[field] === undefined || (edit[field] && !edit[field].stored)
-    ? [] : [[field, { value: edit[field]?.value ?? saved[field], on: saved[field] }] as const]));
+  const undone = INTENT_FIELDS.flatMap((field): [IntentField, EditedField][] => {
+    const now = edit[field];
+    if (values[field] === undefined || (now && !now.stored)) return [];
+    return [[field, now ? { value: now.value, on: now.value, ...waiting(now) } : { value: saved[field], on: saved[field] }]];
+  });
   return { ...edit, ...Object.fromEntries(undone) };
 }
 
@@ -250,14 +257,15 @@ export const intentNotSaved = (edit: IntentEdit, values: Partial<IntentDraft>): 
 
 /**
  * `edit` after the core refused that save, because a field of it was saved elsewhere meanwhile: nothing of it was written
- *. A field that the user had put back to the saved value is no change again.
+ *. A field that the user had put back to the saved value is no change again, only its text as it was typed (`stored`).
  */
 export const intentRefused = (edit: IntentEdit, values: Partial<IntentDraft>, positions: GapPositions): IntentEdit =>
   Object.fromEntries(entriesOf(edit).flatMap(([field, edited]) => {
     if (values[field] === undefined) return [[field, edited]];
     const { sent, ...change } = edited;
     if (sent?.before) return [[field, { ...change, sent: sent.before }]];
-    return change.queued === undefined && !change.clicks && savedAsSame(field, change.value, change.on, positions) ? [] : [[field, change]];
+    return change.queued === undefined && !change.clicks && savedAsSame(field, change.value, change.on, positions)
+      ? [[field, { value: change.value, on: change.on, stored: true as const }]] : [[field, change]];
   }));
 
 /**

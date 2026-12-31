@@ -239,6 +239,51 @@ for (const name of browserNames) {
       await settleGapClassification(env);
     });
 
+    for (const ends of ["saves", "fails"] as const)
+      test(`a text saved without its last space, put back while a batch waits, with a refused Preview after it: the batch ${ends}`, LIMIT, async () => {
+        await open("batch", "settings check"); // no prompt is typed yet: Save intent comes first
+        await show("intent");
+        await camera().fill("pan ");
+        await saveIntent().click();
+        await savedIs(["pan"], "saved without the space");
+        await saveIntent().and(page.locator(":disabled")).waitFor();
+        await camera().fill("zoom");
+        await show("advanced");
+        await prompt().fill("held back");
+        const { goOn, waits } = await hold("save of the prompt", (route) => (ends === "saves" ? route.continue() : route.abort()));
+        try {
+          await page.getByTestId("batch-generate-btn").click();
+          await waits;
+          await show("intent");
+          await camera().fill("pan ");
+          await page.route(WAITS["settings check"], answerCheck);
+          await page.getByTestId("preview-btn").click();
+          await error().filter({ hasText: "Check the generation settings" }).waitFor();
+          if (ends === "saves") {
+            await camera().fill("pan");
+            await arrange();
+            await notice("Saving…").waitFor();
+            goOn();
+            const went = await leftOrStopped();
+            await savedIs(["zoom"], "the batch saves the text of the click");
+            assert.equal(went, "stopped", "Fill was left without a word, and the text taken back was saved after that");
+            await notice(NOT_APPLIED).waitFor();
+            assert.equal(await camera().inputValue(), "pan");
+          } else {
+            goOn();
+            await page.getByTestId("prompt-refused").waitFor();
+            await saveIntent().and(page.locator(":disabled")).waitFor({ timeout: 10_000 });
+            assert.equal(await camera().inputValue(), "pan ", "the space stays on screen");
+          }
+        } finally {
+          await unrouteAndWait(page, goOn);
+        }
+        if (ends === "saves") return settleGapClassification(env); // no job is left for the next test
+        await arrange();
+        assert.equal(await leftOrStopped(), "left");
+        assert.deepEqual(await saved(), ["pan"]);
+      });
+
     test("an intent saved while Generate waits is no change any more: the older one is not written over it", LIMIT, async () => {
       await open("generate", "save of the prompt");
       const { goOn, waits } = await hold("save of the prompt");

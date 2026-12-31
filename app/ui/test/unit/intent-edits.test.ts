@@ -151,7 +151,7 @@ test("a save the core refused leaves the changes as they were, and the new saved
   const on = type({ description: "she runs on", keep: "coat" }, saved, intentSent(type(values), saved, values));
   assert.deepEqual(intentRefused(on, values, positions), type({ ...values, description: "she runs on", keep: "coat" }));
   // Put back to the saved value since the click: no change, so nothing is asked.
-  assert.deepEqual(intentRefused(intentSent({}, saved, { description: "she runs" }), { description: "she runs" }, positions), {});
+  assert.deepEqual(live(intentRefused(intentSent({}, saved, { description: "she runs" }), { description: "she runs" }, positions)), {});
 });
 
 test("a refused save still knows what an earlier one without an answer had sent", () => {
@@ -302,4 +302,56 @@ test("while an action waits, a field saved elsewhere is asked about, and the ans
   assert.deepEqual(fieldsToSave(type(values), now, {}, positions).left, ["camera"], "the action does not write over it");
   const refused = intentRefused(intentSent(type({ camera: "" }, saved, intentClicked(type(values), saved, values, 2)), saved, values), values, positions);
   assert.deepEqual(refused.camera?.clicks, [2], "a refused save takes no mark of another click");
+});
+
+/** The camera saved without the space the user typed after it, changed for the action of click 1, and put back. */
+function putBackToStored() {
+  const now = { ...saved, camera: "pan" };
+  const stored = live(intentSaved(type({ camera: "pan " }), { camera: "pan " }, 0), now);
+  const clicked = intentClicked(type({ camera: "zoom" }, now, stored), now, { camera: "zoom" }, 1);
+  return { now, stored, put: live(type({ camera: "pan " }, now, clicked), now) };
+}
+
+test("a second click on a text kept as typed adds its mark: the first one and the text stay", () => {
+  const { now, stored, put } = putBackToStored();
+  const both = live(intentClicked(put, now, { camera: "pan " }, 2), now);
+  assert.deepEqual(both.camera?.clicks, [1, 2]);
+  const first = live(intentReleased(both, 2), now);
+  assert.deepEqual(first.camera?.clicks, [1], "the first action still saves");
+  assert.deepEqual(Object.keys(unsavedFields(live(type({ camera: "pan" }, now, first), now))), ["camera"], "also without the space");
+  for (const [a, b] of [[1, 2], [2, 1]] as const) {
+    assert.deepEqual(live(intentReleased(intentReleased(both, a), b), now), stored, "both ended without a save: no change, and the space stays");
+  }
+});
+
+test("a save of a text kept as typed that waits, is given up or refused keeps the text and the marks of other clicks", () => {
+  const { now, stored, put } = putBackToStored();
+  const zoom = { camera: "zoom" };
+  const both = live(intentClicked(put, now, { camera: "pan " }, 2), now);
+  const queued = live(intentQueued(both, now, zoom, 1), now);
+  assert.deepEqual([queued.camera?.queued, queued.camera?.clicks], [1, [2]]);
+  assert.deepEqual(live(intentTurn(intentReleased(queued, 2), 1), now), stored, "given up");
+  const sent = live(intentSent(intentTurn(queued, 1), now, zoom), now);
+  assert.deepEqual(sent.camera?.clicks, [2]);
+  const refused = live(intentRefused(sent, zoom, positions), now);
+  assert.deepEqual(refused.camera?.clicks, [2]);
+  assert.deepEqual(live(intentReleased(refused, 2), now), stored, "refused");
+  assert.deepEqual(live(intentRefused(intentSent(stored, now, zoom), zoom, positions), now), stored);
+  const landed = live(intentSaved(sent, zoom, 1), { ...saved, ...zoom });
+  assert.deepEqual(landed.camera, { value: "pan ", on: "zoom", clicks: [2] }, "saved: the text put back is a change over it");
+});
+
+test("a field put back while an action waits follows a value saved elsewhere, without a question", () => {
+  const { now, put } = putBackToStored();
+  const plain = live(type({ camera: "" }, saved, intentClicked(type({ camera: "zoom" }), saved, { camera: "zoom" }, 1)));
+  const elsewhere = { ...saved, camera: "tilt" };
+  for (const [edit, before] of [[put, now], [plain, saved]] as const) {
+    const after = live(live(edit, before), elsewhere);
+    assert.equal(shownIntent(elsewhere, after).camera, "tilt");
+    assert.deepEqual(askedFields(after), []);
+    assert.deepEqual(after.camera?.clicks, [1], "the action has not ended");
+    assert.deepEqual(live(intentReleased(after, 1), elsewhere), {});
+  }
+  const queued = type({ camera: "" }, saved, intentQueued(type({ camera: "zoom" }), saved, { camera: "zoom" }, 1));
+  assert.deepEqual(live(intentTurn(live(queued, elsewhere), 1), elsewhere), {}, "the same after a save that waited");
 });
