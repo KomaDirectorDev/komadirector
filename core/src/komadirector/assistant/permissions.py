@@ -101,10 +101,12 @@ def decide(
     *,
     workflow_auto_safe: bool = False,
 ) -> Decision:
-    """What happens to one change tool call. `external`: a job on a plugin that may reach outside;
-    `always`: the user chose "Always allow" for this tool earlier in the session;
-    `workflow_auto_safe`: for `WORKFLOW_TOOLS`, True only when every node is built-in, no
-    unknown-licence model is added and no pack of a remote plugin is changed."""
+    """What happens to one change tool call.
+
+    `external`: a job on a plugin that may reach outside; `always`: the user chose "Always allow" for this
+    tool earlier in the session; `workflow_auto_safe`: for `WORKFLOW_TOOLS`, True only when every node is
+    built-in, no unknown-licence model is added and no pack of a remote plugin is changed.
+    """
     if mode == "plan":
         return "refuse"
     if external:
