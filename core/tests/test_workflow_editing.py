@@ -23,6 +23,7 @@ from typing import Any, cast
 import httpx
 import pytest
 import uvicorn
+from agent_wait import step_in_log, wait_for_agent
 from child_state import stop_child
 from direct_python import PYTHON
 from fastapi.testclient import TestClient
@@ -906,13 +907,8 @@ def test_acp_assistant_workflow_tools_and_permission_modes(tmp_path: Path) -> No
             return dict(http.get("/assistant").json())
 
         def until(pred: Any, timeout: float = 45.0) -> dict[str, Any]:
-            deadline = time.monotonic() + timeout
-            while True:
-                s = status()
-                if pred(s):
-                    return s
-                assert time.monotonic() < deadline, json.dumps(s)[:1500]
-                time.sleep(0.1)
+            step = step_in_log(config_dir / "logs")
+            return wait_for_agent(status, "such state of the agent", pred, timeout, step, pause=0.1)
 
         def turn(text: str) -> str:
             before = len([e for e in status()["entries"] if e["kind"] == "agent"])

@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from agent_wait import step_in, wait_for_agent
 from direct_python import PYTHON
 from fastapi.testclient import TestClient
 
@@ -59,7 +60,10 @@ class App:
         return view
 
     def wait(self, *states: str) -> None:
-        until(lambda: self.status()["state"] in states, f"the assistant did not become {states}")
+        self._wait_for(f"agent that is {' or '.join(states)}", lambda s: s["state"] in states)
+
+    def _wait_for(self, what: str, done: Callable[[dict[str, Any]], bool]) -> None:
+        wait_for_agent(self.status, what, done, WAIT, step_in(self.state.assistant), pause=0.02)
 
     def start(
         self, resume: str | None = None, command: list[str] = FAKE_AGENT, cwd: Path | None = None
@@ -82,7 +86,7 @@ class App:
 
         before = len(replies())
         self.say(text)
-        until(lambda: len(replies()) > before and self.status()["state"] == "ready", "no reply")
+        self._wait_for("reply", lambda s: s["state"] == "ready" and len(replies()) > before)
         return replies()[-1]
 
     def stop(self) -> None:

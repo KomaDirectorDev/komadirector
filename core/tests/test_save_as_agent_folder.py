@@ -8,13 +8,13 @@ import os
 import shutil
 import subprocess
 import sys
-import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+from agent_wait import step_in, wait_for_agent
 from direct_python import PYTHON
 from fastapi.testclient import TestClient
 
@@ -29,29 +29,36 @@ WAIT_TIMEOUT = 25.0
 
 
 def _wait_state(client: TestClient, states: set[str], timeout: float = WAIT_TIMEOUT) -> dict[str, Any]:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        status: dict[str, Any] = client.get("/assistant").json()
-        if status["state"] in states:
-            return status
-        time.sleep(0.05)
-    raise AssertionError(
-        f"timed out waiting for assistant state in {states}, got {client.get('/assistant').json()['state']!r}"
+    return wait_for_agent(
+        lambda: client.get("/assistant").json(),
+        f"agent that is {' or '.join(sorted(states))}",
+        lambda s: s["state"] in states,
+        timeout,
+        _step(client),
     )
+
+
+def _step(client: TestClient) -> Callable[[], str]:
+    app: Any = client.app
+    return step_in(app.state.core.assistant)
 
 
 def _turn(client: TestClient, headers: dict[str, str], text: str) -> str:
     before = len([e for e in client.get("/assistant").json()["entries"] if e["kind"] == "agent"])
     r = client.post("/assistant/prompt", json={"text": text}, headers=headers)
     assert r.status_code == 204, r.text
-    deadline = time.monotonic() + WAIT_TIMEOUT
-    while time.monotonic() < deadline:
-        status: dict[str, Any] = client.get("/assistant").json()
-        agents = [e for e in status["entries"] if e["kind"] == "agent"]
-        if status["state"] == "ready" and len(agents) > before:
-            return str(agents[-1]["text"])
-        time.sleep(0.05)
-    raise AssertionError(f"timed out waiting for agent reply to {text!r}")
+
+    def agents(status: dict[str, Any]) -> list[dict[str, Any]]:
+        return [e for e in status["entries"] if e["kind"] == "agent"]
+
+    status = wait_for_agent(
+        lambda: client.get("/assistant").json(),
+        f"reply to {text!r}",
+        lambda s: s["state"] == "ready" and len(agents(s)) > before,
+        WAIT_TIMEOUT,
+        _step(client),
+    )
+    return str(agents(status)[-1]["text"])
 
 
 @contextmanager

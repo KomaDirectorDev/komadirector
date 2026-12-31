@@ -704,8 +704,12 @@ class _StartTimer:
             "assistant thread %d: agent still not ready after %.0f s: %s",
             self._instance,
             SLOW_START_S,
-            ", ".join([*self._done, f"now {self._step}"]),
+            self.so_far(),
         )
+
+    def so_far(self) -> str:
+        """The steps that ended, with their times, and the present one."""
+        return ", ".join([*self._done, f"now {self._step}"] if self._watch is not None else self._done)
 
 
 class _SaveTimer:
@@ -1002,6 +1006,8 @@ class AssistantThread:
     """True while the agent replays a loaded session: its updates are already in the transcript."""
     closing: bool = False
     """Its ACP shutdown was claimed (`shutdown`): it runs once whoever asks."""
+    start_timer: _StartTimer | None = None
+    """How far its agent's start came."""
     start_save: asyncio.Task[None] | None = None
     """The save beside the start of a continued conversation; kept here so that it is not collected."""
     queued: float = 0.0
@@ -2769,7 +2775,7 @@ class AssistantService:
             ],
         )
         failure = None
-        timer = _StartTimer(thread.instance)
+        timer = thread.start_timer = _StartTimer(thread.instance)
         try:
             # The agent inherits the user's environment: it reads its own API keys and login from there.
             # The app's secrets and the core's tokens are left out.

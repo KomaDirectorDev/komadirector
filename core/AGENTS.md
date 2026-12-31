@@ -162,6 +162,8 @@ pytest: project save/open/migration, gap prompts/staging/chosen candidates (`tes
 
 An assistant message in `tests/test_assistant.py` that is not answered within 30 s fails and says whether the answer came late or not within 90 s, with the core's thread stacks and the end of its log (`tests/core_record.py`, `tests/recorded_core.py`). An agent that is not ready within 60 s fails the same way (late, or not within 150 s), with the scripted agent's stacks too.
 
+A test that waits for the scripted agent does it with `wait_for_agent` (`tests/agent_wait.py`): a wait that is over fails and names the step the agent was stuck in. A longer limit is no repair for a slow start. `tests/fake_acp_agent.py` imports what only some commands need where it is used, because every test that starts it pays for its imports.
+
 Tests start their own Python processes (cores, the scripted agent, tools) with `PYTHON` of `tests/direct_python.py`, not `sys.executable`: on Windows that is one process instead of two. Keep `sys.executable` where the start itself is what the test checks. The scripted agent starts the app's MCP server for its first tool call exactly as the core says.
 
 A run that hangs tells what it knows before its step is stopped (`tests/stuck_tests.py`, registered by `tests/conftest.py`). It only prints: no test is stopped and no result changes.

@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 from acp.schema import AgentMessageChunk, TextContentBlock, ToolCallUpdate
+from agent_wait import step_in, wait_for_agent
 from direct_python import PYTHON
 from test_assistant_save_nonblocking import (
     DEFAULT_WAIT,
@@ -97,8 +98,13 @@ def test_the_scripted_agent_is_ready_while_another_conversation_is_saved(app: Ap
     with lock_held(app):
         r = app.post("/assistant/start", {"command": FAKE_AGENT})
         assert r.status_code == 200, r.text
-        until(lambda: app.assistant.status().state != "starting", "the agent to be ready", 60)
-        assert app.assistant.status().state == "ready"
+        wait_for_agent(
+            lambda: app.get("/assistant").json(),
+            "agent that is ready",
+            lambda s: s["state"] == "ready",
+            60,
+            step_in(app.assistant),
+        )
         assert app.assistant._saving.locked()
 
 
