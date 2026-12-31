@@ -12,7 +12,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -36,6 +36,7 @@ from komadirector.assistant.history import ThreadRecord, new_id
 __all__ = ["app", "disk"]  # fixtures
 
 SECRET = "private words"
+Hold = Callable[..., tuple[threading.Event, threading.Event]]
 FAKE_AGENT = [PYTHON, str(Path(__file__).with_name("fake_acp_agent.py"))]
 
 
@@ -57,6 +58,23 @@ def lock_held(app: App) -> Iterator[None]:
     finally:
         release.set()
         holder.join(DEFAULT_WAIT)
+
+
+@pytest.fixture
+def hold(disk: Disk) -> Iterator[Hold]:
+    """`Disk.hold_next`, whose writes go on at the latest when the test is over."""
+    releases: list[threading.Event] = []
+
+    def hold_next(
+        which: Callable[[ThreadRecord], bool] = lambda _: True,
+    ) -> tuple[threading.Event, threading.Event]:
+        entered, release = disk.hold_next(which)
+        releases.append(release)
+        return entered, release
+
+    yield hold_next
+    for release in releases:
+        release.set()
 
 
 def past(app: App) -> ThreadRecord:
@@ -202,6 +220,66 @@ def test_a_start_whose_save_fails_is_ready_and_saved_with_the_next_turn(app: App
     assert not app.assistant.holds_unsaved(app.folder)
 
 
+@pytest.mark.parametrize("then", ["turn", "stop"])
+def test_a_save_clears_the_mark_only_for_the_messages_it_wrote(
+    app: App, disk: Disk, hold: Hold, then: str
+) -> None:
+    """The save of the start took its record before the message: its success keeps nothing of that."""
+    record, folder = past(app), app.folder
+    start_writes, release_start = hold()
+    _, agent, _, _ = app.start_session(resume_record=record)
+    assert start_writes.wait(DEFAULT_WAIT), "the start was not saved"
+    message_writes, release_message = hold(lambda r: len(r.entries) == 2)
+    sender = send(app, "more")
+    assert agent.asked.wait(DEFAULT_WAIT), "the agent did not get the message"
+    release_start.set()
+    assert message_writes.wait(DEFAULT_WAIT), "the message was not saved"
+    assert texts(app.saved(record.id)) == ["hello"]
+    assert app.assistant.holds_unsaved(folder), "the message is on no disk yet"
+    disk.full = True
+    release_message.set()
+    sender.join(DEFAULT_WAIT)
+    assert app.assistant.holds_unsaved(folder), "the save of the message failed"
+    if then == "turn":
+        app.finish_turn(agent)
+        assert app.assistant.holds_unsaved(folder), "the save after the turn failed too"
+        disk.full = False
+        app.say(agent, "again")
+        assert texts(app.saved(record.id)) == ["hello", "more", "again"]
+    else:
+        assert app.post("/assistant/stop").status_code == 202
+        until(lambda: app.assistant.status().state == "stopped", "the conversation to end")
+        assert app.assistant.holds_unsaved(folder), "the save at the end failed too"
+        disk.full = False
+        app.assistant.retry_unsaved(folder)
+        assert texts(app.saved(record.id)) == ["hello", "more"]
+    assert not app.assistant.holds_unsaved(folder)
+
+
+def test_a_save_in_the_folder_before_save_as_does_not_clear_the_mark(
+    app: App, disk: Disk, hold: Hold
+) -> None:
+    """The project moved while the message was written: only the save in the new folder keeps it."""
+    target = app.tmp_path / "saved"
+    _, agent, _, tid = app.start_session()
+    old_writes, release_old = hold()
+    sender = send(app, "more")
+    assert old_writes.wait(DEFAULT_WAIT), "the message was not saved"
+    app.switch("/project/save-as", {"folder": str(app.folder), "target": str(target)})
+    new_writes, release_new = hold(lambda r: Path(r.project) == target)
+    release_old.set()
+    assert new_writes.wait(DEFAULT_WAIT), "nothing was saved in the new folder"
+    assert app.assistant.holds_unsaved(target), "the new folder has no file with the message yet"
+    disk.full = True
+    release_new.set()
+    sender.join(DEFAULT_WAIT)
+    assert app.assistant.holds_unsaved(target), "the save in the new folder failed"
+    disk.full = False
+    app.finish_turn(agent)
+    assert texts(app.saved(tid, target)) == ["more"]
+    assert not app.assistant.holds_unsaved(target)
+
+
 # ------------------------------------------------------------------ what the log says
 
 
@@ -272,6 +350,28 @@ def test_a_turn_logs_its_first_update_and_its_end(
     assert end.levelno == (logging.WARNING if slow else logging.DEBUG)
     waiting = lines(caplog, "no update from the agent")
     assert [r.levelno for r in waiting] == ([logging.WARNING] if slow else [])
+
+
+@pytest.mark.parametrize("kind", ["save", "turn"])
+def test_a_warning_while_waiting_makes_the_last_line_a_warning(
+    app: App, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    """A timer may fire a little early, so the whole time can be under the limit after the warning."""
+    caplog.set_level(logging.DEBUG, "komadirector.assistant")
+
+    async def run() -> None:
+        if kind == "save":
+            with service._SaveTimer(1, "a test") as save:
+                save._still_saving()
+        else:
+            with service._TurnTimer(1, time.monotonic()) as turn:
+                turn._still_nothing()
+                turn.update()
+
+    app.portal_call(run, what="the timer")
+    found = lines(caplog, "save after a test" if kind == "save" else "turn ended after")
+    found += lines(caplog, "no update from the agent")
+    assert [r.levelno for r in found] == [logging.WARNING] * 2
 
 
 def test_a_permission_request_counts_as_the_first_update(app: App, caplog: pytest.LogCaptureFixture) -> None:

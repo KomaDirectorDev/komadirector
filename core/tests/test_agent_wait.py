@@ -5,10 +5,12 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import agent_wait
 import pytest
-from agent_wait import Late, step_in, step_in_log, wait_for_agent
+from agent_wait import Late, Reads, step_in, step_in_log, wait_for_agent
 from direct_python import PYTHON
 from fastapi.testclient import TestClient
 
@@ -33,6 +35,16 @@ def test_an_agent_held_in_its_start_is_named_with_its_step(
     with TestClient(app, headers={"Authorization": f"Bearer {TOKEN}"}) as client:
         state.assistant.base_url = "http://127.0.0.1:1"
         opening = {OPENING_HEADER: state.current_opening()}
+
+        def held(took: float) -> bool:
+            """The wait is over once the agent is held, not after some time."""
+            if (tmp_path / "held-agent").exists():
+                return True
+            status = client.get("/assistant").json()
+            if status["state"] != "starting" or took > 60:
+                pytest.fail(f"the agent never came to its hold in {took:.1f} s: {status}")
+            return False
+
         try:
             r = client.post("/assistant/start", json={"command": [PYTHON, str(AGENT)]}, headers=opening)
             assert r.status_code == 200, r.text
@@ -41,7 +53,7 @@ def test_an_agent_held_in_its_start_is_named_with_its_step(
                     lambda: client.get("/assistant").json(),
                     "agent that is ready",
                     ready,
-                    lambda _: (tmp_path / "held-agent").exists(),  # not after some time: once it is held
+                    held,
                     step_in(state.assistant),
                 )
         finally:
@@ -58,6 +70,43 @@ def test_a_wait_returns_the_status_that_is_done_and_fails_at_its_limit() -> None
         wait_for_agent(lambda: {"state": "starting"}, "agent", ready, 0, lambda: "the step")
 
 
+@pytest.mark.parametrize(
+    ("reads", "begins", "ends", "passes"),
+    [
+        (Reads.ALWAYS, 59.9, 60.2, True),  # done counts whenever it was read
+        (Reads.ALWAYS, 60.2, 60.3, False),  # the read before it ended after the limit
+        (Reads.BEFORE, 59.9, 60.2, True),
+        (Reads.BEFORE, 60.0, 60.1, False),
+        (Reads.BEFORE_AND_ONE, 60.0, 60.1, True),
+        (Reads.BEFORE_AND_ONE, 60.2, 60.3, True),
+    ],
+)
+def test_a_read_at_the_limit_counts_as_the_test_asks(
+    monkeypatch: pytest.MonkeyPatch, reads: Reads, begins: float, ends: float, passes: bool
+) -> None:
+    """The first read ends 0.1 s before the second begins, which is the one that finds the agent ready."""
+    clock = 0.0
+    seen = 0
+
+    def sleep(_: float) -> None:
+        nonlocal clock
+        clock = begins
+
+    def status() -> dict[str, Any]:
+        nonlocal clock, seen
+        seen += 1
+        clock = begins - 0.1 if seen == 1 else ends
+        return {"state": "starting" if seen == 1 else "ready"}
+
+    fake = SimpleNamespace(monotonic=lambda: clock, sleep=sleep)
+    monkeypatch.setattr(agent_wait, "time", fake)
+    if passes:
+        assert wait_for_agent(status, "agent", ready, 60, lambda: "", reads=reads)["state"] == "ready"
+    else:
+        with pytest.raises(AssertionError, match="no agent after"):
+            wait_for_agent(status, "agent", ready, 60, lambda: "", reads=reads)
+
+
 @pytest.mark.parametrize("comes", [True, False])
 def test_a_late_agent_fails_too(comes: bool) -> None:
     seen = 0
@@ -69,7 +118,7 @@ def test_a_late_agent_fails_too(comes: bool) -> None:
 
     late = Late(lambda: "stacks", 0.05, lambda s: s["state"] == "starting", lambda: "log")
     with pytest.raises(AssertionError) as caught:
-        wait_for_agent(status, "agent", ready, 0, lambda: "the step", pause=0.01, late=late)
+        wait_for_agent(status, "agent", ready, lambda _: True, lambda: "the step", pause=0.01, late=late)
     text = str(caught.value)
     assert text.startswith("READY LATE" if comes else "NOT READY")
     assert "the step\nstacks\nlog" in text

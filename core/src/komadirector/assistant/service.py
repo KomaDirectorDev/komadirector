@@ -726,6 +726,9 @@ class _SaveTimer:
         self._step = "waiting for a free thread"
         self._done: list[str] = []
         self._watch: asyncio.TimerHandle | None = None
+        self._warned = False
+        """The warning was given: the last line is one too. The timer may fire a little early, so the
+        whole time alone does not say it."""
 
     def __enter__(self) -> _SaveTimer:
         self._watch = asyncio.get_running_loop().call_later(SLOW_SAVE_S, self._still_saving)
@@ -743,7 +746,7 @@ class _SaveTimer:
         self.next("")
         took = time.monotonic() - self._start
         log.log(
-            logging.WARNING if took > SLOW_SAVE_S else logging.DEBUG,
+            logging.WARNING if self._warned or took > SLOW_SAVE_S else logging.DEBUG,
             "assistant thread %d: save after %s took %.2f s: %s",
             self._instance,
             self._after,
@@ -752,6 +755,7 @@ class _SaveTimer:
         )
 
     def _still_saving(self) -> None:
+        self._warned = True
         log.warning(
             "assistant thread %d: save after %s still not done after %.0f s: now %s",
             self._instance,
@@ -773,6 +777,8 @@ class _TurnTimer:
         self._instance, self._start = instance, queued
         self._first: float | None = None
         self._watch: asyncio.TimerHandle | None = None
+        self._warned = False
+        """As in `_SaveTimer`: the warning was given, so the last line is one too."""
 
     def __enter__(self) -> _TurnTimer:
         left = max(0.0, self._start + SLOW_ANSWER_S - time.monotonic())
@@ -792,7 +798,7 @@ class _TurnTimer:
         took = time.monotonic() - self._start
         quiet = took if self._first is None else self._first
         log.log(
-            logging.WARNING if quiet > SLOW_ANSWER_S else logging.DEBUG,
+            logging.WARNING if self._warned or quiet > SLOW_ANSWER_S else logging.DEBUG,
             "assistant thread %d: turn %s after %.2f s: %s",
             self._instance,
             "ended" if kind is None else "broken off",
@@ -801,6 +807,7 @@ class _TurnTimer:
         )
 
     def _still_nothing(self) -> None:
+        self._warned = True
         log.warning(
             "assistant thread %d: no update from the agent %.0f s after its message",
             self._instance,
@@ -1014,6 +1021,9 @@ class AssistantThread:
     """When the message the agent works on, or will next, was queued (`time.monotonic`)."""
     turn: _TurnTimer | None = None
     """The turn that runs now."""
+    messages: int = 0
+    """How many messages of the user's it accepted: a save clears the unsaved mark only when it wrote
+    all of them (`_write_record`)."""
 
 
 _STALE = object()
@@ -2127,6 +2137,7 @@ class AssistantService:
                     mentions=[label for label, _ in mentions],
                     client_id=client_id,
                 )
+                target.messages += 1
                 if self.history is not None and self._project is not None and self._thread_id is not None:
                     self._unsaved[target.instance] = self._project
                 self._plan_id = None
@@ -3094,7 +3105,8 @@ class AssistantService:
             while True:
                 with self._lock:
                     record = self._thread_record() if self._owns(thread) else None
-                if record is None or not self._write_record(thread, record):
+                    messages = thread.messages
+                if record is None or not self._write_record(thread, record, messages):
                     return
                 with self._lock:
                     if not self._owns(thread) or self._project == Path(record.project):
@@ -3461,8 +3473,12 @@ class AssistantService:
                     self._unsaved.pop(t.instance, None)
         log.info("assistant history: cancelled pending late save(s) for deleted conversation")
 
-    def _write_record(self, thread: AssistantThread, record: ThreadRecord) -> bool:
+    def _write_record(self, thread: AssistantThread, record: ThreadRecord, messages: int) -> bool:
         """Under `_saving`: write `record` to its project's history; False when it could not be.
+
+        `messages` is the thread's count when `record` was taken. The unsaved mark is cleared only when
+        no message came since and the project is still in the folder written to: else the user's last
+        words are in no file there yet, and the save that brings them may fail.
 
         Never raises: the message was accepted, whatever happens to its file.
         """
@@ -3476,8 +3492,8 @@ class AssistantService:
             )
             return False
         with self._lock:
-            # Also right when a message came since: the project now has a file with the user's words.
-            self._unsaved.pop(thread.instance, None)
+            if thread.messages == messages and self._unsaved.get(thread.instance) == Path(record.project):
+                self._unsaved.pop(thread.instance)
         return True
 
     def holds_unsaved(self, folder: Path) -> bool:

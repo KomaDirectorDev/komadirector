@@ -8,7 +8,8 @@ that waits for the agent's state does it with `wait_for_agent` and gives it `ste
 - `step_in_log(folder)` for a core in another process: what its log says about the agent. The log names the
   step from 20 s on (`SLOW_START_S`).
 
-The limits belong to the tests. A wait that is over fails; it is never tried again.
+The limits belong to the tests, and so does what still counts at the limit (`Reads`). A wait that is over
+fails; it is never tried again.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,17 @@ from komadirector.assistant import AssistantService
 Status = dict[str, Any]
 
 STEP_LINES = 6
+
+
+class Reads(Enum):
+    """Which reads of the status count around the limit. A read that is `done` counts whenever it ends."""
+
+    ALWAYS = "always"
+    """The limit is checked after each read that is not done, with the time the read ended."""
+    BEFORE = "before"
+    """No read begins at or after the limit."""
+    BEFORE_AND_ONE = "before and one"
+    """As `BEFORE`, and then one last read."""
 
 
 @dataclass(frozen=True)
@@ -51,24 +64,32 @@ def wait_for_agent(
     *,
     pause: float = 0.05,
     late: Late | None = None,
+    reads: Reads = Reads.ALWAYS,
 ) -> Status:
     """The first status that is `done`; fails with the agent's step when the limit is over before.
 
-    `limit` is in seconds, or says from the seconds waited whether it is over. The status is read once more
-    after the limit, so a slow machine that skipped the last look does not fail an agent that is there.
+    `limit` is in seconds, or says from the seconds waited whether it is over (only with `Reads.ALWAYS`).
     """
     start = time.monotonic()
     over: str | None = None
     while True:
-        took = time.monotonic() - start
+        if reads is not Reads.ALWAYS:
+            assert not callable(limit) and late is None
+            took = time.monotonic() - start
+            if took >= limit:
+                s = status()
+                if reads is Reads.BEFORE_AND_ONE and done(s):
+                    return s
+                raise AssertionError(_over(what, took, f"at its limit: {step()}", s))
         s = status()
+        took = time.monotonic() - start
         if over is None:
             if done(s):
                 return s
-            if limit(took) if callable(limit) else took > limit:
+            if reads is Reads.ALWAYS and (limit(took) if callable(limit) else took > limit):
                 over = f"at its limit: {step()}"
                 if late is None:
-                    raise AssertionError(f"no {what} after {took:.1f} s; {over}\n{json.dumps(s)[:2000]}")
+                    raise AssertionError(_over(what, took, over, s))
                 over += "\n" + late.at_limit()
         elif late is not None and (done(s) or not late.still(s) or took > late.give_up):
             how = "READY LATE" if done(s) else "NOT READY"
@@ -76,6 +97,10 @@ def wait_for_agent(
                 f"{how}: the agent after {took:.1f} s: {json.dumps(s)[:2000]}\n{over}\n{late.at_end()}"
             )
         time.sleep(pause)
+
+
+def _over(what: str, took: float, over: str, s: Status) -> str:
+    return f"no {what} after {took:.1f} s; {over}\n{json.dumps(s)[:2000]}"
 
 
 def step_in(service: AssistantService) -> Callable[[], str]:

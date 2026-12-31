@@ -908,7 +908,8 @@ def test_acp_assistant_workflow_tools_and_permission_modes(tmp_path: Path) -> No
 
         def until(pred: Any, timeout: float = 45.0) -> dict[str, Any]:
             step = step_in_log(config_dir / "logs")
-            return wait_for_agent(status, "such state of the agent", pred, timeout, step, pause=0.1)
+            what = "such state of the agent"
+            return wait_for_agent(status, what, pred, lambda took: took >= timeout, step, pause=0.1)
 
         def turn(text: str) -> str:
             before = len([e for e in status()["entries"] if e["kind"] == "agent"])

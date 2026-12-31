@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
-from agent_wait import step_in, wait_for_agent
+from agent_wait import Reads, step_in, wait_for_agent
 from direct_python import PYTHON
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -247,6 +247,7 @@ def test_live_first_turn_conversation_protects_untitled(client: TestClient, stat
             lambda s: s["state"] == "ready",
             15.0,
             step_in(state.assistant),
+            reads=Reads.BEFORE_AND_ONE,
         )
 
         prompt = client.post(

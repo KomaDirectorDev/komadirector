@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from agent_wait import step_in, wait_for_agent
+from agent_wait import Reads, step_in, wait_for_agent
 from direct_python import PYTHON
 from fastapi.testclient import TestClient
 
@@ -35,6 +35,7 @@ def _wait_state(client: TestClient, states: set[str], timeout: float = WAIT_TIME
         lambda s: s["state"] in states,
         timeout,
         _step(client),
+        reads=Reads.BEFORE,
     )
 
 
@@ -57,6 +58,7 @@ def _turn(client: TestClient, headers: dict[str, str], text: str) -> str:
         lambda s: s["state"] == "ready" and len(agents(s)) > before,
         WAIT_TIMEOUT,
         _step(client),
+        reads=Reads.BEFORE,
     )
     return str(agents(status)[-1]["text"])
 

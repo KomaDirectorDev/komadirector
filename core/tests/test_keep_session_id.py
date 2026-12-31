@@ -63,7 +63,8 @@ class App:
         self._wait_for(f"agent that is {' or '.join(states)}", lambda s: s["state"] in states)
 
     def _wait_for(self, what: str, done: Callable[[dict[str, Any]], bool]) -> None:
-        wait_for_agent(self.status, what, done, WAIT, step_in(self.state.assistant), pause=0.02)
+        step = step_in(self.state.assistant)
+        wait_for_agent(self.status, what, done, lambda took: took >= WAIT, step, pause=0.02)
 
     def start(
         self, resume: str | None = None, command: list[str] = FAKE_AGENT, cwd: Path | None = None
