@@ -39,6 +39,12 @@ export interface EditedField {
    * is a change whatever it holds: also when it is put back to the saved value, because the save will replace that.
    */
   queued?: number;
+  /**
+   * The clicks (`IntentClick.number`) of Generate, Evaluate and batches that have not come to their save of the field yet:
+   * they wait for a check, the prompt or an earlier gap. Until then the field is a change whatever it holds, as for `queued`.
+   * Several can wait at once, and one that ends without a save takes back only its own.
+   */
+  clicks?: readonly number[];
   /** The saved value is another one than `on` now, and the user has not chosen between the two yet. */
   savedChanged?: true;
   /** The project holds `value` but for what a save trims: no change, only the text on screen, until it is typed on. */
@@ -57,7 +63,8 @@ const entriesOf = (edit: IntentEdit): [IntentField, EditedField][] =>
   INTENT_FIELDS.flatMap((field) => (edit[field] ? [[field, edit[field]] as [IntentField, EditedField]] : []));
 
 /** The fields of `edit` that are not saved, without those only kept as they were typed. */
-export const unsavedFields = (edit: IntentEdit): IntentEdit => Object.fromEntries(entriesOf(edit).filter(([, { stored }]) => !stored));
+export const unsavedFields = (edit: IntentEdit): IntentEdit =>
+  Object.fromEntries(entriesOf(edit).filter(([, { stored, clicks }]) => !stored || clicks));
 
 /** Whether two values are the same to the user: exactly, spaces and empty steps included. */
 const identical = (a: Value, b: Value): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -74,8 +81,17 @@ export const shownIntent = (saved: IntentDraft, edit: IntentEdit | undefined): I
 
 /** `field` now that the project holds `saved` for it: itself, marked for the user's choice, or null when it is no change any more. */
 function overSaved(field: IntentField, edited: EditedField, saved: Value, positions: GapPositions): EditedField | null {
-  const { value, on, sent, stored } = edited;
   if (edited.queued !== undefined) return edited; // nothing is over or asked before that save had its turn
+  const { clicks, ...change } = edited;
+  if (!clicks) return changeOver(field, edited, saved, positions);
+  // The user is asked as ever, but the field stays: an action is still to save what it held at the click.
+  const live = { ...(changeOver(field, change, saved, positions) ?? { value: edited.value, on: saved }), clicks };
+  return JSON.stringify(live) === JSON.stringify({ ...change, clicks }) ? edited : live;
+}
+
+/** `overSaved` for a field that no save waits for. */
+function changeOver(field: IntentField, edited: EditedField, saved: Value, positions: GapPositions): EditedField | null {
+  const { value, on, sent, stored } = edited;
   const same = (a: Value, b: Value) => savedAsSame(field, a, b, positions);
   if (stored) return same(value, saved) && !identical(value, saved) ? edited : null;
   if (sent && same(saved, sent.value)) {
@@ -117,7 +133,7 @@ export function withEdit(edits: IntentEdits, key: string, edit: IntentEdit): Int
 export function typeIntent(edit: IntentEdit, saved: IntentDraft, patch: Partial<IntentDraft>): IntentEdit {
   const typed = INTENT_FIELDS.flatMap((field) => {
     const value = patch[field];
-    const before = edit[field]?.stored ? { on: edit[field].value } : edit[field];
+    const before = edit[field]?.stored ? { on: edit[field].value, ...waiting(edit[field]) } : edit[field];
     return value === undefined ? [] : [[field, { on: saved[field], ...before, value }] as const];
   });
   return { ...edit, ...Object.fromEntries(typed) };
@@ -187,8 +203,23 @@ export function intentRequest(gap: Gap | null, values: Partial<IntentDraft>, pos
   };
 }
 
-/** The mark of a save that still waits, for a field that is changed otherwise. */
-const waiting = ({ queued }: EditedField): Pick<EditedField, "queued"> => (queued === undefined ? {} : { queued });
+/** The marks of the saves that still wait, for a field that is changed otherwise. */
+const waiting = ({ queued, clicks }: EditedField): Pick<EditedField, "queued" | "clicks"> =>
+  ({ ...(queued !== undefined && { queued }), ...(clicks && { clicks }) });
+
+/** `edited` with only those of its `clicks` that `stays` keeps. */
+function withClicks({ clicks = [], ...rest }: EditedField, stays: (click: number) => boolean): EditedField {
+  const left = clicks.filter(stays);
+  return left.length > 0 ? { ...rest, clicks: left } : rest;
+}
+
+/** `edit` once the user clicked, at `click`, an action that saves `values` after a while (`EditedField.clicks`). */
+export const intentClicked = (edit: IntentEdit, saved: IntentDraft, values: Partial<IntentDraft>, click: number): IntentEdit =>
+  mapSent(reopened(edit, saved, values), values, (edited) => ({ ...edited, clicks: [...(edited.clicks ?? []).filter((other) => other !== click), click] }));
+
+/** `edit` once the action of that click is to save nothing of it any more, or its save has the mark from now on. */
+export const intentReleased = (edit: IntentEdit, click: number): IntentEdit =>
+  Object.fromEntries(entriesOf(edit).map(([field, edited]) => [field, withClicks(edited, (other) => other !== click)]));
 
 /**
  * `edit` with every field of `values` as a change. One the user put back to the saved value since the click is none any
@@ -202,7 +233,7 @@ function reopened(edit: IntentEdit, saved: IntentDraft, values: Partial<IntentDr
 
 /** `edit` once the save of `values` asked for at the click numbered `click` waits for its turn (`EditedField.queued`). */
 export const intentQueued = (edit: IntentEdit, saved: IntentDraft, values: Partial<IntentDraft>, click: number): IntentEdit =>
-  mapSent(reopened(edit, saved, values), values, (edited) => ({ ...edited, queued: click }));
+  mapSent(reopened(intentReleased(edit, click), saved, values), values, (edited) => ({ ...edited, queued: click }));
 
 /** `edit` once the save of that click waits no longer, sent or not. A later one of the same field still can. */
 export const intentTurn = (edit: IntentEdit, click: number): IntentEdit =>
@@ -226,12 +257,15 @@ export const intentRefused = (edit: IntentEdit, values: Partial<IntentDraft>, po
     if (values[field] === undefined) return [[field, edited]];
     const { sent, ...change } = edited;
     if (sent?.before) return [[field, { ...change, sent: sent.before }]];
-    return change.queued === undefined && savedAsSame(field, change.value, change.on, positions) ? [] : [[field, change]];
+    return change.queued === undefined && !change.clicks && savedAsSame(field, change.value, change.on, positions) ? [] : [[field, change]];
   }));
 
-/** `edit` once the core saved `values`: what was typed since stays, now over the saved ones. The rest is `stored`. */
-export const intentSaved = (edit: IntentEdit, values: Partial<IntentDraft>): IntentEdit =>
-  mapSent(edit, values, (edited, value) => ({ value: edited.value, on: value, ...waiting(edited), ...(edited.queued === undefined && identical(edited.value, value) && { stored: true as const }) }));
+/**
+ * `edit` once the core saved `values`, asked for at `click`: what was typed since stays, now over the saved ones. The rest
+ * is `stored`. An older click writes nothing of the gap any more (`IntentOrder.newerSaved`), so none of its marks stay.
+ */
+export const intentSaved = (edit: IntentEdit, values: Partial<IntentDraft>, click: number): IntentEdit =>
+  mapSent(Object.fromEntries(entriesOf(edit).map(([field, edited]) => [field, withClicks(edited, (other) => other > click)])), values, (edited, value) => ({ value: edited.value, on: value, ...waiting(edited), ...(edited.queued === undefined && identical(edited.value, value) && { stored: true as const }) }));
 
 /** `edit` with each field that is in `values` changed by `change`. */
 function mapSent(edit: IntentEdit, values: Partial<IntentDraft>, change: (edited: EditedField, value: Value) => EditedField): IntentEdit {

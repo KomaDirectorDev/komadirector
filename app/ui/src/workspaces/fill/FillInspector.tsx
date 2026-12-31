@@ -21,14 +21,14 @@ import { goneIntents, goneSuggestions } from "./droppedInputs.ts";
 import { reportDropped } from "./useDroppedWithGap.ts";
 import { IntentCard } from "./IntentCard.tsx";
 import {
-  type IntentEdit, type IntentEdits, askedFields, fieldsToSave, intentNotSaved, intentQueued, intentRefused, intentRequest, intentSaved, intentSent, intentTurn, keepField, liveIntent,
+  type IntentEdit, type IntentEdits, askedFields, fieldsToSave, intentClicked, intentNotSaved, intentQueued, intentRefused, intentReleased, intentRequest, intentSaved, intentSent, intentTurn, keepField, liveIntent,
   savedFieldText, shownIntent, takeSavedField, typeIntent, unsavedFields, withEdit,
 } from "./intentEdits.ts";
 import { type IntentClick, intentOrderOf } from "./intentOrder.ts";
 import { type PromptFields, wroteNothing } from "./promptFields.ts";
 import { type GapSuggestions, type SuggestionsByGap, suggestionsFor, useStepSuggestions } from "./stepSuggestions.ts";
 import {
-  GAP_CLASSES, GAP_CLASS_HINTS, GAP_CLASS_LABELS, GAP_TRANSITIONS, type GapClass, type GapPair, type ProjectView,
+  GAP_CLASSES, GAP_CLASS_HINTS, GAP_CLASS_LABELS, GAP_TRANSITIONS, type GapClass, type GapPair, type IntentDraft, type ProjectView,
   activeGapList, candidatesToEvaluate, enginePlugins, gapClassifier, gapEnds, gapPositions, gapRecord, gapTag, generationInput, preferredPlugin, proposedSteps, readIntent,
   routedEngine, splitPluginRef, stagingCandidates, suggestRoute, waitForJobResult, writeIntent,
 } from "./model.ts";
@@ -483,6 +483,28 @@ export function FillInspector({
   const intentInput = (target: GapPair) =>
     writeIntent(intentDrafts[target.key] ?? readIntent(target.gap), gapPositions(project, target));
 
+  /** What the user changed in the gap's intent and has not saved, as it was drawn at the click. */
+  const changesOf = (target: GapPair) => {
+    const edit = unsavedFields(intentEdits[target.key] ?? {});
+    return { edit, asked: Object.fromEntries(Object.entries(edit).map(([field, { value }]) => [field, value])) as Partial<IntentDraft> };
+  };
+
+  /**
+   * Marks the changes of `targets` as about to be saved by the action of `click`, which has to wait first. From then on
+   * they are unapplied, whatever the user makes of them. Returns what ends that; to be called however the action ends,
+   * because one that is refused, fails or finds another project saves nothing.
+   */
+  const holdIntents = (targets: readonly GapPair[], click: IntentClick) => {
+    const held = targets.filter((target) => Object.keys(changesOf(target).edit).length > 0);
+    for (const target of held) {
+      changeIntent(target.key, (current) => intentClicked(current, readIntent(newestOf(target).now.gap), changesOf(target).asked, click.number));
+    }
+    if (held.length > 0) console.info(`fill: the intents of ${held.length} gap(s) stay unapplied until the action saves them or ends`);
+    return () => {
+      if (held.length > 0) flushSync(() => held.forEach(({ key }) => changeIntent(key, (current) => intentReleased(current, click.number))));
+    };
+  };
+
   /**
    * Saves the changed fields of the gap's intent as they were when the user asked, at `click`. Unless the user saved a
    * newer intent since, or one whose answer is missing: a batch comes to its later gaps after a while, Generate and
@@ -492,14 +514,16 @@ export function FillInspector({
    * else saved meanwhile is not written either; it waits for the user's choice.
    */
   const saveIntent = async (target: GapPair, click: IntentClick): Promise<void> => {
-    const edit = unsavedFields(intentEdits[target.key] ?? {});
+    const { edit, asked } = changesOf(target);
     if (Object.keys(edit).length === 0) return;
     // Save intent and a batch can ask for the same changes: the second joins the first request.
     const values = JSON.stringify(Object.entries(edit).map(([field, { value }]) => [field, value]));
     const last = intentRequests.current.get(target.key);
-    if (last?.values === values) return last.done;
+    if (last?.values === values) {
+      const joined = () => flushSync(() => changeIntent(target.key, (current) => intentReleased(current, click.number)));
+      return last.done.finally(joined);
+    }
     // Marked before any wait: until the save is answered, what it changes is unapplied, whatever the user makes of it.
-    const asked = Object.fromEntries(Object.entries(edit).map(([field, { value }]) => [field, value]));
     changeIntent(target.key, (current) => intentQueued(current, readIntent(newestOf(target).now.gap), asked, click.number));
     const done = intentSaves.track(intentOrder.inTurn(target.key, click, LEAVE_TIMEOUT_MS, () => sendIntent(target, edit, click)));
     const entry = { values, done };
@@ -551,7 +575,7 @@ export function FillInspector({
       }
       intentOrder.saved(target.key, click, values);
       // Drawn at once: leaving looks for drafts as soon as this resolves. What was edited on is not saved yet, and stays.
-      flushSync(() => changeIntent(target.key, (current) => intentSaved(current, values)));
+      flushSync(() => changeIntent(target.key, (current) => intentSaved(current, values, click.number)));
       return;
     }
   };
@@ -781,6 +805,7 @@ export function FillInspector({
     if (!genPlugin) return;
     clearErrors();
     const click = intentOrder.click();
+    const release = holdIntents([pair], click);
     try {
       const seed = parseSeed();
       const validated = await validateAndPruneGen();
@@ -806,6 +831,8 @@ export function FillInspector({
         openTrustDialog(genPlugin.id);
       }
       setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      release();
     }
   };
 
@@ -818,6 +845,7 @@ export function FillInspector({
     if (!genPlugin || selectedPairs.length === 0) return;
     clearErrors();
     const click = intentOrder.click();
+    const release = holdIntents(selectedPairs, click);
     try {
       const seed = parseSeed();
       const validated = await validateAndPruneGen();
@@ -850,6 +878,8 @@ export function FillInspector({
         openTrustDialog(genPlugin.id);
       }
       setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      release();
     }
   };
 
@@ -862,6 +892,7 @@ export function FillInspector({
     if (!evalPlugin || evalTargets.paths.length === 0) return;
     clearErrors();
     const click = intentOrder.click();
+    const release = holdIntents([pair], click);
     try {
       const hidden = normalizeSettingsSchema(evalPlugin.settingsSchema, evalPlugin.capabilities).hiddenFields;
       const pruned = pruneHiddenValues(currentEvalSettings, hidden) as Record<string, Schema<"JsonValue">>;
@@ -901,6 +932,8 @@ export function FillInspector({
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      release();
     }
   };
 
