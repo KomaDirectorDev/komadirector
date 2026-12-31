@@ -60,6 +60,8 @@ class Plugin:
         if settings.do == "stay":  # a thread that is no daemon: the process does not end by itself
             helper()
             threading.Thread(target=time.sleep, args=(120,), daemon=False).start()
+        elif settings.do == "helper":  # and ends by itself when told to
+            helper()
         elif settings.do == "leave":
             helper(**LEAVE)
         elif settings.do == "crash":  # the helper holds the plugin's own output open where it inherits it
@@ -359,29 +361,56 @@ def test_without_a_job_object_the_plugin_still_works(
 def test_without_a_watch_the_plugin_still_works(
     world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fails: str
 ) -> None:
-    """The system refuses to tell of the end of a process, or a thread: one warning, no signal to a group."""
+    """The system refuses to tell of the end of a process, or a thread: one warning, no signal to a group.
+
+    On Windows whoever notices the end then ends the tree and closes the job's handle, once.
+    """
 
     def refuse(*_args: object) -> None:
-        raise OSError(errno.EMFILE, "refused") if fails == "the wait" else RuntimeError("refused")
+        raise OSError(errno.EMFILE, "refused")
+
+    real_start = threading.Thread.start
+
+    def start(thread: threading.Thread) -> None:
+        if thread.name.startswith("plugin-process-"):
+            raise RuntimeError("refused")
+        real_start(thread)
 
     if fails == "the wait":
         monkeypatch.setattr(process_tree.PluginProcess, "_await_end", refuse)
     else:
-        monkeypatch.setattr(process_tree.PluginProcess, "watch", refuse)
-    if sys.platform != "win32":
+        monkeypatch.setattr(threading.Thread, "start", start)
+    closed: list[int] = []
+    if sys.platform == "win32":
+        real_close = process_tree._kernel32.CloseHandle
+
+        def close(handle: int) -> object:
+            closed.append(handle)
+            return real_close(handle)
+
+        monkeypatch.setattr(process_tree._kernel32, "CloseHandle", close)
+    else:
         monkeypatch.setattr(os, "killpg", lambda *_: pytest.fail("a group was signalled"))
     with caplog.at_level(logging.WARNING, logger="komadirector"):
         plugin = world.plugin()
     warnings = [r.getMessage() for r in caplog.records if "may outlive it" in r.getMessage()]
     assert len(warnings) == 1 and "refused" not in warnings[0]
-    first = plugin._proc
-    plugin.close()
-    assert first is not None and first.returncode == 0
-    queue, job = world.job(plugin, "stay")  # does not end by itself
-    assert queue.wait(job, 60).state is JobState.SUCCEEDED
-    second = plugin._proc
-    plugin.close()
-    assert second is not None and second.poll() not in (None, 0) and not plugin.loaded
+    for do, by_itself in (("helper", True), ("stay", False)):
+        (world.folder / "helper.pid").unlink(missing_ok=True)
+        queue, job = world.job(plugin, do)
+        assert queue.wait(job, 60).state is JobState.SUCCEEDED
+        proc, helper = plugin._proc, world.process("helper")
+        assert proc is not None and proc.poll() is None and helper.alive()  # asked, but it still runs
+        closed.clear()  # those of the start
+        plugin.close()
+        assert (proc.returncode == 0) is by_itself and not plugin.loaded
+        assert proc.poll() == proc.wait() == proc.returncode
+        if sys.platform == "win32":
+            assert isinstance(proc, process_tree.PluginProcess)
+            assert closed == [proc._job]
+            assert gone(helper)
+        else:
+            helper.end()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="process groups exist on Linux and macOS only")
