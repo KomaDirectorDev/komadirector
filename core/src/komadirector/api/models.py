@@ -314,8 +314,15 @@ class PageSplitRef(_Body):
     cut_id: str | None = None
 
 
+class CutRef(_Body):
+    """One cut as the client showed it, sent in `PageSplitsRequest.cutsWas`."""
+
+    id: str
+    preprocess: list[PreprocessStepInput] = Field(default_factory=list)
+
+
 class PageSplitsRequest(_Body):
-    """Edited split polygons to apply to a page, optionally naming the saved splits (`was`)."""
+    """Edited split polygons to apply to a page, optionally naming what they were made from."""
 
     polygons: list[list[list[float]]]
     cut_ids: list[str | None] | None = None
@@ -327,6 +334,12 @@ class PageSplitsRequest(_Body):
         description="The page's saved splits this Apply was made from. When the page's saved splits "
         "differ from `was`, the core checks whether the page already holds the requested applied "
         "splits (a repeated Apply) and otherwise answers 409 `SplitsConflictError` without writing",
+    )
+    cuts_was: list[CutRef] | None = Field(
+        None,
+        description="The project's cuts, in their order, that this Apply was made from. When it would "
+        "remove a cut whose preprocessing steps are others now, or remove cuts or change their order while "
+        "that order is another one now, the core answers 409 `SplitsCutsConflictError` without writing",
     )
 
 

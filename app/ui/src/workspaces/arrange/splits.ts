@@ -309,27 +309,36 @@ export const SPLITS_CONFLICT = "SplitsConflictError";
 /** Plain-sentence explanation shown when Apply is refused because the saved splits changed first. */
 export const SPLITS_CONFLICT_MESSAGE = "The splits were not applied because the saved splits changed first.";
 
-/**
- * The error message shown for a failed Apply: a plain sentence when the core refused it for
- * changed saved splits (`SPLITS_CONFLICT`), never the raw core message.
- */
+/** The core error type when an Apply is refused because steps or an order of the cuts it would take away are new to it. */
+export const SPLITS_CUTS_CONFLICT = "SplitsCutsConflictError";
+
+/** The core error type when splits are refused because an unfinished job makes something for a gap they remove. */
+export const SPLITS_JOB = "SplitsJobError";
+
+/** What the page says for each reason the core refuses an Apply for. */
+const APPLY_REFUSALS: ReadonlyMap<string, string> = new Map([
+  [SPLITS_CONFLICT, SPLITS_CONFLICT_MESSAGE],
+  [SPLITS_CUTS_CONFLICT, "The splits were not applied because the preprocessing steps or the order of the cuts changed first."],
+  [SPLITS_JOB, "The splits were not applied because a job for a gap they remove has not finished. Wait for it or cancel it, then apply them again."],
+]);
+
+/** The plain sentence for an Apply the core refused for one of these reasons; undefined for every other error. */
+export const applyRefusal = (error: unknown): string | undefined =>
+  error instanceof CoreError ? APPLY_REFUSALS.get(error.type) : undefined;
+
+/** The error message shown for a failed Apply: a plain sentence when the core refused it (`applyRefusal`), never its raw message. */
 export function applyErrorMessage(error: unknown): string {
-  if (error instanceof CoreError && error.type === SPLITS_CONFLICT) {
-    return SPLITS_CONFLICT_MESSAGE;
-  }
-  return error instanceof Error ? error.message : String(error);
+  return applyRefusal(error) ?? (error instanceof Error ? error.message : String(error));
 }
 
 /**
- * The error `Apply splits` throws to Save and leaving notices: wraps only `SPLITS_CONFLICT` with
+ * The error `Apply splits` throws to Save and leaving notices: wraps only an `applyRefusal` with
  * the plain sentence (`cause` kept for `saveCheck`), and passes every other error through unchanged
  * so Save still sees `CoreError` statuses such as another opening's 409.
  */
 export function applyThrownError(error: unknown): unknown {
-  if (error instanceof CoreError && error.type === SPLITS_CONFLICT) {
-    return new Error(SPLITS_CONFLICT_MESSAGE, { cause: error });
-  }
-  return error;
+  const refusal = applyRefusal(error);
+  return refusal === undefined ? error : new Error(refusal, { cause: error });
 }
 
 /**

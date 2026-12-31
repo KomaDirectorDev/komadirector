@@ -85,6 +85,8 @@ MAX_FINISHED = 500
 """Finished jobs kept for listing; older ones are forgotten (their outputs stay on disk). Jobs whose results
 are not saved are kept on top of these."""
 
+FILLS_GAP = (Role.GENERATE, Role.MOTION, Role.UPSCALE)
+"""The roles whose job makes images or clips for the gap it was submitted for."""
 
 Stage = Literal["preview", "final"]
 
@@ -168,6 +170,8 @@ class JobInfo(BaseModel):
     """Settings that differ between a preview and its final: `{name: {"preview": v, "final": v}}`."""
     scope: str | None = None
     """The project opening this job was submitted in; None: submitted outside any."""
+    gap: tuple[str, str] | None = None
+    """The two ends of the gap the job was submitted for."""
     save_error: str | None = None
     """Why the finish hook (run record, gap attachment) failed; None when it succeeded. The
     job's outputs are kept: `JobQueue.save_again` tries the hook again."""
@@ -298,6 +302,7 @@ class _Entry:
             follows=self.follows,
             settings_diff=dict(self.settings_diff),
             scope=self.scope,
+            gap=self.gap,
             save_error=self.save_error,
             publish_root=self.publish_root,
         )

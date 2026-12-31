@@ -6,6 +6,7 @@ import { beforeEach, test } from "node:test";
 import { type DraftSave, draftsToSave, hasProjectDrafts, registerDraft, registerWork, wrapDraft } from "../../src/state/projectDrafts.ts";
 import { gapEnds, gapKey, gapTag } from "../../src/workspaces/fill/model.ts";
 import { applyQuestion, replaceQuestion } from "../../src/workspaces/arrange/attachedWork.ts";
+import { SPLITS_JOB } from "../../src/workspaces/arrange/splits.ts";
 import { KEPT_CHANGING, type SegmentSteps, type SegmentedProject, gainedWork, makesFor, notApplied, useSegmentRuns } from "../../src/workspaces/arrange/segmentRuns.ts";
 
 const runs = () => useSegmentRuns.getState();
@@ -462,4 +463,10 @@ test("another refusal is not tried again", async () => {
   const saving = async () => { sent += 1; throw new CoreError("ProjectSavingError", "the project is being saved", 409); };
   assert.deepEqual(await outcome({ apply: saving }), { written: false, says: "the project is being saved" });
   assert.equal(sent, 1);
+});
+
+test("a result the core refuses for a job that started just before is kept out in the words of one found in time", async () => {
+  const { finish } = started("p1", { apply: () => Promise.reject(new CoreError(SPLITS_JOB, "the core's words", 409)) });
+  await finish({ state: "succeeded" });
+  assert.deepEqual(run("p1"), { running: null, error: notApplied(["a job that has not finished"]), issues: [] });
 });

@@ -1112,7 +1112,10 @@ export type paths = {
          *
          *     When `was` is provided and the page's saved splits differ from `was`, returns the existing
          *     cuts without writing if the page already holds the requested applied splits, or answers
-         *     409 `SplitsConflictError` without writing anything.
+         *     409 `SplitsConflictError` without writing anything. `cutsWas` does the same for the
+         *     preprocessing steps and the order of the cuts (409 `SplitsCutsConflictError`). While an
+         *     unfinished job makes something for a gap that would go away with a removed cut, the answer is
+         *     409 `SplitsJobError`.
          */
         put: operations["set_page_splits_pages__page_id__splits_put"];
         post?: never;
@@ -1131,7 +1134,13 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Page Splits From Run */
+        /**
+         * Page Splits From Run
+         * @description Write the splits a segmentation run found to its page.
+         *
+         *     Answers 409 `SplitsJobError` without writing anything while an unfinished job makes something
+         *     for a gap that would go away with a replaced cut.
+         */
         post: operations["page_splits_from_run_pages__page_id__splits_from_run_post"];
         delete?: never;
         options?: never;
@@ -2588,6 +2597,16 @@ export type components = {
             /** Src */
             src: string;
         };
+        /**
+         * CutRef
+         * @description One cut as the client showed it, sent in `PageSplitsRequest.cutsWas`.
+         */
+        CutRef: {
+            /** Id */
+            id: string;
+            /** Preprocess */
+            preprocess?: components["schemas"]["PreprocessStepInput"][];
+        };
         /** CutsResult */
         CutsResult: {
             /** Cuts */
@@ -3429,11 +3448,16 @@ export type components = {
         };
         /**
          * PageSplitsRequest
-         * @description Edited split polygons to apply to a page, optionally naming the saved splits (`was`).
+         * @description Edited split polygons to apply to a page, optionally naming what they were made from.
          */
         PageSplitsRequest: {
             /** Cutids */
             cutIds?: (string | null)[] | null;
+            /**
+             * Cutswas
+             * @description The project's cuts, in their order, that this Apply was made from. When it would remove a cut whose preprocessing steps are others now, or remove cuts or change their order while that order is another one now, the core answers 409 `SplitsCutsConflictError` without writing
+             */
+            cutsWas?: components["schemas"]["CutRef"][] | null;
             /** Insertindex */
             insertIndex?: number | null;
             /** Plugin */

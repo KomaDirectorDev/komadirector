@@ -603,3 +603,210 @@ def test_apply_splits_redrawn_same_box_with_was_replaces_cut_and_gap(tmp_path: P
     assert next_cuts[0].id != first_id
     assert next_cuts[1].id == second_id
     assert op.project.gaps == []
+
+
+BOXES = [
+    [[20.0, 20.0], [580.0, 20.0], [580.0, 280.0], [20.0, 280.0]],
+    [[20.0, 300.0], [580.0, 300.0], [580.0, 580.0], [20.0, 580.0]],
+    [[20.0, 600.0], [580.0, 600.0], [580.0, 880.0], [20.0, 880.0]],
+]
+
+
+def _split_page(client: TestClient, tmp_path: Path) -> tuple[Any, list[str]]:
+    """A project with one page split into three cuts: the page and the ids of the cuts."""
+    _call(client, "POST", "/project/create", {"folder": str(tmp_path / "proj")})
+    page_file = tmp_path / "page.png"
+    draw_page().save(page_file)
+    page = _call(client, "POST", "/pages/import", {"path": str(page_file)})["page"]
+    saved = _call(client, "PUT", f"/pages/{page['id']}/splits", {"polygons": BOXES, "was": []})
+    return saved["page"], [c["id"] for c in saved["cuts"]]
+
+
+def _generate(client: TestClient, after: str, before: str) -> dict[str, Any]:
+    """Submit a generation for the gap `after` to `before`."""
+    cuts = {c["id"]: c["src"] for c in _call(client, "GET", "/project")["project"]["cuts"]}
+    paths = list(cuts.values())
+    body = {
+        "pluginId": "generate.fake-blend",
+        "input": {"cut_a": cuts.get(after, paths[0]), "cut_b": cuts.get(before, paths[-1])},
+        "gap": [after, before],
+    }
+    job: dict[str, Any] = _call(client, "POST", "/jobs", body)
+    return job
+
+
+def _refused(client: TestClient, method: str, url: str, body: Any, error_type: str) -> str:
+    """The message of a 409 `error_type` that left the project, its file and its cut files as they were."""
+    before = _call(client, "GET", "/project")
+    folder = Path(before["folder"])
+    files = sorted(p.name for p in (folder / "cuts").iterdir())
+    disk = (folder / "project.json").read_bytes()
+    r = client.request(method, url, json=body, headers=AUTH)
+    assert r.status_code == 409, f"{r.status_code} {r.text}"
+    assert r.json()["error"]["type"] == error_type
+    assert _call(client, "GET", "/project") == before
+    assert sorted(p.name for p in (folder / "cuts").iterdir()) == files
+    assert (folder / "project.json").read_bytes() == disk
+    return str(r.json()["error"]["message"])
+
+
+def test_api_splits_are_refused_while_a_job_makes_something_for_a_gap_they_remove(
+    client: TestClient, tmp_path: Path
+) -> None:
+    page, (first, second, third) = _split_page(client, tmp_path)
+    url = f"/pages/{page['id']}/splits"
+    _call(client, "POST", "/jobs/pause")  # the job stays unfinished as long as the test needs
+    job = _generate(client, first, second)
+    without_second = {
+        "polygons": [BOXES[0], BOXES[2]],
+        "cutIds": [first, third],
+        "was": page["splits"],
+    }
+    message = _refused(client, "PUT", url, without_second, "SplitsJobError")
+    assert "has not finished" in message
+
+    # Splits that keep both ends of the gap do not touch the job.
+    kept = _call(client, "PUT", url, {**without_second, "polygons": BOXES[:2], "cutIds": [first, second]})
+    assert [c["id"] for c in kept["cuts"]] == [first, second]
+
+    without_second = {"polygons": [BOXES[0]], "cutIds": [first], "was": kept["page"]["splits"]}
+    _refused(client, "PUT", url, without_second, "SplitsJobError")
+    _call(client, "POST", f"/jobs/{job['id']}/cancel")
+    assert len(_call(client, "PUT", url, without_second)["cuts"]) == 1
+
+
+def test_api_a_segmentation_is_not_applied_while_a_job_fills_a_gap_it_removes(
+    client: TestClient, tmp_path: Path
+) -> None:
+    page, (first, second, _) = _split_page(client, tmp_path)
+    run = _wait_job(client, "segment.fake-gutters", {"page": page["src"]})
+    _call(client, "POST", "/jobs/pause")
+    job = _generate(client, first, second)
+    url, body = f"/pages/{page['id']}/splits/from-run", {"runId": run["id"], "apply": True}
+    _refused(client, "POST", url, body, "SplitsJobError")
+    _call(client, "POST", f"/jobs/{job['id']}/cancel")
+    assert _call(client, "POST", url, body)["cuts"]
+
+
+def test_api_splits_are_refused_while_a_job_fills_a_gap_beside_a_key_they_remove(
+    client: TestClient, tmp_path: Path
+) -> None:
+    page, (first, second, third) = _split_page(client, tmp_path)
+    job = _generate(client, second, third)
+    deadline = time.monotonic() + 30
+    while (done := _call(client, "GET", f"/jobs/{job['id']}"))["state"] != "succeeded":
+        assert done["state"] in ("queued", "running") and time.monotonic() < deadline, done
+        time.sleep(0.01)
+    _call(client, "PUT", f"/gaps/{second}/{third}/chosen", {"chosen": done["outputs"][:1]})
+    accepted = _call(client, "POST", f"/gaps/{second}/{third}/keys", {"path": done["outputs"][0]})
+    key = accepted["project"]["keys"][-1]["id"]
+    _call(client, "POST", "/jobs/pause")
+    _generate(client, second, key)
+    # The third cut goes, and the key between it and the second goes with it.
+    body = {"polygons": BOXES[:2], "cutIds": [first, second], "was": page["splits"]}
+    _refused(client, "PUT", f"/pages/{page['id']}/splits", body, "SplitsJobError")
+
+
+def _cuts_was(view: dict[str, Any]) -> list[dict[str, Any]]:
+    """What a page sends as `cutsWas` for the project `view` it shows."""
+    fields = ("id", "pluginId", "settings", "enabled")
+    return [
+        {"id": c["id"], "preprocess": [{k: s[k] for k in fields} for s in c["preprocess"]]}
+        for c in view["project"]["cuts"]
+    ]
+
+
+def _add_step(client: TestClient, cut_id: str, settings: dict[str, Any] | None = None) -> Any:
+    step = {"pluginId": "preprocess.fake-bubbles", "settings": settings or {}}
+    return _call(client, "PUT", f"/cuts/{cut_id}/preprocess", {"steps": [step]})
+
+
+def test_api_splits_are_refused_when_a_removed_cut_got_steps_since(
+    client: TestClient, tmp_path: Path
+) -> None:
+    page, (first, second, third) = _split_page(client, tmp_path)
+    url = f"/pages/{page['id']}/splits"
+    seen = _cuts_was(_call(client, "GET", "/project"))
+    body = {
+        "polygons": [BOXES[0], BOXES[2]],
+        "cutIds": [first, third],
+        "was": page["splits"],
+        "cutsWas": seen,
+    }
+    added = _add_step(client, second)
+    message = _refused(client, "PUT", url, body, "SplitsCutsConflictError")
+    assert "preprocessing steps" in message
+
+    # Other settings of a step the page knows are a change too.
+    seen = _cuts_was(added)
+    changed = _add_step(client, second, {"threshold": 7})
+    _refused(client, "PUT", url, {**body, "cutsWas": seen}, "SplitsCutsConflictError")
+
+    # The page knows them now: the user agreed, so they go.
+    applied = _call(client, "PUT", url, {**body, "cutsWas": _cuts_was(changed)})
+    assert [c["id"] for c in applied["cuts"]] == [first, third]
+
+
+def test_api_splits_go_on_when_steps_changed_only_at_a_cut_that_stays(
+    client: TestClient, tmp_path: Path
+) -> None:
+    page, (first, second, third) = _split_page(client, tmp_path)
+    seen = _cuts_was(_call(client, "GET", "/project"))
+    _add_step(client, first)
+    body = {
+        "polygons": [BOXES[0], BOXES[2]],
+        "cutIds": [first, third],
+        "was": page["splits"],
+        "cutsWas": seen,
+    }
+    applied = _call(client, "PUT", f"/pages/{page['id']}/splits", body)
+    assert len(applied["cuts"][0]["preprocess"]) == 1 and second not in [c["id"] for c in applied["cuts"]]
+
+
+@pytest.mark.parametrize("removes", [True, False])
+def test_api_splits_are_refused_when_the_order_they_change_is_new(
+    client: TestClient, tmp_path: Path, removes: bool
+) -> None:
+    page, (first, second, third) = _split_page(client, tmp_path)
+    url = f"/pages/{page['id']}/splits"
+    body = {
+        "polygons": [BOXES[0], BOXES[2]] if removes else BOXES,
+        "cutIds": [first, third] if removes else [first, second, third],
+        "was": page["splits"],
+        "cutsWas": _cuts_was(_call(client, "GET", "/project")),
+    }
+    moved = _call(client, "POST", "/cuts/move", {"ids": [first], "index": 3})
+    assert "order" in _refused(client, "PUT", url, body, "SplitsCutsConflictError")
+    applied = _call(client, "PUT", url, {**body, "cutsWas": _cuts_was(moved)})
+    order = [c["id"] for c in applied["project"]["project"]["cuts"]]
+    assert order == ([first, third] if removes else [first, second, third])
+    # The same Apply again, its answer lost: it changes nothing any more, so there is nothing to refuse.
+    again = {**body, "was": applied["page"]["splits"], "cutsWas": _cuts_was(moved)}
+    assert _call(client, "PUT", url, again)["page"] == applied["page"]
+
+
+def test_api_splits_that_lose_no_order_ignore_a_new_one(client: TestClient, tmp_path: Path) -> None:
+    """Cuts added or moved elsewhere are no reason to refuse splits that keep every cut in its place."""
+    page, _ = _split_page(client, tmp_path)
+    extra = [str(_make_page_image(tmp_path / f"extra{i}.png")) for i in range(2)]
+    _call(client, "POST", "/cuts/import", {"files": extra})
+    view = _call(client, "GET", "/project")
+    ids = [c["id"] for c in view["project"]["cuts"]]
+    _call(client, "POST", "/cuts/move", {"ids": [ids[4]], "index": 3})
+    body = {
+        "polygons": [*BOXES[:2], [[20.0, 610.0], [580.0, 610.0], [580.0, 880.0], [20.0, 880.0]]],
+        "cutIds": ids[:3],
+        "was": page["splits"],
+        "cutsWas": _cuts_was(view),
+    }
+    applied = _call(client, "PUT", f"/pages/{page['id']}/splits", body)
+    assert [c["id"] for c in applied["project"]["project"]["cuts"]] == [*ids[:3], ids[4], ids[3]]
+
+
+def test_api_splits_of_a_client_without_cuts_was_apply_as_before(client: TestClient, tmp_path: Path) -> None:
+    page, (first, second, third) = _split_page(client, tmp_path)
+    _add_step(client, second)
+    _call(client, "POST", "/cuts/move", {"ids": [first], "index": 3})
+    body = {"polygons": [BOXES[0], BOXES[2]], "cutIds": [first, third], "was": page["splits"]}
+    applied = _call(client, "PUT", f"/pages/{page['id']}/splits", body)
+    assert [c["id"] for c in applied["cuts"]] == [first, third]

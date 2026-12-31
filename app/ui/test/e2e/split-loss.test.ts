@@ -1,0 +1,202 @@
+// Splits written while other work is on its way (issue #70): nothing the user made or started goes away without a
+// word. Each test holds a request, or the question of Apply, at the moment that matters; none waits for a time.
+import { call } from "@komadirector/core-client";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
+import type { Browser, Dialog, Page } from "playwright-core";
+import { BROWSERS, type Env, browserNames, openUi, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+
+const box = (top: number, bottom: number) => [[5, top], [95, top], [95, bottom], [5, bottom]];
+const APPLY = "**/pages/*/splits";
+const FROM_RUN = "**/pages/*/splits/from-run";
+const STEPS = "**/cuts/*/preprocess";
+
+for (const name of browserNames) {
+  describe(`splits beside other work (${name})`, () => {
+    let env: Env;
+    let browser: Browser;
+    let page: Page;
+    let images: string[];
+    let projects = 0;
+    /** The page split into three cuts, and their ids. */
+    let pageId: string;
+    let cutIds: string[];
+    const releasers: (() => void)[] = [];
+    /** Answers a question of the page. */
+    let answer: (dialog: Dialog) => Promise<void>;
+    afterEach(saveOnFailure(() => page, `split-loss (${name})`));
+
+    before(async () => {
+      env = await startEnv();
+      images = await writeImages(path.join(env.work, "images"), 1);
+      browser = await BROWSERS[name]!.launch();
+    });
+    after(async () => {
+      await browser?.close();
+      await env?.close();
+    });
+
+    beforeEach(async () => {
+      await call(env.client.api.POST("/jobs/resume"));
+      projects += 1;
+      await call(env.client.api.POST("/project/create", { body: { folder: path.join(env.work, `proj${projects}`) } }));
+      const imported = await call(env.client.api.POST("/pages/import", { body: { path: images[0]! } }));
+      pageId = imported.page.id;
+      const { width, height } = imported.page;
+      const scaled = [box(2, 30), box(35, 60), box(65, 98)].map((points) => points.map(([x, y]) => [(x! * width) / 100, (y! * height) / 100]));
+      const saved = await call(env.client.api.PUT("/pages/{page_id}/splits", {
+        params: { path: { page_id: pageId } }, body: { polygons: scaled, was: [] },
+      }));
+      cutIds = saved.cuts.map((cut) => cut.id);
+      page = await openUi(browser, env);
+      // Fill classifies the gap it shows, which is then something the question of Apply names: always, not only
+      // when the class came in time.
+      await settleShownGap(env, page);
+      answer = (dialog) => dialog.accept();
+      page.on("dialog", (dialog) => void answer(dialog));
+      await page.getByTestId("workspace-arrange").click();
+      await page.getByTestId("cut-count").filter({ hasText: "3 cuts" }).waitFor();
+    });
+    afterEach(async () => {
+      await unrouteAndWait(page, releasers.splice(0));
+      await page?.context().close();
+    });
+
+    const project = async () => (await call(env.client.api.GET("/project"))).project;
+    const order = async () => (await project()).cuts.map((cut) => cut.id);
+    const splitError = (text: string | RegExp) => page.getByTestId("split-error").filter({ hasText: text }).waitFor({ timeout: 10_000 });
+
+    /** Holds the next request to `url`; `sent` resolves once the page made it, `release` lets the core have it. */
+    const hold = async (url: string) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      releasers.push(release);
+      let made!: () => void;
+      const sent = new Promise<void>((resolve) => (made = resolve));
+      await page.route(url, async (route) => {
+        made();
+        await gate;
+        await route.continue();
+      }, { times: 1 });
+      return { sent, release };
+    };
+    const openPage = async () => {
+      await page.getByTestId("open-page-view").click();
+      await page.locator("[data-testid=split-polygon]").nth(2).waitFor();
+    };
+    /** Takes the second split away on screen. */
+    const deleteSecond = async () => {
+      await page.locator("[data-testid=split-list-item][data-split-index='1']").click();
+      await page.getByTestId("delete-split").click();
+      await page.locator("[data-testid=split-polygon]").nth(2).waitFor({ state: "detached" });
+    };
+    const addStep = async (steps: number) => {
+      await call(env.client.api.PUT("/cuts/{cut_id}/preprocess", {
+        params: { path: { cut_id: cutIds[1]! } },
+        body: { steps: Array.from({ length: steps }, () => ({ id: null, pluginId: "preprocess.fake-tone", settings: {}, enabled: true })) },
+      }));
+    };
+    /** Starts a generation for the gap between the first two cuts; the paused queue keeps it from ending. */
+    const generate = async () => {
+      await call(env.client.api.POST("/jobs/pause"));
+      const { cuts } = await project();
+      return await call(env.client.api.POST("/jobs", {
+        body: {
+          pluginId: "generate.fake-blend", input: { cut_a: cuts[0]!.src, cut_b: cuts[1]!.src }, settings: {},
+          gap: [cutIds[0]!, cutIds[1]!], tag: `gap ${cutIds[0]}→${cutIds[1]}`,
+        },
+      }));
+    };
+
+    test("Apply is refused while a generation that started just before makes something for a gap it removes", async () => {
+      await openPage();
+      await deleteSecond();
+      const { sent, release } = await hold(APPLY);
+      await page.getByTestId("apply-splits").click();
+      await sent;
+      const job = await generate();
+      release();
+      await splitError("The splits were not applied because a job for a gap they remove has not finished.");
+      assert.deepEqual(await order(), cutIds);
+      assert.equal(await page.locator("[data-testid=split-polygon]").count(), 2, "the edits stay");
+
+      await call(env.client.api.POST("/jobs/{job_id}/cancel", { params: { path: { job_id: job.id } } }));
+      await page.getByTestId("apply-splits").click();
+      await page.getByTestId("apply-splits").filter({ hasText: /^Apply splits$/ }).waitFor();
+      assert.deepEqual(await order(), [cutIds[0], cutIds[2]]);
+      assert.equal(await page.getByTestId("split-error").count(), 0);
+    });
+
+    test("a segmentation is not applied when a generation started just before its result is written", async () => {
+      await openPage();
+      const { sent, release } = await hold(FROM_RUN);
+      await page.getByTestId("run-segment").click();
+      await sent;
+      await generate();
+      release();
+      await splitError(/Not applied: work was added to cuts of this page .*\(a job that has not finished\)/);
+      assert.deepEqual(await order(), cutIds);
+    });
+
+    test("a preprocessing step that comes after the splits took its cut away is named in the Grid", async () => {
+      await page.locator('[data-testid=cut-cell][data-index="1"]').click();
+      await page.getByTestId("preprocess-plugin-select").selectOption("preprocess.fake-tone");
+      const { sent, release } = await hold(STEPS);
+      await page.getByTestId("preprocess-add-step").click();
+      await sent;
+      const { pages } = await project();
+      await call(env.client.api.PUT("/pages/{page_id}/splits", {
+        params: { path: { page_id: pageId } },
+        body: { polygons: [pages[0]!.splits[0]!.polygon, pages[0]!.splits[2]!.polygon], cutIds: [cutIds[0]!, cutIds[2]!] },
+      }));
+      await page.getByTestId("cut-count").filter({ hasText: "2 cuts" }).waitFor();
+      await page.getByTestId("preprocess-panel").waitFor({ state: "detached" });
+      release();
+      await page.getByTestId("step-error").filter({ hasText: `The preprocessing steps of cut ${cutIds[1]} were not saved: unknown cut` }).waitFor({ timeout: 10_000 });
+
+      // It is about the last steps saved: the next ones take it away.
+      await page.locator('[data-testid=cut-cell][data-index="0"]').click();
+      await page.getByTestId("preprocess-add-step").click();
+      await page.getByTestId("preprocess-step").waitFor();
+      assert.equal(await page.getByTestId("step-error").count(), 0);
+    });
+
+    test("a step added while Apply asks its question keeps the cut, and the next question knows it", async () => {
+      await addStep(1);
+      await openPage();
+      await deleteSecond();
+      const apply = page.getByTestId("apply-splits");
+      answer = async (question) => {
+        await addStep(2); // the page stands still while it asks
+        await question.accept();
+      };
+      await apply.click();
+      await splitError("The splits were not applied because the preprocessing steps or the order of the cuts changed first.");
+      assert.equal((await project()).cuts.find((cut) => cut.id === cutIds[1])?.preprocess.length, 2);
+
+      const questions: string[] = [];
+      answer = async (question) => {
+        questions.push(question.message());
+        await question.accept();
+      };
+      await apply.click();
+      await apply.filter({ hasText: /^Apply splits$/ }).waitFor();
+      assert.equal(questions.length, 1);
+      assert.match(questions[0]!, /preprocessing steps/);
+      assert.deepEqual(await order(), [cutIds[0], cutIds[2]]);
+    });
+
+    test("a new order of the cuts that Apply does not know of is not undone", async () => {
+      await openPage();
+      await deleteSecond();
+      const { sent, release } = await hold(APPLY);
+      await page.getByTestId("apply-splits").click();
+      await sent;
+      await call(env.client.api.POST("/cuts/move", { body: { ids: [cutIds[0]!], index: 3 } }));
+      release();
+      await splitError("The splits were not applied because the preprocessing steps or the order of the cuts changed first.");
+      assert.deepEqual(await order(), [cutIds[1], cutIds[2], cutIds[0]]);
+    });
+  });
+}

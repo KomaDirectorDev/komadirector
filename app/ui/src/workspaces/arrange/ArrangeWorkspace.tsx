@@ -10,6 +10,7 @@ import { canUndo, importedText, skippedText } from "./importNotice.ts";
 import { importProgressText, useImport, useImportState } from "./imports.ts";
 import { PageSplitView } from "./PageSplitView.tsx";
 import { PreprocessPanel } from "./PreprocessPanel.tsx";
+import { stepErrorsIn, useStepErrors } from "./stepErrors.ts";
 import { Thumb } from "./Thumb.tsx";
 
 function findCutPage(pages: readonly Page[], cutId: string): { page: Page; splitIndex: number } | null {
@@ -56,6 +57,7 @@ export function ArrangeWorkspace({ project }: { project: ProjectView }) {
   const storyboard = useImportState((s) => s.storyboard);
   const dismissStoryboard = useImportState((s) => s.dismissStoryboard);
   const importError = useImportState((s) => s.error);
+  const stepError = useStepErrors((s) => stepErrorsIn(s, project.opening));
   const tooMany = useImportState((s) => s.tooMany);
   const dismissTooMany = useImportState((s) => s.dismissTooMany);
   const notice = useImportState((s) => s.notice);
@@ -198,6 +200,7 @@ export function ArrangeWorkspace({ project }: { project: ProjectView }) {
           </div>
         ) : null}
         {error ? <p className="error banner">{error}</p> : null}
+        {stepError ? <p className="error banner" data-testid="step-error">{stepError}</p> : null}
         {notice ? (
           <div className="banner" role="status" data-testid="import-notice">
             <p>

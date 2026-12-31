@@ -164,6 +164,8 @@ _STATUS: list[tuple[type[Exception], int]] = [
     (timeline_ops.TimelineConflictError, status.HTTP_409_CONFLICT),
     (gap_ops.IntentConflictError, status.HTTP_409_CONFLICT),
     (page_ops.SplitsConflictError, status.HTTP_409_CONFLICT),
+    (page_ops.SplitsCutsConflictError, status.HTTP_409_CONFLICT),
+    (page_ops.SplitsJobError, status.HTTP_409_CONFLICT),
     (ApprovalOutdatedError, status.HTTP_409_CONFLICT),
     (CorruptProjectError, status.HTTP_422_UNPROCESSABLE_CONTENT),
     (ProjectWriteError, status.HTTP_500_INTERNAL_SERVER_ERROR),  # the disk, not the request

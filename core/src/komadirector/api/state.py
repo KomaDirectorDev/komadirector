@@ -31,7 +31,7 @@ from ..assistant.history import MoveResult
 from ..assistant.permissions import MODES, SESSION_MODES, PermissionMode
 from ..connections import ConnectionsStore
 from ..images import ImageService
-from ..jobs import JobError, JobInfo, JobQueue, JobState, Publisher, ResultDiscarded
+from ..jobs import FILLS_GAP, JobError, JobInfo, JobQueue, JobState, Publisher, ResultDiscarded
 from ..plugins import (
     REMOTE,
     Plugin,
@@ -1354,6 +1354,17 @@ class CoreState:
                 "idle check refused: %d unfinished job(s), %d completion(s) waiting", len(busy), len(waiting)
             )
             raise CleanupConflict(message)
+
+    def gaps_being_filled(self) -> list[tuple[str, str]]:
+        """The gaps of this opening that an unfinished job makes images or clips for.
+
+        Call in the owner's slot, where job admission also runs. A job whose completion still waits
+        in this owner's queue reads as unfinished, so it counts too.
+        """
+        if self._jobs is None:
+            return []
+        busy = self._jobs.unfinished(self.job_scope())
+        return [job.gap for job in busy if job.gap is not None and job.role in FILLS_GAP]
 
     on_job_event: Callable[[JobInfo], dict[str, Any]] | None = None
     """Turns a job snapshot into its JSON event form; set by the API (it knows the view model)."""
