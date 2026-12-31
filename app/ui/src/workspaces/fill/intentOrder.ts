@@ -1,8 +1,10 @@
 /**
  * In which order the user asked for the saves of intents. A batch comes to its later gaps after a while and must not
  * write an older intent over one saved since. It also goes on after the user left Fill, so the order belongs to the
- * opening of the project, not to one visit to Fill.
+ * opening of the project, not to one visit to Fill. So do the requests on their way: a batch waits for a newer save that
+ * is not answered yet, also when another visit to Fill sent it.
  */
+import { CoreError } from "@komadirector/core-client";
 import type { IntentDraft } from "./model.ts";
 import { type OwnSaves, ownSince, withOwnSave } from "./intentEdits.ts";
 
@@ -12,12 +14,26 @@ export interface IntentClick {
   readonly landed: number;
 }
 
+/**
+ * Whether a save that failed with `error` has written nothing for certain: the core refused it. After any other error,
+ * such as a lost answer, the core can have saved it. A save given up after several refusals has the last one as its cause.
+ */
+function wroteNothing(error: unknown): boolean {
+  const answer = error instanceof Error && !(error instanceof CoreError) ? error.cause : error;
+  return answer instanceof CoreError && answer.status >= 400 && answer.status < 500;
+}
+
 /** The order of the clicks and the saves of one opening. */
 export class IntentOrder {
   #clicks = 0;
   #landed = 0;
   /** By gap key: the newest click whose save the core has, and what the user's saves wrote last. */
   readonly #saved = new Map<string, { number: number; wrote: OwnSaves }>();
+
+  /** By gap key: the last request, until it is over. The next one waits for it, so the core gets them in the order asked. */
+  readonly #last = new Map<string, Promise<void>>();
+  /** By gap key: the clicks whose save the core may have without the page knowing: on its way, or its answer was lost. */
+  readonly #unanswered = new Map<string, Set<number>>();
 
   /** Notes that the user asked now. To be taken before any wait. */
   click(): IntentClick {
@@ -28,6 +44,42 @@ export class IntentOrder {
   /** Whether an intent of the gap that the user asked to save after `click` is saved already. */
   newerSaved(key: string, click: IntentClick): boolean {
     return (this.#saved.get(key)?.number ?? 0) > click.number;
+  }
+
+  /**
+   * Whether a save of the gap that the user asked for after `click` has no answer: it is on its way, or its answer was
+   * lost. The core may have it, so an older intent must not be written over it.
+   */
+  newerUnanswered(key: string, click: IntentClick): boolean {
+    return [...(this.#unanswered.get(key) ?? [])].some((number) => number > click.number);
+  }
+
+  /**
+   * Runs `send`, the save of the gap's intent asked for at `click`, once the gap's request before it is over, whichever
+   * visit to Fill sent that one. It waits for at most `limitMs`: a request may never be answered. `send` then has to ask
+   * `newerSaved` and `newerUnanswered`. Settles as `send` does.
+   */
+  inTurn(key: string, click: IntentClick, limitMs: number, send: () => Promise<void>): Promise<void> {
+    const before = this.#last.get(key);
+    const unanswered = this.#unanswered.get(key) ?? new Set<number>();
+    this.#unanswered.set(key, unanswered.add(click.number));
+    const run = async () => {
+      if (before) await over(before, limitMs);
+      try {
+        await send();
+      } catch (error) {
+        if (wroteNothing(error)) unanswered.delete(click.number);
+        throw error;
+      }
+      unanswered.delete(click.number);
+    };
+    const done = run();
+    this.#last.set(key, done);
+    const forget = () => {
+      if (this.#last.get(key) === done) this.#last.delete(key);
+    };
+    done.then(forget, forget);
+    return done;
   }
 
   /** What the user's own saves wrote for the gap since `click`: that is no value from elsewhere. */
@@ -41,6 +93,16 @@ export class IntentOrder {
     const before = this.#saved.get(key);
     this.#saved.set(key, { number: Math.max(before?.number ?? 0, click.number), wrote: withOwnSave(before?.wrote ?? {}, values, this.#landed) });
   }
+}
+
+/** Waits until `request` is over, for at most `limitMs`. Its failure is reported to its own caller. */
+async function over(request: Promise<void>, limitMs: number): Promise<void> {
+  console.info("fill: an intent waits for the gap's previous one");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<"late">((resolve) => (timer = setTimeout(() => resolve("late"), limitMs)));
+  const ended = await Promise.race([request.then(() => undefined, () => undefined), late]);
+  clearTimeout(timer);
+  if (ended === "late") console.info(`fill: the gap's previous intent has no answer after ${limitMs} ms; the next one goes on`);
 }
 
 let current: { opening: string; order: IntentOrder } | null = null;

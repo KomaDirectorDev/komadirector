@@ -10,6 +10,7 @@ import { PluginUnavailable } from "../../plugins/PluginUnavailable.tsx";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
 import type { Plugin } from "../../plugins/model.ts";
 import { normalizeSettingsSchema, pruneHiddenValues, type SettingsIssue } from "../../plugins/settingsSchema.ts";
+import { LEAVE_TIMEOUT_MS } from "../../frame/leaving.ts";
 import { useUi } from "../../state/ui.ts";
 import { applyTracker, usePluginWork, useProjectDraft } from "../../state/projectDrafts.ts";
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
@@ -126,7 +127,10 @@ export function FillInspector({
   const [actionError, setActionError] = useState<string | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [typedIntents, setTypedIntents] = useState<IntentEdits>({});
-  /** The last intent request per gap: the next one waits for it, so the core gets them in the order asked. */
+  /**
+   * The last intent request per gap that this screen sent, for its own changes: whether they are being saved, and by which
+   * request. Which request waits for which is `intentOrder`'s: that also knows the ones of an earlier visit to Fill.
+   */
   const intentRequests = useRef(new Map<string, { values: string; done: Promise<void> }>());
   /** Counts the intent requests that are over: `intentRequests` alone draws nothing. */
   const [intentsOver, setIntentsOver] = useState(0);
@@ -471,7 +475,7 @@ export function FillInspector({
 
   /**
    * Saves the changed fields of the gap's intent as they were when the user asked, at `click`. Unless the user saved a
-   * newer intent since: a batch comes to its later gaps after a while, Generate and Evaluate wait for the prompt first,
+   * newer intent since, or one whose answer is missing: a batch comes to its later gaps after a while, Generate and Evaluate wait for the prompt first,
    * and none of them may write the old one over it. So they take `click` when they start, before any wait. What
    * was edited since and not saved is not applied for the user: it stays a change, also when it is put back to what was
    * saved. A field that something else saved
@@ -484,7 +488,7 @@ export function FillInspector({
     const values = JSON.stringify(Object.entries(edit).map(([field, { value }]) => [field, value]));
     const last = intentRequests.current.get(target.key);
     if (last?.values === values) return last.done;
-    const done = intentSaves.track(sendIntent(target, edit, click, last?.done));
+    const done = intentSaves.track(intentOrder.inTurn(target.key, click, LEAVE_TIMEOUT_MS, () => sendIntent(target, edit, click)));
     const entry = { values, done };
     intentRequests.current.set(target.key, entry);
     const forget = () => {
@@ -495,16 +499,16 @@ export function FillInspector({
     await done;
   };
 
-  const sendIntent = async (target: GapPair, edit: IntentEdit, click: IntentClick, before: Promise<void> | undefined) => {
-    if (before) {
-      console.info("fill: an intent waits for the gap's previous one");
-      await before.catch(() => undefined); // its failure is reported to its own caller
-    }
+  const sendIntent = async (target: GapPair, edit: IntentEdit, click: IntentClick) => {
     const wroteSince = intentOrder.wroteSince(target.key, click);
     for (let attempt = 1; ; attempt += 1) {
-      // Asked before every attempt: a save from another visit to Fill does not wait for this one, nor this one for it.
+      // Asked before every attempt: a request that was not answered in time is not waited for any longer.
       if (intentOrder.newerSaved(target.key, click)) {
         console.info("fill: a newer intent of the gap was saved meanwhile; the older one is not written");
+        return;
+      }
+      if (intentOrder.newerUnanswered(target.key, click)) {
+        console.info("fill: a newer intent of the gap has no answer and may be saved; the older one is not written");
         return;
       }
       const { now, nowPositions } = newestOf(target);

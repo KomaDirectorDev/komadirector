@@ -20,8 +20,8 @@ import {
 } from "../state/projectDrafts.ts";
 import { type SaveNotice, type SaveOutcome, unappliedLabels, unappliedText, unsavedResultsText } from "./saveCheck.ts";
 
-/** How long leaving waits for the text to be saved before it stops and says so. */
-const LEAVE_TIMEOUT_MS = 5_000;
+/** How long leaving waits for the text to be saved before it stops and says so. A queued intent waits as long for the one before it. */
+export const LEAVE_TIMEOUT_MS = 5_000;
 /** The same when the user asks again: the text gets one more chance, but the user wants to go. */
 const AGAIN_TIMEOUT_MS = 1_000;
 /** Asking again counts only this long after the reason came up: a double click is over before one can read it. */
