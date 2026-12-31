@@ -466,3 +466,59 @@ def test_bundled_plugins_have_no_unknown_schema_extensions() -> None:
             schema,
             bool(getattr(entry.plugin, "network", False)),
         )
+
+
+_SECRET = {"type": "string", SCHEMA_EXTENSION: "env-var"}
+_PLAIN = {"type": "string"}
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(
+            {"properties": {"k": {"$ref": "#/c/a%20b"}}, "c": {"a%20b": _PLAIN, "a b": _SECRET}},
+            id="escaped or literal key",
+        ),
+        pytest.param({"properties": {"k": {"$ref": "#/c/a%20b"}}, "c": {"a%20b": _PLAIN}}, id="literal key"),
+        pytest.param(
+            {
+                "properties": {
+                    "k": {"$id": "urn:k", "properties": {"z": {"$ref": "#/c/K"}}, "c": {"K": _SECRET}}
+                },
+                "c": {"K": _PLAIN},
+            },
+            id="pointer below an $id",
+        ),
+        pytest.param(
+            {"properties": {"k": {"$ref": "#/c/K/d"}}, "c": {"K": {"$id": "urn:k", "d": _PLAIN}}},
+            id="pointer through an $id",
+        ),
+        pytest.param({"properties": {"k": {"$dynamicRef": "#/c/K"}}, "c": {"K": _SECRET}}, id="$dynamicRef"),
+        pytest.param({"properties": {"k": {"$recursiveRef": "#"}}}, id="$recursiveRef"),
+    ],
+)
+def test_references_the_core_does_not_follow_ask(schema: dict[str, Any]) -> None:
+    """Another reader may find a secret setting there, so the plugin does not count as local."""
+    plugin = _make_external_plugin("process", "generate.odd-ref", {"type": "object", **schema})
+    decisions = _decisions_for(plugin)
+    assert decisions[("auto", False)] == decisions[("manual", True)] == "ask"
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        pytest.param(
+            {"$id": "urn:root", "properties": {"k": {"$ref": "#/c/K"}}, "c": {"K": _PLAIN}}, id="root"
+        ),
+        pytest.param({"properties": {"$id": _PLAIN, "$dynamicRef": _PLAIN}}, id="settings of that name"),
+        pytest.param(
+            {
+                "properties": {"$id": _PLAIN, "k": {"$ref": "#/properties/$id"}},
+                "examples": [{"$dynamicRef": "#x", "$id": "x"}],
+            },
+            id="pointer to such a setting, and data",
+        ),
+    ],
+)
+def test_the_same_names_elsewhere_in_a_schema_stay_local(schema: dict[str, Any]) -> None:
+    assert reaches_outside("in_process", "cpu", {"type": "object", **schema}, False) is False

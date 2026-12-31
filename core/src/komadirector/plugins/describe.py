@@ -44,6 +44,7 @@ _SCHEMA_SINGLE_KEYWORDS: frozenset[str] = frozenset(
         "contentSchema",
     }
 )
+_DYNAMIC_REFS = ("$dynamicRef", "$recursiveRef")
 _SCHEMA_LIST_KEYWORDS: frozenset[str] = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
 
 
@@ -51,9 +52,11 @@ def _resolve_local_ref(root: dict[str, Any], ref: Any) -> tuple[bool, dict[str, 
     """Resolve a same-document JSON Pointer (`#` or `#/...`) inside `root`.
 
     Returns `(True, target_dict)` when the pointer resolves to a JSON Schema object, or
-    `(False, None)` when the reference is external, malformed, missing, or not an object.
+    `(False, None)` when the reference is external, malformed, missing, or not an object. So are two
+    forms that other readers may resolve to another place: a percent sign (an escaped or a literal key),
+    and a way through an object with an `$id` of its own (pointers in it start there).
     """
-    if not isinstance(ref, str):
+    if not isinstance(ref, str) or "%" in ref:
         return False, None
     if ref == "#":
         return True, root
@@ -63,6 +66,8 @@ def _resolve_local_ref(root: dict[str, Any], ref: Any) -> tuple[bool, dict[str, 
     for raw_token in ref[2:].split("/"):
         token = raw_token.replace("~1", "/").replace("~0", "~")
         if isinstance(cur, dict):
+            if cur is not root and isinstance(cur.get("$id"), str):
+                return False, None
             if token not in cur:
                 return False, None
             cur = cur[token]
@@ -108,7 +113,11 @@ def _inspect_schema(schema: Any) -> tuple[bool, tuple[str, ...], bool]:
 
 
 def _schema_nodes(schema: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
-    """Every schema object reachable from `schema`, and whether some `$ref` could not be resolved."""
+    """Every schema object reachable from `schema`, and whether some `$ref` could not be resolved.
+
+    A dynamic reference, and an `$id` below the root (it moves where references start), count as one that
+    could not: nothing here follows them, so what they point to is unknown.
+    """
     nodes: list[dict[str, Any]] = []
     unresolved = False
     visited: set[int] = set()
@@ -122,6 +131,8 @@ def _schema_nodes(schema: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
         visited.add(node_id)
         nodes.append(node)
 
+        if any(key in node for key in _DYNAMIC_REFS) or (node is not schema and "$id" in node):
+            unresolved = True
         if "$ref" in node:
             ok, target = _resolve_local_ref(schema, node["$ref"])
             if not ok or target is None:
@@ -211,8 +222,8 @@ def schema_requires_external(schema: Any) -> bool:
     """Return whether a settings schema must be treated as external at the permission boundary.
 
     Returns True when the schema root is not a JSON object, when any reachable schema object
-    marks a secret or carries an unrecognized `x-...` extension key, or when a `$ref` cannot be
-    resolved locally.
+    marks a secret or carries an unrecognized `x-...` extension key, or when a reference cannot be
+    resolved locally (a `$ref` elsewhere or with a percent sign, an `$id` below the root, `$dynamicRef`).
 
     Args:
         schema: A plugin settings JSON Schema value.
