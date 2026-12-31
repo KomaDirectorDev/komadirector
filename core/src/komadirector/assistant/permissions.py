@@ -11,10 +11,11 @@ The UI only selects a mode; the core decides here, for every change tool call, b
 - ``auto``: every app tool goes through.
 
 In every mode a job on a plugin that may reach outside the computer (a remote runner, a pool that is not
-local, a setting that names a secret, a plugin that says it uses the network, or a process plugin that
-does not say whether it does) asks the user: no mode covers external access or keys. The agent's own
-permission requests always go to the user, and an allowed change is still a grant bound to the arguments
-of that one call (`grants.py`). There is no mode that skips approvals altogether.
+local, a setting that names a secret, a manifest that lists a credential in `secretEnv`, a plugin that says
+it uses the network, or a process plugin that does not say whether it does) asks the user: no mode covers
+external access or keys. The agent's own permission requests always go to the user, and an allowed change
+is still a grant bound to the arguments of that one call (`grants.py`). There is no mode that skips
+approvals altogether.
 
 A job that starts without the user's consent to an external job is a local one, and it stays bound to the
 facts that made it so (`local_facts`): the grant carries them to the queue and to the plugin's process, and
@@ -170,6 +171,7 @@ def _outside(facts: PluginFacts) -> bool:
         said["network"] is not False
         or facts.runner == "remote"
         or facts.pool not in LOCAL_RESOURCES
+        or bool(facts.secret_env)
         or bool(said["secretSettings"] or said["unknownHints"] or said["unreadableSettings"])
     )
 

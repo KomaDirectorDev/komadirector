@@ -635,6 +635,13 @@ class PluginView(_Body):
     runner: str = Field(description="in_process | process | remote")
     resource: str
     loaded: bool | None = Field(description="For process plugins: whether its process is running")
+    credentials: list[str] = Field(
+        default_factory=list,
+        description=(
+            "For process plugins: names (never values) of the credentials its manifest lists in `secretEnv`"
+            " and its process therefore receives; a name that is no known variable is left out"
+        ),
+    )
     unavailable_reason: str | None = Field(
         description=(
             "Why the plugin cannot run right now, else null: a process or remote plugin that cannot be"

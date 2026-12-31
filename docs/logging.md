@@ -251,7 +251,8 @@ Both apply the same rules and are tested with the same cases (`core/tests/fixtur
        - with `secretEnv`: the value of every listed name, whether set in `env` or inherited from the core's
          environment, and of every `env` name that looks like a secret. Short values count too. Other `env` values
          (`MODE=fast`, `STATUS=starting`) are ordinary, whatever their length, and are not registered. A listed name
-         that resolves to no value is registered itself (a value pasted where a name belongs);
+         that resolves to no value is registered itself (a value pasted where a name belongs), except the names in
+         `SECRET_ENV`: a message must be able to say that `GEMINI_API_KEY` is not set;
        - without `secretEnv` (manifests written before it), the earlier rule, kept for compatibility: values under
          secret-shaped names, and every `env` value of 8 characters or more.
 
@@ -400,6 +401,8 @@ name (no folders, query or fragment) and line number; with diagnostic mode on it
   - child tails redacted as they are kept;
   - the shared redaction cases;
   - performance on hostile lines, flag-like starts inside one token included.
+- `core/tests/test_plugin_secret_env.py`: a process plugin's start line names the managed credentials passed and
+  withheld, never a value.
 - `plugins/webcodecs/tests/test_webcodecs.py`: the render runtime's start and exit as typed events.
 - `app/shell-electron/test/log.test.ts`, `redact.test.ts`, `diagnostic.test.ts`: the shell logger (per-run files, caps,
   failed rotation, recovery near the cap, drop notices, asynchronous writing, quit during an append in flight,

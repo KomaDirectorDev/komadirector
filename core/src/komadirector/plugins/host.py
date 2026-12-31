@@ -51,6 +51,7 @@ from typing import IO, Any
 
 from . import wire
 from .contract import Cancelled, Plugin, Progress, check_plugin
+from .describe import secret_env_defaults, settings_schema
 from .registry import ENTRY_POINT_GROUP, _expand, _import_file
 
 
@@ -82,9 +83,10 @@ def load_target(target: str, plugin_id: str | None = None) -> Plugin:
 def list_entry_points() -> dict[str, list[Any]]:
     """The plugins the entry points (`komadirector.plugins`) of this environment provide.
 
-    Each comes with the target that hosts it (`envs.py`). Broken entry points are listed as problems.
+    Each comes with the target that hosts it (`envs.py`) and the variables its secret settings name by
+    default. Broken entry points are listed as problems.
     """
-    plugins: list[dict[str, str]] = []
+    plugins: list[dict[str, Any]] = []
     problems: list[str] = []
     for ep in importlib.metadata.entry_points(group=ENTRY_POINT_GROUP):
         try:
@@ -93,7 +95,14 @@ def list_entry_points() -> dict[str, list[Any]]:
             problems.append(f"{ep.value}: {type(e).__name__}: {e}")
             continue
         plugins.extend(
-            {"id": p.id, "role": str(p.role), "version": p.version, "target": ep.value} for p in found
+            {
+                "id": p.id,
+                "role": str(p.role),
+                "version": p.version,
+                "target": ep.value,
+                "secretEnv": list(secret_env_defaults(settings_schema(p))),
+            }
+            for p in found
         )
     return {"plugins": plugins, "problems": problems}
 

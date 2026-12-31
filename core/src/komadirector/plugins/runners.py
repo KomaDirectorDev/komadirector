@@ -233,7 +233,11 @@ class Manifest(BaseModel):
     the process from the core's environment (on Windows, whatever its case). Names that look like a
     secret (`*TOKEN*`, `*KEY*`, …) count without being listed; other `env` values are ordinary and
     are not redacted. A manifest without this field keeps the earlier rule: every `env` value of 8+
-    characters is redacted."""
+    characters is redacted.
+
+    The process gets a credential the app manages (`connections.SECRET_NAMES`) only when it is listed
+    here. Only the user and `plugins install` write the list, never the core or the plugin while they run. A
+    plugin with an entry here counts as external for the assistant (`PluginFacts.secret_env`)."""
     idle_sec: float = Field(300, ge=0)
     start_timeout_sec: float = Field(120, gt=0)
     # remote
@@ -292,7 +296,7 @@ def load_manifest(path: Path, *, describe: bool = True) -> ExternalPlugin:
     if manifest.runner == PROCESS:
         if not manifest.target:
             raise ValueError(f"{path}: a process plugin needs `target`")
-        proxy = ProcessPlugin(manifest, folder)
+        proxy = ProcessPlugin(manifest, folder, Path(path).name)
     else:
         if not manifest.url:
             raise ValueError(f"{path}: a remote plugin needs `url`")
@@ -386,7 +390,7 @@ class ExternalPlugin:
         described = described_facts(description)
         if described in self._refused:
             return None
-        return PluginFacts(self.runner, self.resource, described)
+        return PluginFacts(self.runner, self.resource, described, tuple(self.manifest.secret_env))
 
     # attributes of the plugin contract, from the plugin's own description
     @property
@@ -588,13 +592,21 @@ class ProcessPlugin(ExternalPlugin):
     Every request carries an id that the host echoes, so `health`, `validate` and `close` are
     answered while a long `run` is in progress. The host runs one job at a time; `_run_lock`
     keeps runs in order on this side.
+
+    Args:
+        manifest: What the plugin's manifest says.
+        folder: The manifest's folder: the process's working directory.
+        manifest_name: The manifest's file name, for messages; None when it is in no file.
     """
 
     runner = PROCESS
 
-    def __init__(self, manifest: Manifest, folder: Path) -> None:
+    def __init__(self, manifest: Manifest, folder: Path, manifest_name: str | None = None) -> None:
         super().__init__(manifest)
         self.folder = folder
+        self._manifest_name = manifest_name or "the plugin's manifest"
+        self._passed: list[str] = []  # managed credentials the last process started with,
+        self._withheld: list[str] = []  # and those that were set but not listed for it
         self._proc: subprocess.Popen[bytes] | None = None
         self._pending: dict[int, queue.Queue[Any]] = {}  # the open requests of `_proc`
         # Processes that take no new request but have not exited yet, and whether each was told
@@ -636,10 +648,17 @@ class ProcessPlugin(ExternalPlugin):
     def _environment(self, *, windows: bool | None = None) -> dict[str, str]:
         """The process's launch environment, its manifest credentials registered first.
 
+        A credential the app manages is left out unless the manifest lists it in `secretEnv`, wherever
+        its value comes from; one the manifest sets in `env` is the manifest's own.
+
         On Windows environment names ignore case, so every name is folded to upper case (the
         core's, the manifest's and the app's logging keys) and credentials are matched without
         case; elsewhere names keep their case. `windows` overrides the platform (tests).
         """
+        from .. import (
+            connections,
+        )  # here: the plugin's process imports this module without the core's packages
+
         windows = os.name == "nt" if windows is None else windows
 
         def merge(into: dict[str, str], extra: Mapping[str, str]) -> None:
@@ -647,7 +666,10 @@ class ProcessPlugin(ExternalPlugin):
                 into[name.upper() if windows else name] = value
 
         env: dict[str, str] = {}
-        merge(env, os.environ)
+        inherited = connections.plugin_environment(
+            os.environ, self.manifest.secret_env, case_insensitive=windows
+        )
+        merge(env, inherited.env)
         extra = [str((self.folder / p).resolve()) for p in self.manifest.python_path]
         paths = [str(CORE_SRC), *extra]
         if env.get("PYTHONPATH"):
@@ -676,7 +698,42 @@ class ProcessPlugin(ExternalPlugin):
             count,
             "secretEnv" if explicit else "legacy rule",
         )
+        self._passed = inherited.passed
+        self._withheld = [name for name in inherited.withheld if not env.get(name)]
         return env
+
+    @property
+    def credentials(self) -> list[str]:
+        """The names in `secretEnv` whose values the process gets, in the manifest's order.
+
+        One the app manages is named also while it is not set. Any other name without a value is left
+        out: it may be a credential pasted where its name belongs. The core's tokens are never passed.
+        """
+        from .. import connections
+
+        windows = os.name == "nt"
+
+        def key(name: str) -> str:
+            return name.upper() if windows else name
+
+        known = {key(name) for name in (*os.environ, *self.manifest.env, *connections.SECRET_NAMES)}
+        own = {key(name) for name in self.manifest.env}
+        return [
+            name
+            for name in dict.fromkeys(self.manifest.secret_env)
+            if key(name) in known and (name.upper() not in connections.CORE_TOKENS or key(name) in own)
+        ]
+
+    def _explain(self, text: str) -> str:
+        """`text` of a failure, with what to do when it names a credential the process was not given."""
+        for name in self._withheld:
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", text):
+                text += (
+                    f". KomaDirector has a value for {name}, but does not pass it to this plugin. "
+                    f'To allow it, add "{name}" to "secretEnv" in {self._manifest_name} '
+                    "(in KomaDirector's plugins folder) and restart KomaDirector."
+                )
+        return text
 
     def _start(self) -> subprocess.Popen[bytes]:
         """The running process, started if needed. Call with `_lock` held."""
@@ -706,7 +763,13 @@ class ProcessPlugin(ExternalPlugin):
             self._producers.append(reader)
         self._proc = proc
         self._stale = False
-        log.info("plugin process started: %s (pid %s)", self.id, proc.pid)
+        log.info(
+            "plugin process started: %s (pid %s), credentials passed: %s; withheld: %s",
+            self.id,
+            proc.pid,
+            ", ".join(self._passed) or "none",
+            ", ".join(self._withheld) or "none",
+        )
         return proc
 
     def _read_stdout(
@@ -769,7 +832,9 @@ class ProcessPlugin(ExternalPlugin):
         tail = " | ".join(list(kept)[-5:])
         log.warning("plugin process %s exited %s (exit code %s)", self.id, during, code)
         return PluginUnavailableError(
-            f"the plugin process exited {during} (exit code {code})" + (f": {tail}" if tail else "")
+            self._explain(
+                f"the plugin process exited {during} (exit code {code})" + (f": {tail}" if tail else "")
+            )
         )
 
     def _open(self, message: dict[str, Any]) -> _Call:
@@ -860,7 +925,7 @@ class ProcessPlugin(ExternalPlugin):
         assert isinstance(reply, dict)
         if reply.get("fatal"):
             self._stop(only=call.proc)
-            raise PluginUnavailableError(f"the plugin failed to load: {reply.get('error')}")
+            raise PluginUnavailableError(self._explain(f"the plugin failed to load: {reply.get('error')}"))
         return reply
 
     def _request(self, message: dict[str, Any], timeout: float) -> Any:
@@ -883,7 +948,7 @@ class ProcessPlugin(ExternalPlugin):
         if _refuses(message, reply):
             raise self._changed(message, reply)
         if not reply.get("ok"):
-            raise RuntimeError(f"plugin error: {reply.get('error')}")
+            raise RuntimeError(self._explain(f"plugin error: {reply.get('error')}"))
         return reply["value"]
 
     def _touch(self) -> None:
@@ -1011,10 +1076,13 @@ class ProcessPlugin(ExternalPlugin):
     def _health_call(self) -> Health:
         reply = self._request({"op": "health"}, self.manifest.start_timeout_sec)
         try:
-            return wire.health_from_wire(reply)
+            health = wire.health_from_wire(reply)
         except (ValidationError, TypeError, ValueError):
             # Never the validation error's text: it quotes the reply.
             raise RuntimeError("the plugin sent a health reply that is not valid") from None
+        if health.status is HealthStatus.OK:
+            return health
+        return health.model_copy(update={"message": self._explain(health.message)})
 
     def _validate_call(self, values: dict[str, Any], local_only: PluginFacts | None = None) -> dict[str, Any]:
         request = _held({"op": "validate", "settings": values}, local_only)
@@ -1080,12 +1148,15 @@ class ProcessPlugin(ExternalPlugin):
         if _refuses(request, reply):
             raise self._changed(request, reply)
         if not reply.get("ok"):
-            raise RuntimeError(f"plugin error: {reply.get('error')}")
+            raise RuntimeError(self._explain(f"plugin error: {reply.get('error')}"))
         try:
-            return wire.result_from_wire(reply["value"])
+            result = wire.result_from_wire(reply["value"])
         except (ValidationError, TypeError, ValueError, KeyError):
             # Never the validation error's text: it quotes the reply.
             raise RuntimeError("plugin error: the plugin sent a result that is not valid") from None
+        if result.error is None:
+            return result
+        return result.model_copy(update={"error": self._explain(result.error)})
 
 
 _ISSUE_TYPE = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")

@@ -8,8 +8,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pydantic import BaseModel, Field
 
-from komadirector.plugins import envs
+from komadirector import connections as conn
+from komadirector.plugins import EnvVarName, envs
+from komadirector.plugins.describe import secret_env_defaults
 from komadirector.plugins.registry import discover
 from komadirector.plugins.runners import ProcessPlugin, load_manifest
 
@@ -150,3 +153,107 @@ def test_installed_manifests_are_discovered_as_process_plugins(tmp_path: Path) -
         assert plugin is not None and getattr(plugin, "runner", None) == "process"
     finally:
         registry.close()
+
+
+# ------------------------------------------------------------------ credentials
+
+GEMINI = conn.GEMINI_API_KEY
+WANTS = {**TONE, "secretEnv": [GEMINI]}
+
+
+def install_fake(config: Path, listing: list[dict[str, Any]]) -> tuple[dict[str, Any], str]:
+    """Install the fake environment; returns its first manifest and what was said."""
+    said: list[str] = []
+    run = FakeCommands(listing)
+    written = envs.install("fake", ["pkg"], config=config, base_python="py", run=run, say=said.append)
+    return json.loads(written[0].read_text(encoding="utf-8")), "\n".join(said)
+
+
+def edit(config: Path, **fields: Any) -> None:
+    path = config / "plugins" / "preprocess.fake-tone.plugin.json"
+    data = {**json.loads(path.read_text(encoding="utf-8")), **fields}
+    path.write_text(json.dumps({k: v for k, v in data.items() if v is not None}), encoding="utf-8")
+
+
+def test_install_lists_the_managed_credentials_a_plugin_asks_for_and_says_so(tmp_path: Path) -> None:
+    """Only names the app manages: any other variable reaches the plugin without being listed."""
+    wants = {**TONE, "secretEnv": [GEMINI, "OTHER_SERVICE_KEY", *conn.CORE_TOKENS]}
+    manifest, said = install_fake(tmp_path, [wants, BLEND])
+    assert manifest["secretEnv"] == [GEMINI]
+    assert f"preprocess.fake-tone will receive {GEMINI}" in said
+    assert "OTHER_SERVICE_KEY" not in said and "generate.fake-blend" not in said
+    assert "secretEnv" not in json.loads(
+        (tmp_path / "plugins" / "generate.fake-blend.plugin.json").read_text(encoding="utf-8")
+    )
+
+
+def test_installing_again_keeps_the_users_entries(tmp_path: Path) -> None:
+    install_fake(tmp_path, [TONE])
+    edit(tmp_path, secretEnv=["MY_OWN_KEY", conn.COMFYUI_TOKEN])
+    manifest, said = install_fake(tmp_path, [TONE])
+    assert manifest["secretEnv"] == ["MY_OWN_KEY", conn.COMFYUI_TOKEN]
+    assert f"will receive {conn.COMFYUI_TOKEN}" in said
+    assert "MY_OWN_KEY" not in said  # it could be a value pasted where a name belongs
+
+
+@pytest.mark.parametrize("left", [[], ["MY_OWN_KEY"]])
+def test_installing_again_does_not_bring_back_a_removed_credential(tmp_path: Path, left: list[str]) -> None:
+    install_fake(tmp_path, [WANTS])
+    edit(tmp_path, secretEnv=left)
+    manifest, said = install_fake(tmp_path, [WANTS])
+    assert manifest["secretEnv"] == left
+    assert f"preprocess.fake-tone asks for {GEMINI}, but will not receive it" in said
+
+
+def test_installing_again_over_a_manifest_without_the_field_says_what_it_adds(tmp_path: Path) -> None:
+    """An older manifest, or one whose field the user deleted: they cannot be told apart."""
+    install_fake(tmp_path, [WANTS])
+    edit(tmp_path, secretEnv=None)
+    manifest, said = install_fake(tmp_path, [WANTS])
+    assert manifest["secretEnv"] == [GEMINI]
+    assert f"preprocess.fake-tone will receive {GEMINI}" in said and "added" in said
+
+
+def test_install_refuses_a_bad_credential_list(tmp_path: Path) -> None:
+    with pytest.raises(envs.PluginEnvError, match="bad plugin listing"):
+        install_fake(tmp_path, [{**TONE, "secretEnv": "GEMINI_API_KEY"}])
+
+
+def test_the_commands_of_an_install_get_no_managed_credential(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """pip can run a package's build code, and the listing imports its plugins."""
+    for name in conn.SECRET_ENV:
+        monkeypatch.setenv(name, "made-up-value")
+    monkeypatch.setenv("ORDINARY_SETTING", "plain")
+    seen: list[dict[str, str]] = []
+    fake = FakeCommands([TONE])
+
+    def run(command: list[str], env: dict[str, str] | None) -> str:
+        assert env is not None
+        seen.append(env)
+        return fake(command, env)
+
+    envs.install("fake", ["pkg"], config=tmp_path, base_python="py", run=run)
+    assert len(seen) == 3  # venv, pip, the listing
+    for env in seen:
+        assert not set(conn.SECRET_ENV) & set(env) and env["ORDINARY_SETTING"] == "plain"
+
+
+class PlainSettings(BaseModel):
+    api_key_env: EnvVarName = GEMINI
+    label: str = "NOT_A_VARIABLE"
+
+
+class NestedSettings(BaseModel):
+    inner: PlainSettings = Field(default_factory=PlainSettings)
+    second: EnvVarName | None = "OTHER_SERVICE_KEY"
+    third: EnvVarName | None = None
+
+
+def test_the_listing_reads_the_default_names_of_secret_settings() -> None:
+    assert secret_env_defaults(PlainSettings.model_json_schema()) == (GEMINI,)
+    assert secret_env_defaults(NestedSettings.model_json_schema()) == (GEMINI, "OTHER_SERVICE_KEY")
+    listing = {p["id"]: p for p in envs.list_plugins(Path(sys.executable))}
+    assert listing["generate.gemini"]["secretEnv"] == [GEMINI]
+    assert listing["preprocess.fake-tone"]["secretEnv"] == []

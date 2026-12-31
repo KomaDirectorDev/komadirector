@@ -159,6 +159,11 @@ function PluginRow({ plugin, health }: { plugin: Plugin; health: PluginHealth | 
           {health.message ? ` — ${health.message}` : ""}
         </span>
       ) : null}
+      {plugin.credentials.length > 0 ? (
+        <span className="plugin-note muted" data-testid="plugin-credentials">
+          Receives credentials: {plugin.credentials.join(", ")}
+        </span>
+      ) : null}
       <ModelLicence licence={plugin.modelLicence} className="plugin-note muted" />
       {state === "ready" && open ? (
         <div className="plugin-settings">

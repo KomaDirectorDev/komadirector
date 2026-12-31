@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body
 from pydantic import JsonValue, ValidationError
 
 from .. import plugins as pl
+from ..plugins.runners import ProcessPlugin
 from ..workflow_journal import WorkflowJournalError
 from .models import (
     MotionLimitsView,
@@ -55,6 +56,7 @@ def _plugin_view(r: pl.Registered, state: CoreState, overrides_base: bool, folde
         runner=pl.runner_of(r.plugin),
         resource=str(getattr(r.plugin, "resource", pl.DEFAULT_RESOURCE)),
         loaded=getattr(r.plugin, "loaded", None),
+        credentials=r.plugin.credentials if isinstance(r.plugin, ProcessPlugin) else [],
         unavailable_reason=state.plugin_health.shown_reason(r.plugin),
         motion_limits=_motion_limits_view(pl.motion_limits(r.plugin)),
         model_licence=pl.model_licence(r.plugin) or pl.ModelLicence(status="unknown"),

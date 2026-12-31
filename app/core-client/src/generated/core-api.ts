@@ -3489,6 +3489,11 @@ export type components = {
              */
             capabilities: string[];
             /**
+             * Credentials
+             * @description For process plugins: names (never values) of the credentials its manifest lists in `secretEnv` and its process therefore receives; a name that is no known variable is left out
+             */
+            credentials: string[];
+            /**
              * Defaultsettings
              * @description Settings with all defaults, or null when some setting has no default
              */

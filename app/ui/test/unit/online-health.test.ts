@@ -15,6 +15,7 @@ function makePlugin(overrides: Partial<Plugin> & Pick<Plugin, "id">): Plugin {
     runner: "in_process",
     resource: "gpu",
     loaded: null,
+    credentials: [],
     unavailableReason: null,
     motionLimits: null,
     modelLicence: { status: "unknown", name: null, url: null, notes: null },

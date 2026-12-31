@@ -42,6 +42,8 @@ class SchemaTestPlugin:
 PLUGINS = [SchemaTestPlugin]
 `;
 
+const MADE_UP_VALUE = "made-up-value-0082";
+
 const pluginRow = (page: Page, id: string): Locator => page.locator(`[data-testid=plugin][data-plugin-id="${id}"]`);
 const inputPrefix = (pluginId: string): string => `plugin-settings-${pluginId.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
 
@@ -64,6 +66,8 @@ for (const name of browserNames) {
             id: "generate.schema-test",
             runner: "process",
             target: pluginFile,
+            env: { TEST_API_KEY: MADE_UP_VALUE },
+            secretEnv: ["TEST_API_KEY", "GEMINI_API_KEY"],
           },
         },
       });
@@ -80,6 +84,16 @@ for (const name of browserNames) {
       if (pluginDir) {
         await rm(pluginDir, { recursive: true, force: true, maxRetries: 5 });
       }
+    });
+
+    test("a plugin's row names the credentials it receives, never their values", async () => {
+      const row = pluginRow(page, "generate.schema-test");
+      assert.equal(
+        await row.getByTestId("plugin-credentials").innerText(),
+        "Receives credentials: TEST_API_KEY, GEMINI_API_KEY",
+      );
+      assert.equal(await pluginRow(page, "generate.fake-blend").getByTestId("plugin-credentials").count(), 0);
+      assert.ok(!(await page.content()).includes(MADE_UP_VALUE));
     });
 
     test("ready plugins render and validate their defaults, and offline plugins explain why", async () => {
