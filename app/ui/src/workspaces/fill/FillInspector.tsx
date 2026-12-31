@@ -695,6 +695,7 @@ export function FillInspector({
     setActionError(null);
     let shownError: string | undefined;
     const { failed } = await prompts.saveDrafted(pair, { [field]: value }, by, prompts.textsNow(pair), {
+      pressed: true,
       onWrite: (before) => {
         // A second press finds the text in the field already: it replaces nothing.
         if (openingNow() !== opening || before.texts[field] === value) return;

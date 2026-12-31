@@ -65,6 +65,11 @@ export interface WrittenOver {
 
 /** What a caller of `saveDrafted` does around the write. */
 export interface DraftSteps {
+  /**
+   * The user pressed a button for this text. Of two quick presses the last one decides: it also goes over the text that
+   * the press before it put in meanwhile, but not over one typed since.
+   */
+  pressed?: boolean;
   /** Called right before the request, if there is one. */
   onWrite: (before: WrittenOver) => void;
   /**
@@ -89,6 +94,8 @@ export const wroteNothing = (reason: unknown): boolean => reason instanceof Core
 /** Drafted texts being written, and what the user typed since (`TypedSince`). */
 interface DraftWrite {
   gap: string;
+  /** The user typed in these since the write was asked for, also while it waited for its turn. */
+  typedOver: Set<PromptField>;
   texts: DraftedTexts;
   typed: Set<PromptField>;
   seen: Set<PromptField>;
@@ -239,11 +246,12 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
     await Promise.all(fields.map((field) => saveField(target, field)));
   };
 
-  const saveDrafted = async (target: GapPair, drafted: DraftedTexts, by: string | null, started: PromptTexts, { onWrite, onIn }: DraftSteps): Promise<SavedDraft> => {
+  const saveDrafted = async (target: GapPair, drafted: DraftedTexts, by: string | null, started: PromptTexts, { pressed = false, onWrite, onIn }: DraftSteps): Promise<SavedDraft> => {
     let sorted: SortedDraft = { replace: {}, offer: drafted };
     let before = started;
     let failed: Error | undefined;
-    const write: DraftWrite = { gap: target.key, texts: {}, typed: new Set(), seen: new Set() };
+    const write: DraftWrite = { gap: target.key, texts: {}, typedOver: new Set(), typed: new Set(), seen: new Set() };
+    const behind = PROMPT_FIELDS.some((field) => drafted[field] !== undefined && writes.last(target.key, field));
     draftWrites.current.add(write);
     const sent = send(target, drafted, by, (at, overtaken) => {
       draftWrites.current.delete(write);
@@ -261,7 +269,7 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
       onIn(shown);
     }, () => {
       before = textsNow(target);
-      sorted = sortDraft(drafted, started, before);
+      sorted = pressed && behind && write.typedOver.size === 0 ? { replace: drafted, offer: {} } : sortDraft(drafted, started, before);
       write.texts = sorted.replace;
       const writers = { text: writerOf(target, "text"), negative: writerOf(target, "negative") };
       if (hasTexts(sorted.replace)) onWrite({ texts: before, by: writers, replace: sorted.replace });
@@ -286,13 +294,16 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
 
   const type = (target: GapPair, field: PromptField, value: string) => {
     const shown = textsNow(target)[field];
+    const typing = isUnsaved(latest.current[keyOf(target, field)]);
     for (const write of draftWrites.current) {
       const drafted = write.texts[field];
-      if (write.gap !== target.key || drafted === undefined) continue;
+      if (write.gap !== target.key) continue;
+      write.typedOver.add(field);
+      if (drafted === undefined) continue;
       write.typed.add(field);
       if (drafted === shown || drafted === value) write.seen.add(field);
     }
-    useUi.getState().changeOffers(target.key, field, (offers) => (offers.lines.length > 0 || offers.use ? afterTyping(offers, shown, value) : offers));
+    useUi.getState().changeOffers(target.key, field, (offers) => (offers.lines.length > 0 || offers.use ? afterTyping(offers, shown, value, typing) : offers));
     change((prev) => ({ ...prev, [keyOf(target, field)]: { value } }));
   };
 

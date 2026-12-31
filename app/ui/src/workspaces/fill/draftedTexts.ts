@@ -202,11 +202,14 @@ export function endUse(offers: FieldOffers, write: symbol, wentIn: boolean, show
 
 /**
  * The offers as the user types `value` where the field held `shown`. A replaced text that is still in the field is
- * written over, so a use under way brings it back no more. A draft the user typed the same is not offered again.
+ * written over, so neither a use under way nor an older line brings it back; but with `typing`, `shown` was being typed
+ * itself and only passes through the words of a line, which stays. A draft the user typed the same is not offered again.
  */
-export function afterTyping(offers: FieldOffers, shown: string, value: string): FieldOffers {
+export function afterTyping(offers: FieldOffers, shown: string, value: string, typing = false): FieldOffers {
   if (value === shown) return offers;
-  return { lines: linesNow(offers, shown).filter((line) => !offersDraft(line) || (line.text.value !== value && line.text.value !== shown)) };
+  return { lines: linesNow(offers, shown).filter((line) => offersDraft(line)
+    ? line.text.value !== value && line.text.value !== shown
+    : typing || line.text.value !== shown) };
 }
 
 /**

@@ -1159,7 +1159,7 @@ for (const name of browserNames) {
       await offer.filter({ hasText: MINE }).getByRole("button", { name: "Put back" }).waitFor();
     });
 
-    test("an earlier draft is not taken for the user's text after a refused Put back of the negative prompt (#84)", LIMIT, async () => {
+    for (const how of ["refused", "lost before the core got it"]) test(`an earlier draft is not taken for the user's text after a Put back of the negative prompt was ${how} (#84)`, LIMIT, async () => {
       await start();
       await negative().fill(MINE_NOT);
       await page.getByTestId("fill-advanced-toggle").focus();
@@ -1170,7 +1170,7 @@ for (const name of browserNames) {
         await draftFromOutside({ ...ASSISTANT, negative: `not wanted in draft ${n}` });
         await until("the draft is shown", async () => (await negative().inputValue()) === `not wanted in draft ${n}` || undefined);
       }
-      const refuse = (route: Route) => route.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ detail: "disk full" }) });
+      const refuse = (route: Route) => how !== "refused" ? route.abort() : route.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ detail: "disk full" }) });
       await page.route("**/gaps/*/*/prompt", refuse);
       try {
         await putBack.click();
@@ -1226,6 +1226,56 @@ for (const name of browserNames) {
       await use.click();
       await boxHolds("arrived later");
       await offer.filter({ hasText: /arrived(?! later)/ }).getByRole("button", { name: "Put back" }).waitFor();
+    });
+
+    test("of two quick Put backs with Ctrl+S while the first is on its way, the last one stays (#84)", LIMIT, async () => {
+      await start();
+      const offer = page.getByTestId("drafted-text");
+      const putBack = (text: string) => offer.filter({ hasText: text }).getByRole("button", { name: "Put back" });
+      for (const [mine, written] of [["my first", "written 1"], ["my second", "written 2"]] as const) {
+        await prompt().fill(mine);
+        await page.getByTestId("fill-advanced-toggle").focus();
+        await savedAs({ text: mine });
+        await draftFromOutside({ text: written, by: null });
+        await putBack(mine).waitFor();
+      }
+      await prompt().fill("being typed");
+      const held = await holdPutText("my first");
+      try {
+        await putBack("my first").click();
+        await held.arrived;
+        await putBack("my second").click();
+        await page.keyboard.press("Control+s");
+        held.release();
+      } finally {
+        await unrouteAndWait(page, held.release);
+      }
+      await savedAs({ text: "my second", by: null });
+      await boxHolds("my second");
+      await putBack("my first").waitFor();
+      await putBack("being typed").waitFor();
+    });
+
+    test("a text that something else replaced and wrote again during a refused save is not offered once typed over (#84)", LIMIT, async () => {
+      const drafted = await offeredBeside(MINE);
+      const offer = page.getByTestId("drafted-text");
+      const held = await holdPutText(drafted.text, "refuse");
+      try {
+        await offer.getByRole("button", { name: "Use this text" }).click();
+        await held.arrived;
+        await draftFromOutside({ text: "written meanwhile", by: null });
+        await boxHolds("written meanwhile");
+        await draftFromOutside({ text: MINE, by: null });
+        await boxHolds(MINE);
+        held.release();
+        await page.getByTestId("inspector-error").waitFor();
+      } finally {
+        await unrouteAndWait(page, held.release);
+      }
+      await prompt().fill("typed over it");
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ text: "typed over it", by: null });
+      assert.equal(await offer.filter({ hasText: MINE }).count(), 0);
     });
 
     test("a Put back that Fill was left during is settled while Fill is not on screen (#89)", LIMIT, async () => {
