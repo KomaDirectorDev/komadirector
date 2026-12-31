@@ -599,10 +599,16 @@ export function FillInspector({
       const negative = typeof data.negative_prompt === "string" ? data.negative_prompt : "";
       const hasNegative = negative.trim() !== "";
       if (!hasNegative) console.info("fill: the draft has no negative prompt; the gap keeps the one it has");
-      const drafted = {
-        text: typeof data.prompt === "string" ? data.prompt : "",
-        ...(hasNegative && { negative }),
-      };
+      const text = typeof data.prompt === "string" ? data.prompt : "";
+      const hasText = text.trim() !== "";
+      if (!hasText) {
+        // An empty draft is no draft: it must not clear the user's prompt, nor end what is offered beside it.
+        console.info(`fill: the draft has no prompt${hasNegative ? "" : " and no negative prompt"}; the gap keeps the one it has`);
+        setActionError(hasNegative ? "The draft has no prompt. Yours stays as it is." : "The draft is empty. Your texts stay as they are.");
+        if (!hasNegative) return;
+      }
+      const drafted: DraftedTexts = { ...(hasText && { text }), ...(hasNegative && { negative }) };
+      const draftedFields = PROMPT_FIELDS.filter((field) => field === "negative" || hasText);
       const meta: DraftMeta = {
         ...(typeof data.category === "string" ? { category: data.category } : {}),
         ...(typeof data.style === "string" ? { style: data.style } : {}),
@@ -642,7 +648,7 @@ export function FillInspector({
           if (openingNow() !== opening) return;
           for (const field of startedUses) changeOffers(targetKey, field, (now) => endUse(now, write, true, prompts.textsNow(pair)[field]));
           // The texts that were not written are offered below, once.
-          endOldDrafts(PROMPT_FIELDS.filter((field) => written[field] !== undefined || drafted[field] === undefined), typedOver);
+          endOldDrafts(draftedFields.filter((field) => written[field] !== undefined || drafted[field] === undefined), typedOver);
           if (replace.text !== undefined || typedOn.includes("text")) setDraftMeta(targetKey, meta);
           setActionError((shown) => (shown !== null && shown === shownError ? null : shown));
         },
@@ -654,7 +660,7 @@ export function FillInspector({
 
       if (controller.signal.aborted) return;
       // Without a write there was no answer either: then every old draft ends here.
-      endOldDrafts(PROMPT_FIELDS.filter((field) => offer[field] || (!failed && offer[field] !== undefined) || !hasTexts(written)), offer);
+      endOldDrafts(draftedFields.filter((field) => offer[field] || (!failed && offer[field] !== undefined) || !hasTexts(written)), offer);
       if (failed) {
         shownError = failed.message;
         setActionError(failed.message);

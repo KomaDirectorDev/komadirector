@@ -1420,6 +1420,38 @@ for (const name of browserNames) {
       assert.equal(await prompt().inputValue(), MINE);
     });
 
+    test("an empty draft counts as no draft, and Fill says so (#84)", LIMIT, async () => {
+      await offeredBeside(MINE);
+      const offer = page.getByTestId("drafted-text");
+      const said = page.getByTestId("inspector-error");
+      await page.getByTestId("prompt-plugin-select").selectOption("prompt.fake-template");
+      const draftWith = async (settings: { template: string; negative: string }) => {
+        await page.route("**/jobs", async (route) => {
+          if (route.request().method() !== "POST") return route.continue();
+          const body = route.request().postDataJSON() as object;
+          return route.fulfill({ response: await fetchRoute(route, { postData: JSON.stringify({ ...body, settings }) }) });
+        });
+        try {
+          await page.getByTestId("draft-prompt").click();
+          await said.waitFor();
+          await page.getByTestId("draft-prompt").filter({ hasText: "Draft prompt" }).waitFor();
+        } finally {
+          await unrouteAndWait(page);
+        }
+      };
+      const before = await saved();
+      await draftWith({ template: "  ", negative: "" });
+      assert.equal(await said.innerText(), "The draft is empty. Your texts stay as they are.");
+      assert.deepEqual(await saved(), before);
+      assert.equal(await offer.count(), 1, "the draft from before is still offered");
+
+      await draftWith({ template: "", negative: "only this one" });
+      assert.equal(await said.innerText(), "The draft has no prompt. Yours stays as it is.");
+      await savedAs({ ...before, negative: "only this one" });
+      assert.equal(await prompt().inputValue(), MINE);
+      assert.equal(await offer.count(), 1, "the draft from before is still offered");
+    });
+
     test("a Put back that Fill was left during is settled while Fill is not on screen (#89)", LIMIT, async () => {
       await offeredBeside(MINE);
       const offer = page.getByTestId("drafted-text");
