@@ -21,7 +21,7 @@ import { goneIntents, goneSuggestions } from "./droppedInputs.ts";
 import { reportDropped } from "./useDroppedWithGap.ts";
 import { IntentCard } from "./IntentCard.tsx";
 import {
-  type IntentEdit, type IntentEdits, askedFields, fieldsToSave, intentNotSaved, intentRefused, intentRequest, intentSaved, intentSent, keepField, liveIntent,
+  type IntentEdit, type IntentEdits, askedFields, fieldsToSave, intentNotSaved, intentQueued, intentRefused, intentRequest, intentSaved, intentSent, intentTurn, keepField, liveIntent,
   savedFieldText, shownIntent, takeSavedField, typeIntent, unsavedFields, withEdit,
 } from "./intentEdits.ts";
 import { type IntentClick, intentOrderOf } from "./intentOrder.ts";
@@ -475,11 +475,11 @@ export function FillInspector({
 
   /**
    * Saves the changed fields of the gap's intent as they were when the user asked, at `click`. Unless the user saved a
-   * newer intent since, or one whose answer is missing: a batch comes to its later gaps after a while, Generate and Evaluate wait for the prompt first,
-   * and none of them may write the old one over it. So they take `click` when they start, before any wait. What
-   * was edited since and not saved is not applied for the user: it stays a change, also when it is put back to what was
-   * saved. A field that something else saved
-   * meanwhile is not written either; it waits for the user's choice.
+   * newer intent since, or one whose answer is missing: a batch comes to its later gaps after a while, Generate and
+   * Evaluate wait for the prompt first, and none of them may write the old one over it. So they take `click` when they
+   * start, before any wait. What was edited since and not saved is not applied for the user: it stays a change, also when
+   * it is put back to what was saved, from the moment the save is asked for until it is answered. A field that something
+   * else saved meanwhile is not written either; it waits for the user's choice.
    */
   const saveIntent = async (target: GapPair, click: IntentClick): Promise<void> => {
     const edit = unsavedFields(intentEdits[target.key] ?? {});
@@ -488,6 +488,9 @@ export function FillInspector({
     const values = JSON.stringify(Object.entries(edit).map(([field, { value }]) => [field, value]));
     const last = intentRequests.current.get(target.key);
     if (last?.values === values) return last.done;
+    // Marked before any wait: until the save is answered, what it changes is unapplied, whatever the user makes of it.
+    const asked = Object.fromEntries(Object.entries(edit).map(([field, { value }]) => [field, value]));
+    changeIntent(target.key, (current) => intentQueued(current, readIntent(newestOf(target).now.gap), asked, click.number));
     const done = intentSaves.track(intentOrder.inTurn(target.key, click, LEAVE_TIMEOUT_MS, () => sendIntent(target, edit, click)));
     const entry = { values, done };
     intentRequests.current.set(target.key, entry);
@@ -501,22 +504,24 @@ export function FillInspector({
 
   const sendIntent = async (target: GapPair, edit: IntentEdit, click: IntentClick) => {
     const wroteSince = intentOrder.wroteSince(target.key, click);
+    /** Nothing goes out: a field that is no change without this save is none again, before whoever waits looks. */
+    const notSent = () => flushSync(() => changeIntent(target.key, (current) => intentTurn(current, click.number)));
     for (let attempt = 1; ; attempt += 1) {
       // Asked before every attempt: a request that was not answered in time is not waited for any longer.
       if (intentOrder.newerSaved(target.key, click)) {
         console.info("fill: a newer intent of the gap was saved meanwhile; the older one is not written");
-        return;
+        return notSent();
       }
       if (intentOrder.newerUnanswered(target.key, click)) {
         console.info("fill: a newer intent of the gap has no answer and may be saved; the older one is not written");
-        return;
+        return notSent();
       }
       const { now, nowPositions } = newestOf(target);
       const savedNow = readIntent(now.gap);
       const { values, left } = fieldsToSave(edit, savedNow, wroteSince, nowPositions);
       if (left.length > 0) console.info(`fill: ${left.length} intent field(s) changed elsewhere are not written; the user chooses`);
-      if (Object.keys(values).length === 0) return;
-      changeIntent(target.key, (current) => intentSent(current, savedNow, values));
+      if (Object.keys(values).length === 0) return notSent();
+      changeIntent(target.key, (current) => intentSent(intentTurn(current, click.number), savedNow, values));
       try {
         await gapActions.setIntent.mutateAsync({
           opening, after: target.after.id, before: target.before.id, ...intentRequest(now.gap, values, nowPositions),

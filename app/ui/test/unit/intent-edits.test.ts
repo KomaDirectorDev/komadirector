@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  type IntentEdit, askedFields, fieldsToSave, intentNotSaved, intentRefused, intentRequest, intentSaved, intentSent, keepField, liveIntent, ownSince, savedAsSame,
+  type IntentEdit, askedFields, fieldsToSave, intentNotSaved, intentQueued, intentRefused, intentRequest, intentSaved, intentSent, intentTurn, keepField,
+  liveIntent, ownSince, savedAsSame,
   savedFieldText, shownIntent, takeSavedField, typeIntent, unsavedFields, withEdit, withOwnSave,
 } from "../../src/workspaces/fill/intentEdits.ts";
 import type { Gap, GapPositions, IntentDraft } from "../../src/workspaces/fill/model.ts";
@@ -217,4 +218,34 @@ test("typing on after a save and back to the text it left is no change again", (
   const failed = intentNotSaved(intentSent(on, now, { description: "rain and w" }), { description: "rain and w" });
   const undone = live(type({ description: "rain and " }, now, failed), now);
   assert.equal(shownIntent(now, live(undone, { description: "rain and w" })).description, "rain and ");
+});
+
+test("a field put back while its save waits for its turn stays a change until that save is answered or given up", () => {
+  const values = { camera: "pan left" };
+  const queued = intentQueued(type(values), saved, values, 2);
+  const undone = live(type({ camera: "" }, saved, queued));
+  assert.equal(shownIntent(saved, unsavedFields(undone)).camera, "");
+  assert.deepEqual(Object.keys(unsavedFields(undone)), ["camera"], "the save will replace what is on screen");
+  assert.deepEqual(live(intentTurn(undone, 2)), {}, "nothing is left once that save is given up");
+  assert.deepEqual(live(intentQueued({}, saved, values, 2)), intentQueued({}, saved, values, 2), "also when it was put back before the save was asked for");
+
+  const now = { ...saved, ...values };
+  const landed = live(intentSaved(intentSent(intentTurn(undone, 2), saved, values), values), now);
+  assert.deepEqual(landed, { camera: { value: "", on: "pan left" } });
+  assert.deepEqual(fieldsToSave(landed, now, {}, positions).values, { camera: "" });
+});
+
+test("a save that waits stays marked while an earlier one of the field is answered", () => {
+  const first = { camera: "pan left" };
+  const second = { camera: "zoom" };
+  const sent = intentSent(type(first), saved, first);
+  const queued = intentQueued(type(second, saved, sent), saved, second, 3);
+  const undone = type(first, saved, queued); // back to what the first one writes
+  const now = { ...saved, ...first };
+  assert.deepEqual(live(intentSaved(undone, first), now), { camera: { value: "pan left", on: "pan left", queued: 3 } });
+  assert.deepEqual(Object.keys(live(intentNotSaved(undone, first))), ["camera"]);
+  assert.deepEqual(live(intentRefused(undone, first, positions)).camera?.queued, 3);
+  assert.equal(intentTurn(queued, 2).camera?.queued, 3, "the turn of another save changes nothing");
+  assert.deepEqual(intentTurn(queued, 3).camera, sent.camera && { ...sent.camera, value: "zoom" });
+  assert.equal(keepField(queued, "camera", now).camera?.queued, 3);
 });

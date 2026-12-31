@@ -87,7 +87,10 @@ test("a newer save whose answer was lost counts as one the core may have; a refu
     const batch = order.click();
     await assert.rejects(order.inTurn("a|b", order.click(), LONG, () => Promise.reject(error)), error);
     assert.equal(order.newerUnanswered("a|b", batch), counts, `${error.name}: ${error.message}`);
-    assert.equal(order.newerUnanswered("a|b", order.click()), false, "a save asked for later is not held back");
+    const later = order.click();
+    assert.equal(order.newerUnanswered("a|b", later), false, "a save asked for later is not held back");
+    order.saved("a|b", later, {});
+    assert.deepEqual([order.newerUnanswered("a|b", batch), order.newerSaved("a|b", batch)], [false, true], "that one saved takes its place");
   }
 });
 

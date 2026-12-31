@@ -91,6 +91,8 @@ export class IntentOrder {
   saved(key: string, click: IntentClick, values: Partial<IntentDraft>): void {
     this.#landed += 1;
     const before = this.#saved.get(key);
+    const unanswered = this.#unanswered.get(key);
+    for (const number of unanswered ?? []) if (number < click.number) unanswered?.delete(number); // `newerSaved` covers it now
     this.#saved.set(key, { number: Math.max(before?.number ?? 0, click.number), wrote: withOwnSave(before?.wrote ?? {}, values, this.#landed) });
   }
 }
