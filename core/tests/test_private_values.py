@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,19 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / ".github" / "scripts" / "check-private-values.py"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _no_runner_environment() -> Iterator[None]:
+    """Remove the CI runner's `GITHUB_*` values, so that no test or child process sees the real event.
+
+    It covers the whole module, because the shared template repository is created before a test's own
+    fixtures. A test that needs an event sets it itself.
+    """
+    with pytest.MonkeyPatch.context() as patch:
+        for name in [name for name in os.environ if name.upper().startswith("GITHUB_")]:
+            patch.delenv(name)
+        yield
 
 
 def _load_script() -> Any:
