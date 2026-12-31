@@ -1209,6 +1209,25 @@ for (const name of browserNames) {
       }
     });
 
+    test("a text from outside that was edited and changed back without saving is the user's (#84)", LIMIT, async () => {
+      await start();
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ text: "saved before" });
+      await draftFromOutside({ ...ASSISTANT, text: "arrived" });
+      await boxHolds("arrived");
+      await prompt().press("Control+End");
+      await prompt().pressSequentially("!");
+      await prompt().press("Backspace");
+      await draftFromOutside({ ...ASSISTANT, text: "arrived later" });
+      const offer = page.getByTestId("drafted-text");
+      const use = offer.filter({ hasText: "arrived later" }).getByRole("button", { name: "Use this text" });
+      await use.waitFor();
+      assert.equal(await prompt().inputValue(), "arrived");
+      await use.click();
+      await boxHolds("arrived later");
+      await offer.filter({ hasText: /arrived(?! later)/ }).getByRole("button", { name: "Put back" }).waitFor();
+    });
+
     test("a Put back that Fill was left during is settled while Fill is not on screen (#89)", LIMIT, async () => {
       await offeredBeside(MINE);
       const offer = page.getByTestId("drafted-text");

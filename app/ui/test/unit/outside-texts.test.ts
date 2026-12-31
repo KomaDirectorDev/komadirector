@@ -600,6 +600,16 @@ for (const field of PROMPT_FIELDS) {
       assert.deepEqual(lines(), ["-mine"]);
     });
 
+    test("a text from outside that the user edited and changed back, unsaved, is the user's (#84)", (t) => {
+      const { outside, lines } = setup(t);
+      outside("written");
+      const end = showTypedFields("one", (_gap, of) => (of === field ? "written" : undefined));
+      outside("written 2");
+      assert.deepEqual(lines("written"), ["+written 2", "-mine"], "it stays in the field");
+      end();
+      assert.ok(lines().includes("-written"));
+    });
+
     test("an older save that lands on the same words from outside makes them the user's", (t) => {
       const { outside, arrive, save, lines } = setup(t);
       const older = ownWrite({ [field]: "older" });
