@@ -104,5 +104,7 @@ test("tests send a held request on with fetchRoute, never with route.fetch()", a
     assert.ok((await rules(file, direct)).includes("no-restricted-syntax"), file);
   }
   assert.deepEqual(await rules("test/fetch-route.ts", direct), []);
+  const context = 'export const f = (page: { request: { fetch(url: string): Promise<unknown> } }) => page.request.fetch("/x");\n';
+  assert.deepEqual(await rules("ui/test/e2e/x.test.ts", context), [], "a request context holds no page's request");
   assert.deepEqual(await rules("ui/test/e2e/x.test.ts", 'void fetch("/x");\nvoid globalThis.fetch("/x");\n'), []);
 });

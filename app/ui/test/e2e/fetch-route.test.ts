@@ -19,6 +19,8 @@ for (const name of browserNames) {
     /** Requests a connection answers before it is closed at the next one. */
     let answers = 1;
     let connections = 0;
+    /** Sent instead of the usual answer. */
+    let special: string | null = null;
     const open = new Set<Socket>();
 
     before(async () => {
@@ -36,7 +38,8 @@ for (const name of browserNames) {
           const last = /\r\nconnection: close\r\n/i.test(received); // then a server says so too and closes, as the core does
           received = "";
           left -= 1;
-          if (last) socket.end(answer("connection: close\r\n"));
+          if (special !== null) socket.end(special);
+          else if (last) socket.end(answer("connection: close\r\n"));
           else socket.write(answer(""));
         });
       });
@@ -99,9 +102,22 @@ for (const name of browserNames) {
       const lines = warn.mock.calls.map((c) => String(c.arguments[0]));
       assert.equal(lines.length, 2);
       for (const line of lines) {
-        assert.match(line, /^fetchRoute: POST \/message failed at \d{4}-\d\d-\d\dT[\d:.]+Z after \d+ ms: .*(socket hang up|ECONNRESET|ECONNABORTED)[^\n]*$/);
+        assert.match(line, /^fetchRoute: POST \/message failed at \d{4}-\d\d-\d\dT[\d:.]+Z after \d+ ms: (socket hang up|ECONNRESET|ECONNABORTED)$/);
         assert.ok(!line.includes("token") && !line.includes(BODY));
       }
+    });
+
+    test("fetchRoute logs nothing of an answer that the error quotes; the error itself stays whole", async (t) => {
+      answers = 1;
+      special = "HTTP/1.1 302 Found\r\nlocation: http://[private-path?key=private-value\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+      t.after(() => { special = null; });
+      const warn = t.mock.method(console, "warn", () => undefined);
+      const errors = await twoPosts((route) => fetchRoute(route));
+      assert.equal(errors.length, 2);
+      for (const error of errors) assert.match(error, /private-path\?key=private-value/);
+      const lines = warn.mock.calls.map((c) => String(c.arguments[0]));
+      assert.equal(lines.length, 2);
+      for (const line of lines) assert.match(line, /^fetchRoute: POST \/message failed at \S+ after \d+ ms: other$/);
     });
   });
 }

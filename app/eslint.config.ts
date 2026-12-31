@@ -69,9 +69,12 @@ const bridgeAccess = [
 ];
 const bridgeGlobals = BRIDGE_NAMES.split("|").map((name) => ({ name, message: SHELL_MESSAGE }));
 
-/** `route.fetch()` can use a connection that the core is just closing; the page's request is then never answered. */
+/** `route.fetch()` can use a connection that the core is just closing; the page's request is then never answered.
+ *  Request contexts (`page.request`, `request`, `apiContext`) hold no page's request and are allowed. */
 const routeFetch = {
-  selector: "CallExpression[callee.property.name='fetch']:not([callee.object.name=/^(globalThis|window|self)$/])",
+  selector:
+    "CallExpression[callee.property.name='fetch']" +
+    ":not([callee.object.name=/^(globalThis|window|self|request|\\w*(Request|Context))$/]):not([callee.object.property.name='request'])",
   message: "Send a held request on with fetchRoute (app/test/fetch-route.ts), not route.fetch(): the core may just be closing the kept connection.",
 };
 

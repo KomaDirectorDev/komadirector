@@ -6,6 +6,17 @@ import type { APIResponse, Route } from "playwright-core";
 /** What `route.fetch()` takes. */
 type FetchOptions = NonNullable<Parameters<Route["fetch"]>[0]>;
 
+/** Kinds of failure the log names; anything else is "other". */
+const FAILURES: [kind: string, text: RegExp][] = [
+  ["ECONNRESET", /\bECONNRESET\b/],
+  ["ECONNREFUSED", /\bECONNREFUSED\b/],
+  ["ECONNABORTED", /\bECONNABORTED\b/],
+  ["EPIPE", /\bEPIPE\b/],
+  ["socket hang up", /\bsocket hang up\b/],
+  ["timeout", /\bETIMEDOUT\b|\btimed out\b|\bTimeout \d+ms exceeded\b/],
+  ["page or browser closed", /\bhas been closed\b|\bcontext disposed\b/],
+];
+
 /**
  * `route.fetch()` on a connection of its own. Tests use this instead of `route.fetch()`; a lint rule says so.
  *
@@ -16,7 +27,7 @@ type FetchOptions = NonNullable<Parameters<Route["fetch"]>[0]>;
  * `connection: close`, the core ends the connection with its answer, so none is left to be used again.
  *
  * A failure is logged when it happens, because the test runner reports the error of a route handler only at the end of
- * the file. The log has no query, header or body, and only the first line of the error: the next ones list the headers.
+ * the file. The log has no query, header or body, and only the kind of the error: its text can hold a part of the answer.
  *
  * @param route - The held request.
  * @param options - As for `route.fetch()`.
@@ -29,7 +40,8 @@ export async function fetchRoute(route: Route, options: FetchOptions = {}): Prom
   try {
     return await route.fetch({ ...options, headers: { ...(options.headers ?? request.headers()), connection: "close" } });
   } catch (error) {
-    const reason = (error instanceof Error ? error.message : String(error)).split("\n", 1)[0];
+    const text = (error instanceof Error ? error.message : String(error)).split("\n", 1)[0]!; // the next lines list the headers
+    const reason = FAILURES.find(([, known]) => known.test(text))?.[0] ?? "other";
     const now = new Date();
     console.warn(
       `fetchRoute: ${request.method()} ${new URL(request.url()).pathname} failed at ${now.toISOString()} after ${now.getTime() - started} ms: ${reason}`,
