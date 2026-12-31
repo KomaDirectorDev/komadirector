@@ -305,6 +305,46 @@ def test_a_description_without_its_parts_takes_only_its_own_plugin_away() -> Non
         assert shown["generate.odd"]["version"] == "unknown"
 
 
+# ------------------------------------------------------------------ an exporter that raises
+
+
+class Unreadable(Exception):
+    def __str__(self) -> str:
+        raise RuntimeError(MARK)
+
+
+class LocalError(Exception):
+    """An exception class of the plugin's own."""
+
+
+EXPORTER_ERRORS: dict[str, Exception] = {
+    "text": LocalError(MARK),
+    "text that is no Unicode": LocalError(f"{MARK} \ud800"),
+    "unreadable text": Unreadable(),
+}
+
+
+@pytest.mark.parametrize("what", EXPORTER_ERRORS)
+def test_an_exporter_that_raises_is_a_load_problem_that_names_the_class_only(
+    what: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    error = EXPORTER_ERRORS[what]
+
+    def schema() -> Any:
+        raise error
+
+    with listed(in_process(schema)) as (client, _):
+        assert set(views(client)) == {"generate.good"}
+        (problem,) = client.get("/plugins").json()["problems"]
+        assert f"cannot be exported as JSON Schema ({type(error).__name__})" in problem["error"]
+        assert "generate.odd" in problem["error"] and MARK not in problem["error"]
+    named = [r for r in caplog.records if type(error).__name__ in r.getMessage()]
+    assert any(not getattr(r, "raw", False) for r in named)
+    quoted = [r for r in caplog.records if MARK in r.getMessage()]
+    assert all(getattr(r, "raw", False) for r in quoted)  # in diagnostic mode only
+    assert bool(quoted) == (what != "unreadable text")
+
+
 # ------------------------------------------------------------------ not a schema the core can use
 
 NOT_AN_OBJECT = "not a JSON object"

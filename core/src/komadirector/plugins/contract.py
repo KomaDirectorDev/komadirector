@@ -20,6 +20,7 @@ as `Result.failure(...)` and never fall back silently; take secrets as an enviro
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 from collections.abc import Callable, Iterable
@@ -29,6 +30,8 @@ from typing import Annotated, Any, ClassVar, Literal, Protocol, runtime_checkabl
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, JsonValue, field_validator, model_validator
 from pydantic.alias_generators import to_camel
+
+log = logging.getLogger(__name__)
 
 CONTRACT_VERSION = "2"
 """History: 1 = initial; 2 = author's intent and key timing on prompt, generate, motion and evaluate
@@ -893,6 +896,16 @@ def schema_problem(schema: object) -> str | None:
     return None
 
 
+def _log_text(plugin_id: str, error: Exception) -> None:
+    """Log the text of a plugin's exception for diagnostic mode; the plugin's code makes it and may fail."""
+    try:
+        text = str(error)
+    except Exception as e:
+        log.warning("plugin %s: the text of its error cannot be read (%s)", plugin_id, type(e).__name__)
+        return
+    log.warning("plugin %s: %s", plugin_id, text, extra={"raw": True})
+
+
 def check_plugin(obj: object) -> Plugin:
     """Return `obj` as a Plugin, or raise PluginContractError saying what is wrong."""
     missing = [a for a in ("id", "version", "role", "capabilities", "settings_schema") if not hasattr(obj, a)]
@@ -933,7 +946,12 @@ def check_plugin(obj: object) -> Plugin:
     try:
         schema = p.settings_schema.model_json_schema()
     except Exception as e:
-        raise PluginContractError(f"{p.id}: settings_schema cannot be exported as JSON Schema: {e}") from None
+        kind = type(e).__name__
+        log.warning("plugin %s: its settings schema cannot be exported (%s)", p.id, kind)
+        _log_text(p.id, e)
+        raise PluginContractError(
+            f"{p.id}: settings_schema cannot be exported as JSON Schema ({kind}); {ASK_THE_AUTHOR}"
+        ) from None
     if (problem := schema_problem(schema)) is not None:
         raise PluginContractError(f"{p.id}: the settings schema {problem}; {ASK_THE_AUTHOR}")
     return p
