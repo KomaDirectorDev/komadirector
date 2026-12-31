@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from komadirector import connections as conn
+from komadirector import logs
 from komadirector import plugins as pl
 from komadirector.api import ApiConfig, create_app
 from komadirector.api.state import CoreState
@@ -347,3 +348,27 @@ def test_a_local_grant_does_not_outlive_a_manifest_that_adds_a_credential(bench:
     require_local(bench.load(), facts)
     with pytest.raises(PluginChangedError):
         require_local(bench.load(secretEnv=[GEMINI]), facts)
+
+
+# ------------------------------------------------------------------ the log's redaction
+
+
+def test_adding_a_managed_name_keeps_the_other_env_values_out_of_the_log(tmp_path: Path) -> None:
+    """A user who follows the hint adds one name; that says nothing about the manifest's other values."""
+    env = {"SERVICE_DSN": "made-up-dsn-0082", "MODE": "fast"}
+
+    def redacted(**fields: Any) -> str:
+        manifest = Manifest(id=ID, runner="process", target="x.py:P", env=env, **fields)
+        plugin = ProcessPlugin(manifest, tmp_path)
+        plugin._environment()
+        text = logs.redact("made-up-dsn-0082 fast")
+        plugin.close()
+        return text
+
+    hidden, shown = f"{logs.REDACTED} fast", "made-up-dsn-0082 fast"
+    assert redacted() == hidden
+    assert redacted(secret_env=[GEMINI]) == hidden
+    assert redacted(secret_env=[GEMINI, COMFY]) == hidden
+    # An author who lists names of their own, or none at all, has said which values are credentials.
+    assert redacted(secret_env=[GEMINI, "OTHER_SERVICE_KEY"]) == shown
+    assert redacted(secret_env=[]) == shown

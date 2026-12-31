@@ -253,7 +253,8 @@ Both apply the same rules and are tested with the same cases (`core/tests/fixtur
          (`MODE=fast`, `STATUS=starting`) are ordinary, whatever their length, and are not registered. A listed name
          that resolves to no value is registered itself (a value pasted where a name belongs), except the names in
          `SECRET_ENV`: a message must be able to say that `GEMINI_API_KEY` is not set;
-       - without `secretEnv` (manifests written before it), the earlier rule, kept for compatibility: values under
+       - without `secretEnv` (manifests written before it), or with only names of `SECRET_ENV` in it (listed to let
+         the plugin have them), the earlier rule, kept for compatibility: values under
          secret-shaped names, and every `env` value of 8 characters or more.
 
        On Windows environment names ignore case: the launch environment holds each name once, upper case, and

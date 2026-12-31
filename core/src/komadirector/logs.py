@@ -278,7 +278,8 @@ def register_manifest_env(
       can still say which key is not set.
     - A manifest **without** `secretEnv` (`secret_env` is None) keeps the earlier rule for
       compatibility: secret-shaped names as above, and every `env` value of `MANIFEST_VALUE_CHARS`
-      or more characters, as the manifest gives it.
+      or more characters, as the manifest gives it. So does one that lists only names the app itself
+      knows: they are there to let the plugin have them and say nothing about the other values.
 
     `case_insensitive` (Windows, where environment names ignore case) matches names without case.
     Returns how many values were registered (never the values or the names).
@@ -299,7 +300,7 @@ def register_manifest_env(
             count += 1
         elif folded in listed:
             register_secret(names[folded], scope=scope)
-    if secret_env is None:
+    if secret_env is None or (declared and not listed):
         for value in env.values():
             if len(value) >= MANIFEST_VALUE_CHARS:
                 register_secret(value, scope=scope)

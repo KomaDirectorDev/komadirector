@@ -232,12 +232,13 @@ class Manifest(BaseModel):
     included, are never logged while the plugin is loaded. A name may be set in `env` or inherited by
     the process from the core's environment (on Windows, whatever its case). Names that look like a
     secret (`*TOKEN*`, `*KEY*`, …) count without being listed; other `env` values are ordinary and
-    are not redacted. A manifest without this field keeps the earlier rule: every `env` value of 8+
-    characters is redacted.
+    are not redacted. A manifest without this field, or with only names the app manages in it, keeps the
+    earlier rule: every `env` value of 8+ characters is redacted.
 
     The process gets a credential the app manages (`connections.SECRET_NAMES`) only when it is listed
-    here. Only the user and `plugins install` write the list, never the core or the plugin while they run. A
-    plugin with an entry here counts as external for the assistant (`PluginFacts.secret_env`)."""
+    here. The core never fills the list in, nor takes it from a plugin's replies. That is no sandbox: a
+    plugin has the user's rights and can edit its manifest file. A plugin with an entry here counts as
+    external for the assistant (`PluginFacts.secret_env`)."""
     idle_sec: float = Field(300, ge=0)
     start_timeout_sec: float = Field(120, gt=0)
     # remote
@@ -655,9 +656,8 @@ class ProcessPlugin(ExternalPlugin):
         core's, the manifest's and the app's logging keys) and credentials are matched without
         case; elsewhere names keep their case. `windows` overrides the platform (tests).
         """
-        from .. import (
-            connections,
-        )  # here: the plugin's process imports this module without the core's packages
+        # Imported here: the plugin's process loads this module without the core's packages.
+        from .. import connections
 
         windows = os.name == "nt" if windows is None else windows
 
@@ -683,7 +683,7 @@ class ProcessPlugin(ExternalPlugin):
         merge(env, logs.child_environment())
         # A credential the manifest hands the plugin is never logged, whatever the plugin prints,
         # until the plugin is closed: matched against the final launch environment (which values
-        # count: `logs.register_manifest_env`; no `secretEnv` keeps the earlier 8-character rule).
+        # count: `logs.register_manifest_env`).
         explicit = "secret_env" in self.manifest.model_fields_set
         count = logs.register_manifest_env(
             self.manifest.env,
@@ -692,12 +692,7 @@ class ProcessPlugin(ExternalPlugin):
             scope=self._secret_scope,
             case_insensitive=windows,
         )
-        log.debug(
-            "plugin %s: %d manifest credentials registered (%s)",
-            self.id,
-            count,
-            "secretEnv" if explicit else "legacy rule",
-        )
+        log.debug("plugin %s: %d manifest credentials registered", self.id, count)
         self._passed = inherited.passed
         self._withheld = [name for name in inherited.withheld if not env.get(name)]
         return env
