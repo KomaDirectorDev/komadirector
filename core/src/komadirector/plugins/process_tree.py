@@ -1,15 +1,18 @@
 """Starts the process of a plugin so that everything it starts ends with it.
 
 A plugin's process may be a launcher that runs the real Python as its child, and a plugin may start programs
-of its own. `start` returns a `Popen` that ends what is left of that tree as soon as the end of the process is
-noticed (`poll`, `wait`), and all of it at once when it is ended by force (`kill`):
+of its own. `start` returns a `Popen` with a thread that waits for the end of the process and then ends what
+is left of that tree, whatever the process's pipes and requests do meanwhile. `kill` ends all of it at once.
 
 - Windows: a job object of its own. The process starts suspended and runs only once it is in the job, so
-  nothing it starts can be missed. The system also ends the tree when the core is gone, crashed or not.
+  nothing it starts can be missed. The system also ends the tree when the core is gone, crashed or not. One
+  gap: a core that crashes before the process is in the job leaves it behind, suspended.
 - Linux and macOS: a session of its own, whose process group gets the signal. Such a group has the number of
   its first process. That number is not given to anybody else while this process has not been collected, so
   the signal is only sent before that. When the core crashes, the plugin's own process ends as its input
   closes; programs it started may stay.
+
+When the system refuses any of this, the process starts and stops like a plain `Popen`, with one warning.
 
 A program that leaves the job (`CREATE_BREAKAWAY_FROM_JOB`) or the session (`setsid`, or a process group of
 its own) on purpose is not followed.
@@ -120,7 +123,8 @@ if sys.platform == "win32":
             raise _failure()
 
     def _resume(pid: int) -> None:
-        """Let a process that was started suspended run. `Popen` keeps no handle of its thread."""
+        """Let a process that was started suspended run. `Popen` keeps no handle of its thread, so the thread
+        is looked up in a list of all threads and opened by its number."""
         snapshot = _kernel32.CreateToolhelp32Snapshot(_SNAP_THREADS, 0)
         if snapshot == _INVALID_HANDLE:
             raise _failure()
@@ -148,10 +152,14 @@ if sys.platform == "win32":
 class PluginProcess(subprocess.Popen[bytes]):
     """A plugin's process that takes what it started with it when it ends. Made by `start`.
 
+    Until `watch` it is a plain `Popen`. From then on one thread alone collects the process, after it
+    has ended the tree; `poll` and `wait` report the end only once that is done.
+
     Args:
         command: The program and its arguments.
         cwd: The folder it runs in.
         env: Its environment; None for the core's own.
+        name: The plugin's id, for the log.
         job: Windows: the handle of its job object, which it owns from now on, or None for none.
         suspended: Windows: start it suspended.
     """
@@ -162,12 +170,16 @@ class PluginProcess(subprocess.Popen[bytes]):
         *,
         cwd: Path,
         env: Mapping[str, str] | None,
+        name: str,
         job: int | None = None,
         suspended: bool = False,
     ) -> None:
+        self._name = name
         self._job = job
-        self._ended = False  # Windows: the job was ended and its handle closed
-        self._tree_lock = threading.RLock()  # the end of the tree, and collecting the process after it
+        self._job_ended = False
+        self._tree_lock = threading.Lock()  # the end of the tree, and collecting the process after it
+        self._unwatched = threading.Event()  # set while no thread waits: then this is a plain `Popen`
+        self._unwatched.set()
         flags = 0
         if sys.platform == "win32":
             flags = subprocess.CREATE_NO_WINDOW | (_CREATE_SUSPENDED if suspended else 0)
@@ -182,110 +194,104 @@ class PluginProcess(subprocess.Popen[bytes]):
             start_new_session=sys.platform != "win32",
         )
 
-    if sys.platform == "win32":
+    def watch(self) -> None:
+        """Start the thread that ends the tree with the process. It never keeps the core from quitting.
 
-        def _end_tree(self) -> bool:
-            """End every process of the job; False when there is no job."""
-            with self._tree_lock:
-                if self._job is None:
-                    return False
-                if not self._ended:
-                    self._ended = True
-                    _kernel32.TerminateJobObject(self._job, 1)
-                    _kernel32.CloseHandle(self._job)
-                return True
+        Raises:
+            RuntimeError: If no thread can be started; the process stays a plain `Popen`.
+        """
+        self._unwatched.clear()
+        try:
+            threading.Thread(target=self._watch, name=f"plugin-process-{self.pid}", daemon=True).start()
+        except RuntimeError:
+            self._unwatched.set()
+            raise
 
-        def poll(self) -> int | None:
-            """The exit code, or None while it runs. Once it has ended, so has what it started."""
-            code = super().poll()
-            if code is not None:
-                self._end_tree()
-            return code
-
-        def wait(self, timeout: float | None = None) -> int:
-            """Wait for the end of the process, and end what is left of what it started."""
-            code = super().wait(timeout)
-            self._end_tree()
-            return code
-
-        def kill(self) -> None:
-            """End the process and everything it started, now."""
-            with self._tree_lock:
-                if self.poll() is None and not self._end_tree():
-                    super().kill()
-
-    else:
-
-        def _end_tree(self) -> None:
-            """Signal the process group. Only while the process is not collected (`returncode` is None): until
-            then its number, which is the group's, belongs to nobody else. Call with `_tree_lock` held."""
-            # Nobody left to signal; macOS answers PermissionError for a group of ended processes.
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(self.pid, signal.SIGKILL)
-
-        def poll(self) -> int | None:
-            """The exit code, or None while it runs. Once it has ended, so has what it started."""
-            with self._tree_lock:
-                if self.returncode is None:
-                    try:
-                        if not _has_ended(self.pid):
-                            return None
-                        self._end_tree()
-                    except ChildProcessError:  # collected by somebody else: the number is no longer ours
-                        pass
-                return super().poll()
-
-        def wait(self, timeout: float | None = None) -> int:
-            """Wait for the end of the process, and end what is left of what it started."""
-            deadline = None if timeout is None else time.monotonic() + timeout
-            delay = 0.0005
-            while (code := self.poll()) is None:
-                delay = min(delay * 2, 0.05)  # as `Popen` itself does
-                if timeout is not None and deadline is not None:
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        raise subprocess.TimeoutExpired(self.args, timeout)
-                    delay = min(delay, left)
-                time.sleep(delay)
-            return code
-
-        def kill(self) -> None:
-            """End the process and everything it started, now."""
-            with self._tree_lock:
-                if self.poll() is None:
+    def _watch(self) -> None:
+        error: Exception | None = None
+        try:
+            self._await_end()
+        except Exception as e:
+            error = e
+        with self._tree_lock:
+            try:
+                if error is None:
                     self._end_tree()
+                code = super().poll()
+            finally:
+                self._unwatched.set()
+        if error is None:
+            log.info("plugin process ended: %s (pid %s, exit code %s)", self._name, self.pid, code)
+        else:
+            _warn(self._name, error)
+
+    def _await_end(self) -> None:
+        """Wait until the process has ended; on Linux and macOS without collecting it."""
+        if sys.platform == "win32":
+            super().wait()
+        else:
+            _wait_uncollected(self.pid)
+
+    def _end_tree(self) -> bool:
+        """End every process of the tree; False when there is no way to. Call with `_tree_lock` held.
+
+        On Linux and macOS only for a watched process: nobody has collected it then, so its number, which is
+        the group's, belongs to nobody else.
+        """
+        if sys.platform == "win32":
+            if self._job is None:
+                return False
+            if not self._job_ended:
+                self._job_ended = True
+                _kernel32.TerminateJobObject(self._job, 1)
+                _kernel32.CloseHandle(self._job)
+            return True
+        if self._unwatched.is_set():
+            return False
+        # Nobody left to signal; macOS answers PermissionError for a group of ended processes.
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self.pid, signal.SIGKILL)
+        return True
+
+    def poll(self) -> int | None:
+        """The exit code, or None while it runs. Once it has ended, so has what it started."""
+        return super().poll() if self._unwatched.is_set() else None
+
+    def wait(self, timeout: float | None = None) -> int:
+        """Wait for the end of the process and of what it started."""
+        started = time.monotonic()
+        if not self._unwatched.wait(timeout):
+            raise subprocess.TimeoutExpired(self.args, timeout or 0.0)
+        return super().wait(None if timeout is None else max(0.0, timeout - (time.monotonic() - started)))
+
+    def kill(self) -> None:
+        """End the process and everything it started, now."""
+        with self._tree_lock:
+            if self.returncode is None and not self._end_tree():
+                super().kill()
 
 
 if sys.platform != "win32":
 
-    def _has_ended(pid: int) -> bool:
-        """Whether a child has ended, without collecting it: its number stays taken."""
+    def _wait_uncollected(pid: int) -> None:
+        """Wait until a child has ended, without collecting it: its number stays taken."""
         if sys.platform == "darwin":  # Python 3.12 has no `os.waitid` there
             import select
 
-            queue = select.kqueue()
-            try:
-                event = select.kevent(
-                    pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD | select.KQ_EV_ONESHOT, select.KQ_NOTE_EXIT
-                )
-                for answer in queue.control([event], 1, 0):
-                    # A process that has ended already cannot be watched (ESRCH); it is not collected yet.
-                    if answer.flags & select.KQ_EV_ERROR and answer.data != errno.ESRCH:
-                        raise OSError(answer.data, os.strerror(answer.data))
-                    return True
-                return False
-            except ProcessLookupError:
-                return True
-            finally:
-                queue.close()
+            exit_of = select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)
+            with contextlib.closing(select.kqueue()) as events:
+                answer = events.control([exit_of], 1, None)[0]
+            # A process that has ended already cannot be watched (ESRCH).
+            if answer.flags & select.KQ_EV_ERROR and answer.data != errno.ESRCH:
+                raise OSError(answer.data, os.strerror(answer.data))
         else:
-            return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
 
 
 def start(command: Sequence[str], *, cwd: Path, env: Mapping[str, str] | None, name: str) -> PluginProcess:
     """Start a plugin's process, with pipes for its input and output, in a tree of its own.
 
-    Without a job object (Windows) it starts all the same; then only the process itself can be ended, and a
+    When the system refuses a tree, it starts all the same; then only the process itself can be ended, and a
     warning says so.
 
     Args:
@@ -305,31 +311,40 @@ def start(command: Sequence[str], *, cwd: Path, env: Mapping[str, str] | None, n
             job = _create()
         except OSError as e:
             _warn(name, e)
-            return PluginProcess(command, cwd=cwd, env=env)
+            return PluginProcess(command, cwd=cwd, env=env, name=name)
         try:
-            proc = PluginProcess(command, cwd=cwd, env=env, job=job, suspended=True)
+            proc = PluginProcess(command, cwd=cwd, env=env, name=name, job=job, suspended=True)
         except BaseException:
             _kernel32.CloseHandle(job)
             raise
         try:
             _assign(job, int(proc._handle))  # type: ignore[attr-defined]
+            proc.watch()
             _resume(proc.pid)
             return proc
         except BaseException as e:
             # It has not run yet: end it, and start it again without a job.
             subprocess.Popen.kill(proc)
-            with proc:  # collects it and closes its pipes
+            with proc:  # waits for it and closes its pipes
                 pass
-            if not isinstance(e, OSError):
+            with proc._tree_lock:
+                proc._end_tree()  # closes the job
+            if not isinstance(e, (OSError, RuntimeError)):
                 raise
             _warn(name, e)
-    return PluginProcess(command, cwd=cwd, env=env)
+            return PluginProcess(command, cwd=cwd, env=env, name=name)
+    proc = PluginProcess(command, cwd=cwd, env=env, name=name)
+    try:
+        proc.watch()
+    except RuntimeError as e:
+        _warn(name, e)
+    return proc
 
 
-def _warn(name: str, error: OSError) -> None:
+def _warn(name: str, error: Exception) -> None:
     log.warning(
-        "plugin %s: no job object for its process (%s, code %s): programs it starts may outlive it",
+        "plugin %s: its process tree cannot be watched (%s, code %s): programs it starts may outlive it",
         name,
         type(error).__name__,
-        getattr(error, "winerror", None),
+        getattr(error, "winerror", None) or getattr(error, "errno", None),
     )

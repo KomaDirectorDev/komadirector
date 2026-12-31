@@ -1151,9 +1151,6 @@ class ProcessPlugin(ExternalPlugin):
                     try:
                         reply = call.replies.get(timeout=0.05)
                     except queue.Empty:
-                        # A program the plugin started can hold its output open: then the end of the output
-                        # tells of a crash only once `poll` has noticed it and ended that program.
-                        call.proc.poll()
                         continue
                     reply = self._check(call, reply, "during the run")
                     if reply.get("event") == "progress":

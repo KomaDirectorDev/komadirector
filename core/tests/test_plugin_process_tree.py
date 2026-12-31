@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
-import contextlib
+import errno
 import json
 import logging
 import os
-import signal
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from direct_python import PYTHON
+from process_identity import Known, note, noted
 
 from komadirector import plugins as pl
 from komadirector.jobs import JobQueue, JobState
@@ -25,6 +25,7 @@ from komadirector.plugins.runners import ProcessPlugin, load_manifest
 PLUGIN = """
 import os, subprocess, sys, threading, time
 from pathlib import Path
+from process_identity import note
 from pydantic import BaseModel
 from komadirector.plugins import Cancelled, Health, Result, Role
 
@@ -33,15 +34,10 @@ NUL = subprocess.DEVNULL
 # Breakaway from the job, and no share in the plugin's console, which ends with the plugin.
 LEAVE = {"creationflags": 0x09000000} if sys.platform == "win32" else {"start_new_session": True}
 
-def note(name, pid):
-    part = HERE / (name + ".part")
-    part.write_text(str(pid))
-    os.replace(part, HERE / (name + ".pid"))
-
-def helper(name="helper", **how):
+def helper(**how):
     how = {"stdin": NUL, "stdout": NUL, "stderr": NUL, **how}
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"], **how)
-    note(name, child.pid)
+    note(HERE / "helper.pid", child.pid)
     return child
 
 class Settings(BaseModel):
@@ -60,7 +56,7 @@ class Plugin:
         return Health.ok("ready")
 
     def run(self, job, settings, progress):
-        note("host", os.getpid())
+        note(HERE / "host.pid", os.getpid())
         if settings.do == "stay":  # a thread that is no daemon: the process does not end by itself
             helper()
             threading.Thread(target=time.sleep, args=(120,), daemon=False).start()
@@ -69,6 +65,10 @@ class Plugin:
         elif settings.do == "crash":  # the helper holds the plugin's own output open where it inherits it
             helper(stdout=None, stderr=None)
             os._exit(3)
+        elif settings.do == "crash later":  # after a good run, with nothing asked of the plugin any more
+            helper()
+            threading.Timer(0.5, os._exit, (3,)).start()
+            return Result.success([], data={"last": "x" * 200_000})
         elif settings.do == "native":  # the loop of a plugin that runs a program and ends it on cancel
             child = helper()
             try:
@@ -93,33 +93,10 @@ sys.exit(subprocess.call([sys.executable, *sys.argv[1:]]))
 """A launcher that starts the real Python as a child and does not end it when it is ended itself."""
 
 
-def alive(pid: int) -> bool:
-    """Whether the process runs; one that has ended but was not collected yet does not."""
-    if sys.platform == "win32":
-        import ctypes
-
-        kernel32 = ctypes.WinDLL("kernel32")
-        kernel32.OpenProcess.restype = ctypes.c_void_p
-        handle = ctypes.c_void_p(kernel32.OpenProcess(0x0010_0000, False, pid))  # SYNCHRONIZE
-        if not handle:
-            return False
-        try:
-            return bool(kernel32.WaitForSingleObject(handle, 0) == 0x102)  # WAIT_TIMEOUT
-        finally:
-            kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    with contextlib.suppress(OSError):
-        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
-    return True
-
-
-def gone(pid: int, within: float = 5.0) -> bool:
+def gone(process: Known, within: float = 5.0) -> bool:
     """Whether the process ends in time: the system may take a moment after the plugin's own end."""
     deadline = time.monotonic() + within
-    while alive(pid):
+    while process.alive():
         if time.monotonic() > deadline:
             return False
         time.sleep(0.02)
@@ -138,7 +115,13 @@ class World:
         path = self.folder / "tree.plugin.json"
         path.write_text(
             json.dumps(
-                {"id": "preprocess.fake-tree", "runner": "process", "target": "tree.py:Plugin", **manifest}
+                {
+                    "id": "preprocess.fake-tree",
+                    "runner": "process",
+                    "target": "tree.py:Plugin",
+                    "pythonPath": [str(Path(__file__).parent)],  # for `process_identity`
+                    **manifest,
+                }
             ),
             encoding="utf-8",
         )
@@ -162,13 +145,13 @@ class World:
         )
         return queue, info.id
 
-    def pid(self, name: str) -> int:
+    def process(self, name: str) -> Known:
         path = self.folder / f"{name}.pid"
         deadline = time.monotonic() + 30
         while not path.exists():
             assert time.monotonic() < deadline, f"no {name} process was started"
             time.sleep(0.01)
-        return int(path.read_text())
+        return noted(path)
 
 
 @pytest.fixture
@@ -183,10 +166,7 @@ def world(tmp_path: Path) -> Iterator[World]:
                 plugin.close()
         finally:
             for path in tmp_path.glob("*.pid"):
-                pid = int(path.read_text())
-                if alive(pid):
-                    with contextlib.suppress(OSError):
-                        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))  # Windows has only one
+                noted(path).end()
 
 
 def test_a_forced_stop_ends_the_helper_too(world: World) -> None:
@@ -194,8 +174,8 @@ def test_a_forced_stop_ends_the_helper_too(world: World) -> None:
     plugin = world.plugin()
     queue, job = world.job(plugin, "stay")
     assert queue.wait(job, 60).state is JobState.SUCCEEDED
-    helper, host = world.pid("helper"), world.pid("host")
-    assert alive(helper) and alive(host)
+    helper, host = world.process("helper"), world.process("host")
+    assert helper.alive() and host.alive()
     started = time.monotonic()
     plugin.close()
     assert time.monotonic() - started >= 4.5  # its own way to end keeps its time
@@ -206,8 +186,8 @@ def test_an_unload_during_a_run_ends_the_program_of_the_run(world: World) -> Non
     """The host ends by itself before the run's cleanup gets its turn: the program must not stay."""
     plugin = world.plugin()
     queue, job = world.job(plugin, "native")
-    helper = world.pid("helper")
-    assert alive(helper)
+    helper = world.process("helper")
+    assert helper.alive()
     plugin.close()
     assert gone(helper)
     assert queue.wait(job, 60).state is JobState.FAILED
@@ -219,7 +199,7 @@ def test_a_crash_ends_the_helper_and_fails_the_run(world: World) -> None:
     queue, job = world.job(plugin, "crash")
     info = queue.wait(job, 60)
     assert info.state is JobState.FAILED and "exit code 3" in (info.error or "")
-    assert gone(world.pid("helper"))
+    assert gone(world.process("helper"))
 
 
 def test_a_launcher_that_leaves_its_child_behind(world: World) -> None:
@@ -232,10 +212,10 @@ def test_a_launcher_that_leaves_its_child_behind(world: World) -> None:
     plugin._command = lambda: [*launched, *real()[1:]]  # type: ignore[method-assign]
     queue, job = world.job(plugin, "stay")
     assert queue.wait(job, 60).state is JobState.SUCCEEDED
-    proc, host = plugin._proc, world.pid("host")
-    assert proc is not None and proc.pid != host and alive(host)
+    proc, host = plugin._proc, world.process("host")
+    assert proc is not None and proc.pid != host.pid and host.alive()
     plugin.close()
-    assert gone(host) and gone(world.pid("helper"))
+    assert gone(host) and gone(world.process("helper"))
 
 
 def test_other_processes_stay(world: World) -> None:
@@ -253,7 +233,7 @@ def test_other_processes_stay(world: World) -> None:
         time.sleep(0.5)
         assert other.poll() is None
         assert second.loaded and second.health().status is pl.HealthStatus.OK
-        assert alive(world.pid("helper"))
+        assert world.process("helper").alive()
     finally:
         other.kill()
         other.wait()
@@ -305,23 +285,43 @@ def test_wait_keeps_its_limit(tmp_path: Path) -> None:
         assert len(codes) == 3 and set(codes) == {proc.returncode}
 
 
+CORE = """
+import os, sys
+from pathlib import Path
+from komadirector.plugins import process_tree
+from process_identity import note
+command = [sys.executable, "-c", "import time; time.sleep(120)"]
+proc = process_tree.start(command, cwd=Path(), env=None, name="x")
+note(Path("host.pid"), proc.pid)
+"""
+
+
+def _here() -> dict[str, str]:
+    return {**os.environ, "PYTHONPATH": str(Path(__file__).parent)}
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="job objects exist on Windows only")
 def test_the_tree_ends_when_the_core_crashes(tmp_path: Path) -> None:
     """The system closes the job object of a core that is gone, which ends the plugin's processes."""
-    core = (
-        "import os, sys; from pathlib import Path; from komadirector.plugins import process_tree\n"
-        "command = [sys.executable, '-c', 'import time; time.sleep(120)']\n"
-        "proc = process_tree.start(command, cwd=Path(), env=None, name='x')\n"
-        "Path('host.pid').write_text(str(proc.pid)); os._exit(9)"
-    )
-    done = subprocess.run([PYTHON, "-c", core], cwd=tmp_path, capture_output=True, timeout=60)
+    core = CORE + "os._exit(9)"
+    done = subprocess.run([PYTHON, "-c", core], cwd=tmp_path, env=_here(), capture_output=True, timeout=60)
     assert done.returncode == 9, done.stderr
-    pid = int((tmp_path / "host.pid").read_text())
+    process = noted(tmp_path / "host.pid")
     try:
-        assert gone(pid)
+        assert gone(process)
     finally:
-        if alive(pid):
-            os.kill(pid, signal.SIGTERM)
+        process.end()
+
+
+def test_the_waiting_thread_does_not_keep_the_core(tmp_path: Path) -> None:
+    """A core that quits while a plugin's process still runs does not wait for it."""
+    try:
+        done = subprocess.run(
+            [PYTHON, "-c", CORE], cwd=tmp_path, env=_here(), capture_output=True, timeout=60
+        )
+        assert done.returncode == 0, done.stderr
+    finally:
+        noted(tmp_path / "host.pid").end()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="sessions exist on Linux and macOS only")
@@ -347,12 +347,107 @@ def test_without_a_job_object_the_plugin_still_works(
     monkeypatch.setattr(process_tree, step, refuse)
     with caplog.at_level(logging.WARNING, logger="komadirector"):
         plugin = world.plugin()
-    warnings = [r.getMessage() for r in caplog.records if "job object" in r.getMessage()]
+    warnings = [r.getMessage() for r in caplog.records if "may outlive it" in r.getMessage()]
     assert len(warnings) == 1 and "preprocess.fake-tree" in warnings[0] and "refused" not in warnings[0]
     assert plugin.health().status is pl.HealthStatus.OK
     proc = plugin._proc
     plugin.close()
     assert proc is not None and proc.returncode == 0
+
+
+@pytest.mark.parametrize("fails", ["the wait", "the thread"])
+def test_without_a_watch_the_plugin_still_works(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, fails: str
+) -> None:
+    """The system refuses to tell of the end of a process, or a thread: one warning, no signal to a group."""
+
+    def refuse(*_args: object) -> None:
+        raise OSError(errno.EMFILE, "refused") if fails == "the wait" else RuntimeError("refused")
+
+    if fails == "the wait":
+        monkeypatch.setattr(process_tree.PluginProcess, "_await_end", refuse)
+    else:
+        monkeypatch.setattr(process_tree.PluginProcess, "watch", refuse)
+    if sys.platform != "win32":
+        monkeypatch.setattr(os, "killpg", lambda *_: pytest.fail("a group was signalled"))
+    with caplog.at_level(logging.WARNING, logger="komadirector"):
+        plugin = world.plugin()
+    warnings = [r.getMessage() for r in caplog.records if "may outlive it" in r.getMessage()]
+    assert len(warnings) == 1 and "refused" not in warnings[0]
+    first = plugin._proc
+    plugin.close()
+    assert first is not None and first.returncode == 0
+    queue, job = world.job(plugin, "stay")  # does not end by itself
+    assert queue.wait(job, 60).state is JobState.SUCCEEDED
+    second = plugin._proc
+    plugin.close()
+    assert second is not None and second.poll() not in (None, 0) and not plugin.loaded
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups exist on Linux and macOS only")
+def test_no_signal_after_the_process_was_collected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The group is signalled once, before the process is collected; a late `kill` sends nothing."""
+    if sys.platform != "win32":
+        collected: list[int | None] = []
+        proc = process_tree.start([PYTHON, "-c", "input()"], cwd=tmp_path, env=None, name="x")
+        monkeypatch.setattr(os, "killpg", lambda *_: collected.append(proc.returncode))
+        with proc:
+            proc.communicate(b"\n", timeout=30)
+            proc.kill()
+        assert collected == [None]
+
+
+def test_the_end_after_a_good_run_is_noticed_by_itself(world: World) -> None:
+    """Nothing asks for the plugin any more: its helper still ends, and the run's result is whole."""
+    plugin = world.plugin(idleSec=0)
+    queue, job = world.job(plugin, "crash later")
+    helper = world.process("helper")
+    info = queue.wait(job, 60)
+    assert info.state is JobState.SUCCEEDED
+    assert info.data["last"] == "x" * 200_000
+    assert gone(helper)
+    assert not plugin.loaded
+
+
+def test_the_last_output_arrives(tmp_path: Path) -> None:
+    """All that a process wrote before its end can be read, also when a helper held its output open."""
+    code = (
+        "import os, subprocess, sys; "
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'], stdin=subprocess.DEVNULL); "
+        "os.write(1, b'x' * 3000); os._exit(0)"
+    )
+    with process_tree.start([PYTHON, "-c", code], cwd=tmp_path, env=None, name="x") as proc:
+        assert proc.wait(30) == 0  # nothing was read before the end
+        assert proc.stdout is not None and proc.stdout.read() == b"x" * 3000
+
+
+def test_everything_at_once(world: World) -> None:
+    """The process ends by itself while it is closed, restarted and asked: no error, and no helper stays."""
+    plugin = world.plugin(idleSec=0)
+    for delay in (0.4, 0.45, 0.5, 0.55):
+        (world.folder / "helper.pid").unlink(missing_ok=True)
+        queue, job = world.job(plugin, "crash later")
+        helper = world.process("helper")
+        assert queue.wait(job, 60).state is JobState.SUCCEEDED
+        errors: list[BaseException] = []
+
+        def do(act: object, errors: list[BaseException] = errors, delay: float = delay) -> None:
+            time.sleep(delay)
+            try:
+                assert callable(act)
+                act()
+            except BaseException as e:
+                errors.append(e)
+
+        acts = (plugin.close, plugin.restart_when_idle, plugin.close, lambda: plugin.loaded)
+        threads = [threading.Thread(target=do, args=(act,)) for act in acts]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        assert not any(thread.is_alive() for thread in threads) and errors == []
+        assert gone(helper)
+        assert plugin.health().status is pl.HealthStatus.OK
 
 
 def test_kill_without_a_job_object(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -366,6 +461,21 @@ def test_kill_without_a_job_object(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     with process_tree.start(
         [PYTHON, "-c", "import time; time.sleep(120)"], cwd=tmp_path, env=None, name="x"
     ) as proc:
-        stop: Callable[[], None] = proc.kill
-        stop()
+        proc.kill()
         assert proc.wait(30) != 0
+
+
+def test_a_number_given_to_another_process_is_left_alone(tmp_path: Path) -> None:
+    """The cleanup of these tests ends only the process that was written down, never a later one."""
+    nul = subprocess.DEVNULL
+    other = subprocess.Popen([PYTHON, "-c", "input()"], stdin=subprocess.PIPE, stdout=nul, stderr=nul)
+    with other:
+        note(tmp_path / "other.pid", other.pid)
+        real = noted(tmp_path / "other.pid")
+        earlier = real._replace(start="1")
+        assert real.alive() and not earlier.alive()
+        earlier.end()
+        time.sleep(0.2)
+        assert other.poll() is None
+        real.end()
+        assert other.wait(30) != 0
