@@ -577,10 +577,10 @@ for (const name of browserNames) {
     });
 
     const isIntentPut = (request: Request) => request.method() === "PUT" && request.url().endsWith("/intent");
-    /** Settles once an older save of an intent has come to its turn: it waits, is given up, or goes out. Ask before that. */
+    /** Whether an older save of an intent is held back (it waits or is given up) or sent once it has come to its turn. Ask before that. */
     const olderSaveTurn = () => Promise.race([
-      page.waitForEvent("console", { predicate: (message) => /^fill: (an intent waits|a newer intent)/.test(message.text()), timeout: 15_000 }),
-      page.waitForRequest(isIntentPut, { timeout: 15_000 }),
+      page.waitForEvent("console", { predicate: (message) => /^fill: (an intent waits|a newer intent)/.test(message.text()), timeout: 15_000 }).then(() => "held back"),
+      page.waitForRequest(isIntentPut, { timeout: 15_000 }).then(() => "sent"),
     ]);
 
     /**
@@ -624,7 +624,9 @@ for (const name of browserNames) {
       };
       const [goOn, reached, newerAnswer] = [gate(), gate(), gate()];
       const jobs: (string | undefined)[] = [];
+      let puts = 0;
       const onRequest = (request: Request) => {
+        if (isIntentPut(request)) puts += 1;
         if (starts(request)) jobs.push((request.postDataJSON() as { input: { intent?: { description: string } | null } }).input.intent?.description);
       };
       page.on("request", onRequest);
@@ -664,7 +666,8 @@ for (const name of browserNames) {
         if (answer === "lost") await page.getByTestId("inspector-error").waitFor();
         const turn = olderSaveTurn();
         goOn.open();
-        await turn;
+        // Here and not only by what is saved: the core refuses the older one if the newer one happens to reach it first.
+        assert.equal(await turn, "held back", "the older intent does not go out beside the newer one");
         if (answer !== "missing") newerAnswer.open();
         const sent = by === "batch" ? 2 : 1;
         for (let i = 0; i < 100 && jobs.length < sent; i += 1) await page.waitForTimeout(100);
@@ -674,6 +677,7 @@ for (const name of browserNames) {
         page.off("request", onRequest);
         await unrouteAndWait(page, [goOn.open, reached.open, newerAnswer.open]);
       }
+      assert.equal(puts, 1, "only the newer intent is sent");
       assert.equal(jobs.at(-1), "old intent", "the job has the intent of the click");
       const intended = answer === "held" ? "new intent" : "";
       const saved = (await call(env.client.api.GET("/project"))).project.gaps.flatMap(({ intent }) =>
