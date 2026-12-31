@@ -123,6 +123,16 @@ export function FillInspector({
   const [count, setCount] = useState<number>(4);
   const [seedText, setSeedText] = useState<string>("");
   const [actionError, setActionError] = useState<string | null>(null);
+  /** What a draft or a Put back of a gap said, by gap: it can end while another gap is on screen, and shows at its own only. */
+  const [gapErrors, setGapErrors] = useState<Readonly<Record<string, string>>>({});
+  const sayAt = (key: string, message: string) => setGapErrors((now) => ({ ...now, [key]: message }));
+  /** Ends what the gap says; with `only`, just that message. */
+  const unsayAt = (key: string, only?: string) =>
+    setGapErrors((now) => (now[key] === undefined || (only !== undefined && now[key] !== only) ? now : Object.fromEntries(Object.entries(now).filter(([other]) => other !== key))));
+  const clearErrors = () => {
+    setActionError(null);
+    unsayAt(pair.key);
+  };
   const [advanced, setAdvanced] = useState(false);
   const [typedIntents, setTypedIntents] = useState<IntentEdits>({});
   /**
@@ -264,6 +274,7 @@ export function FillInspector({
       for (const controller of aborts) controller.abort();
       aborts.clear();
       setDraftingGaps(new Set());
+      setGapErrors({});
     };
   }, [opening]);
 
@@ -301,7 +312,7 @@ export function FillInspector({
   }, [genPlugin, workflowRevertOptions, revertTargetByPlugin]);
   const handleRevertWorkflow = () => {
     if (!genPlugin || workflowRevertOptions.length === 0) return;
-    setActionError(null);
+    clearErrors();
     const revisionId = selectedRevertValue === "" ? null : selectedRevertValue;
     revertWorkflow.mutate(
       { opening, pluginId: genPlugin.id, revisionId },
@@ -401,7 +412,7 @@ export function FillInspector({
   }, [classifier, gapClass, pair, projectFolder, viewSettled]);
 
   const setClass = (value: GapClass | "") => {
-    setActionError(null);
+    clearErrors();
     if (value === "") classifyTried.current.delete(classifyMarker);
     gapActions.setGapClass.mutate(
       { opening, after: pair.after.id, before: pair.before.id, gapClass: value === "" ? null : value },
@@ -409,7 +420,7 @@ export function FillInspector({
     );
   };
   const setTransition = (value: string) => {
-    setActionError(null);
+    clearErrors();
     const transition = GAP_TRANSITIONS.find((t) => t === value) ?? null;
     gapActions.setTransition.mutate(
       { opening, after: pair.after.id, before: pair.before.id, transition },
@@ -573,7 +584,7 @@ export function FillInspector({
     const started = prompts.textsNow(pair);
     const controller = new AbortController();
     draftAborts.current.add(controller);
-    setActionError(null);
+    clearErrors();
     setDraftingGaps((now) => new Set(now).add(targetKey));
     try {
       const submitted = await gapActions.submitJob.mutateAsync({
@@ -591,7 +602,7 @@ export function FillInspector({
       const finished = await waitForPrompt(submitted.id, controller.signal);
       if (controller.signal.aborted) return;
       if (finished.state !== "succeeded") {
-        setActionError(finished.error ?? `Prompt job ${finished.state}`);
+        sayAt(targetKey, finished.error ?? `Prompt job ${finished.state}`);
         return;
       }
 
@@ -604,7 +615,7 @@ export function FillInspector({
       if (!hasText) {
         // An empty draft is no draft: it must not clear the user's prompt, nor end what is offered beside it.
         console.info(`fill: the draft has no prompt${hasNegative ? "" : " and no negative prompt"}; the gap keeps the one it has`);
-        setActionError(hasNegative ? "The draft has no prompt. Yours stays as it is." : "The draft is empty. Your texts stay as they are.");
+        sayAt(targetKey, hasNegative ? "The draft has no prompt. Yours stays as it is." : "The draft is empty. Your texts stay as they are.");
         if (!hasNegative) return;
       }
       const drafted: DraftedTexts = { ...(hasText && { text }), ...(hasNegative && { negative }) };
@@ -650,7 +661,7 @@ export function FillInspector({
           // The texts that were not written are offered below, once.
           endOldDrafts(draftedFields.filter((field) => written[field] !== undefined || drafted[field] === undefined), typedOver);
           if (replace.text !== undefined || typedOn.includes("text")) setDraftMeta(targetKey, meta);
-          setActionError((shown) => (shown !== null && shown === shownError ? null : shown));
+          if (shownError !== undefined) unsayAt(targetKey, shownError);
         },
       });
 
@@ -663,13 +674,13 @@ export function FillInspector({
       endOldDrafts(draftedFields.filter((field) => offer[field] || (!failed && offer[field] !== undefined) || !hasTexts(written)), offer);
       if (failed) {
         shownError = failed.message;
-        setActionError(failed.message);
+        sayAt(targetKey, failed.message);
       }
     } catch (err) {
       if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         return;
       }
-      setActionError(err instanceof Error ? err.message : String(err));
+      sayAt(targetKey, err instanceof Error ? err.message : String(err));
     } finally {
       draftAborts.current.delete(controller);
       // Once it is aborted, the gaps being drafted are those of another opening.
@@ -686,7 +697,7 @@ export function FillInspector({
     const { value, by, meta } = used.text;
     const { key } = pair;
     const write = Symbol(field);
-    setActionError(null);
+    clearErrors();
     let shownError: string | undefined;
     const { failed } = await prompts.saveDrafted(pair, { [field]: value }, by, prompts.textsNow(pair), {
       pressed: true,
@@ -704,7 +715,7 @@ export function FillInspector({
         if (openingNow() !== opening) return;
         changeOffers(key, field, (now) => endUse(now, write, true, prompts.textsNow(pair)[field]));
         if (field === "text" && (replace.text !== undefined || typedOn.includes("text"))) setDraftMeta(key, meta);
-        setActionError((shown) => (shown !== null && shown === shownError ? null : shown));
+        if (shownError !== undefined) unsayAt(key, shownError);
       },
     });
     if (openingNow() !== opening) return;
@@ -712,7 +723,7 @@ export function FillInspector({
     if (wroteNothing(failed)) changeOffers(key, field, (now) => endUse(now, write, false, prompts.textsNow(pair)[field]));
     if (failed) {
       shownError = failed.message;
-      setActionError(failed.message);
+      sayAt(key, failed.message);
     }
   };
   const offerLines = (field: PromptField, shown: string) => (
@@ -768,7 +779,7 @@ export function FillInspector({
 
   const handleGenerate = async (stage: "preview" | "final" = "final") => {
     if (!genPlugin) return;
-    setActionError(null);
+    clearErrors();
     const click = intentOrder.click();
     try {
       const seed = parseSeed();
@@ -805,7 +816,7 @@ export function FillInspector({
 
   const handleBatchGenerate = async () => {
     if (!genPlugin || selectedPairs.length === 0) return;
-    setActionError(null);
+    clearErrors();
     const click = intentOrder.click();
     try {
       const seed = parseSeed();
@@ -849,7 +860,7 @@ export function FillInspector({
   /** One evaluate job per candidate; the core lists their verdicts per gap from the run records. */
   const handleEvaluate = async () => {
     if (!evalPlugin || evalTargets.paths.length === 0) return;
-    setActionError(null);
+    clearErrors();
     const click = intentOrder.click();
     try {
       const hidden = normalizeSettingsSchema(evalPlugin.settingsSchema, evalPlugin.capabilities).hiddenFields;
@@ -917,11 +928,11 @@ export function FillInspector({
 
   return (
     <aside className="fill-inspector" aria-label="Gap inspector" data-testid="fill-inspector">
-      {actionError ? (
-        <p className="error banner" data-testid="inspector-error">
-          {actionError}
+      {[gapErrors[pair.key], actionError].map((message, place) => (message ? (
+        <p key={place} className="error banner" data-testid="inspector-error">
+          {message}
         </p>
-      ) : null}
+      ) : null))}
 
       <div className="inspector-block block-head fill-view-heading">
         <strong>{advanced ? "Advanced" : "Intent"}</strong>
@@ -944,7 +955,7 @@ export function FillInspector({
             if (field === "description") suggestions.keep(pair.key, savedIntent.description);
           }}
           onSave={() => {
-            setActionError(null);
+            clearErrors();
             void saveIntent(pair, intentOrder.click()).catch((error: unknown) => setActionError(error instanceof Error ? error.message : String(error)));
           }}
           suggestions={suggestionsFor(suggestions.all, pair.key, intentDraft.description)}

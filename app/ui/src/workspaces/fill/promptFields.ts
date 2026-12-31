@@ -269,7 +269,9 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
       onIn(shown);
     }, () => {
       before = textsNow(target);
-      sorted = pressed && behind && write.typedOver.size === 0 ? { replace: drafted, offer: {} } : sortDraft(drafted, started, before);
+      // Only typing in a field of this press ends it: the other field has nothing to do with it.
+      const typedOver = PROMPT_FIELDS.some((field) => drafted[field] !== undefined && write.typedOver.has(field));
+      sorted = pressed && behind && !typedOver ? { replace: drafted, offer: {} } : sortDraft(drafted, started, before);
       write.texts = sorted.replace;
       const writers = { text: writerOf(target, "text"), negative: writerOf(target, "negative") };
       if (hasTexts(sorted.replace)) onWrite({ texts: before, by: writers, replace: sorted.replace });

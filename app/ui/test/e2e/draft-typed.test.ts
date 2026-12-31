@@ -1228,7 +1228,7 @@ for (const name of browserNames) {
       await offer.filter({ hasText: /arrived(?! later)/ }).getByRole("button", { name: "Put back" }).waitFor();
     });
 
-    test("of two quick Put backs with Ctrl+S while the first is on its way, the last one stays (#84)", LIMIT, async () => {
+    for (const typedOn of [false, true]) test(`of two quick Put backs with Ctrl+S while the first is on its way, the last one stays${typedOn ? ", also when the negative prompt is typed in" : ""} (#84)`, LIMIT, async () => {
       await start();
       const offer = page.getByTestId("drafted-text");
       const putBack = (text: string) => offer.filter({ hasText: text }).getByRole("button", { name: "Put back" });
@@ -1245,12 +1245,13 @@ for (const name of browserNames) {
         await putBack("my first").click();
         await held.arrived;
         await putBack("my second").click();
+        if (typedOn) await negative().fill("new negative");
         await page.keyboard.press("Control+s");
         held.release();
       } finally {
         await unrouteAndWait(page, held.release);
       }
-      await savedAs({ text: "my second", by: null });
+      await savedAs({ text: "my second", by: null, ...(typedOn && { negative: "new negative" }) });
       await boxHolds("my second");
       await putBack("my first").waitFor();
       await putBack("being typed").waitFor();
@@ -1428,6 +1429,48 @@ for (const name of browserNames) {
       await savedAs({ ...before, negative: "only this one" });
       assert.equal(await prompt().inputValue(), MINE);
       assert.equal(await offer.count(), 1, "the draft from before is still offered");
+    });
+
+    test("what a draft says shows at its own gap only (#84)", LIMIT, async () => {
+      await start();
+      const said = page.getByTestId("inspector-error");
+      await page.getByTestId("prompt-plugin-select").selectOption("prompt.fake-template");
+      await call(env.client.api.POST("/jobs/pause"));
+      await page.route("**/jobs", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        const body = route.request().postDataJSON() as object;
+        return route.fulfill({ response: await fetchRoute(route, { postData: JSON.stringify({ ...body, settings: { template: "  ", negative: "" } }) }) });
+      });
+      try {
+        await queueDraft();
+      } finally {
+        await unrouteAndWait(page);
+      }
+      await showGap("c002->c003");
+      const ended = page.waitForEvent("console", (message) => message.text().startsWith("fill: the draft has no prompt"));
+      await call(env.client.api.POST("/jobs/resume"));
+      await ended;
+      await showGap("c001->c002");
+      await said.waitFor();
+      assert.equal(await said.innerText(), "The draft is empty. Your texts stay as they are.");
+      await showGap("c002->c003");
+      assert.equal(await said.count(), 0, "the message of the first gap shows at the second one");
+    });
+
+    test("a draft of a gap that is gone says nothing at another gap (#84)", LIMIT, async () => {
+      await start();
+      await call(env.client.api.POST("/jobs/pause"));
+      await queueDraft();
+      await call(env.client.api.POST("/cuts/delete", { body: { ids: ["c001"] } }));
+      await showGap("c002->c003");
+      const refused = page.waitForEvent("console", (message) => message.text().startsWith("fill: a drafted prompt was not saved"));
+      await call(env.client.api.POST("/jobs/resume"));
+      await refused;
+      await prompt().fill("typed afterwards");
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await until("the text of the gap that is left is saved", async () =>
+        (await call(env.client.api.GET("/project"))).project.gaps.find((gap) => gap.after === "c002" && gap.before === "c003")?.prompt?.text === "typed afterwards" || undefined);
+      assert.equal(await page.getByTestId("inspector-error").count(), 0, "the message of the gone gap shows at another one");
     });
 
     test("a long word without spaces wraps in an offered text (#84)", LIMIT, async () => {
