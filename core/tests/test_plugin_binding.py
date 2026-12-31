@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from test_approval_rules import Desk
 from test_project_opening import AUTH, TOKEN
 from test_workflow_editing import FakeWorkflowPlugin
+from test_workflow_queue import Faults, RemoteServer, remote_plugin, serve
 
 from komadirector import plugins as pl
 from komadirector.api import ApiConfig, create_app
@@ -241,3 +242,104 @@ def test_an_unreadable_pack_is_another_one_and_quotes_nothing(caplog: pytest.Log
     assert pl.plugin_identity(entry) != readable
     assert pl.plugin_identity(entry) == pl.plugin_identity(entry)
     assert "WorkflowEditError" in caplog.text and "WORDS_OF_THE_PACK" not in caplog.text
+
+
+# ------------------------------------------------------------------ packs on a remote server
+
+
+@pytest.fixture
+def far(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Bench, Faults]]:
+    """The same two packs, each kept on a server of its own; the core has no pack of the project."""
+    monkeypatch.setenv("KOMADIRECTOR_CONFIG_DIR", str(tmp_path / "config"))
+    ran: list[Any] = []
+    faults = Faults()
+    served = [Pack(i, {}, ran) for i in (PACK, OTHER)]
+    with serve(served[0], monkeypatch) as (url, secret), serve(served[1], monkeypatch) as (url2, _):
+        registry = pl.PluginRegistry()
+        for pack, at in zip(served, (url, url2), strict=True):
+            proxy = remote_plugin(RemoteServer(at, pack, secret), faults if pack is served[0] else Faults())
+            proxy.describe()
+            registry.add(proxy, pl.Source.FOLDER, f"{pack.id}.plugin.json")
+        state = CoreState(plugins=registry)
+        state.require_opening = False
+        app = create_app(ApiConfig(token=TOKEN, allowed_hosts=["testserver"]), state)
+        with TestClient(app, headers=AUTH) as client:
+            yield Bench(Desk(tmp_path, state, client), {}, ran), faults
+        registry.close()
+
+
+def revert(bench: Bench) -> None:
+    """The user takes the pack back to its base in the app."""
+    bench.desk.user("POST", f"/plugins/{PACK}/workflow/revert", {})
+
+
+def lose_the_answer(bench: Bench, faults: Faults) -> None:
+    """The user edits the pack, the server writes it, and its answer never arrives."""
+    ops = [{"op": "set_input", "node_id": "1", "input": "steps", "value": 35}]
+    staged = bench.desk.user("POST", f"/plugins/{PACK}/workflow/validate", {"ops": ops})
+    faults.lose_reply.add("/workflow/apply")
+    body = {k: staged[k] for k in ("proposalId", "workflowHash", "mappingHash")}
+    r = bench.desk.client.post(f"/plugins/{PACK}/workflow/apply", json=body)
+    assert r.json()["error"]["type"] == "WorkflowOutcomeUnknownError"
+
+
+REMOTE_CHANGES: dict[str, tuple[int, Callable[[Bench, Faults], None]]] = {
+    "edited": (35, lambda b, f: b.edit()),
+    "reverted": (20, lambda b, f: revert(b)),
+    "outcome unknown": (35, lose_the_answer),
+}
+
+
+@pytest.mark.parametrize("change", REMOTE_CHANGES)
+def test_a_remote_pack_changed_in_the_app_ends_the_card_and_the_approval(
+    far: tuple[Bench, Faults], change: str
+) -> None:
+    bench, faults = far
+    steps, happens = REMOTE_CHANGES[change]
+    if change == "reverted":
+        bench.edit(steps=50)
+    bench.asks_for(PACK)
+    grant = bench.approve()["grant"]
+    bench.while_the_card_is_open(lambda: happens(bench, faults))
+    assert bench.approve() == {"granted": False, "grant": None, "reason": "outdated"}
+    assert bench.card.status == "outdated"
+    r = bench.send(grant)  # allowed before the change
+    assert (r.status_code, r.json()["error"]["type"]) == (409, "ApprovalOutdatedError")
+    assert bench.ran == []
+    bench.finish(bench.send(bench.approve()["grant"]))  # asked for again
+    assert bench.ran == [steps]
+
+
+def test_a_write_that_is_confirmed_later_counts_again(far: tuple[Bench, Faults]) -> None:
+    """It may have reached the server after the approval that was given meanwhile."""
+    bench, faults = far
+    bench.asks_for(PACK)
+    lose_the_answer(bench, faults)
+    grant = bench.approve()["grant"]
+    ops = [{"op": "set_input", "node_id": "1", "input": "steps", "value": 40}]
+    bench.desk.user("POST", f"/plugins/{PACK}/workflow/validate", {"ops": ops})  # asks what became of it
+    assert bench.send(grant).status_code == 409
+    assert bench.ran == []
+
+
+def test_another_remote_pack_a_refused_edit_and_a_new_description_change_nothing(
+    far: tuple[Bench, Faults],
+) -> None:
+    bench, _ = far
+    bench.asks_for(PACK)
+    grant = bench.approve()["grant"]
+
+    def meanwhile() -> None:
+        bench.edit(OTHER)
+        body = {"proposalId": "none", "workflowHash": "0", "mappingHash": "0"}
+        assert bench.desk.client.post(f"/plugins/{PACK}/workflow/apply", json=body).status_code == 400
+        proxy: Any = bench.desk.state.plugins.get(PACK)
+        proxy.describe()  # as after a restart
+        bench.desk.state.reload_project_plugins()
+
+    bench.while_the_card_is_open(meanwhile)
+    second = bench.approve()
+    assert second["granted"]
+    for given in (grant, second["grant"]):
+        bench.finish(bench.send(given))
+    assert bench.ran == [20, 20]

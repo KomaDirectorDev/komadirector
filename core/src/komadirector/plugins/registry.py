@@ -76,24 +76,28 @@ class PluginIdentity:
     workflow_hash: str | None = None
     """For a workflow pack in this process: the graph it runs; an edit does not change its version."""
     mapping_hash: str | None = None
+    edits: int = 0
+    """For a process or remote plugin: how often the core has written its workflow pack, or may have. The
+    core cannot see the pack a job there will run, only its own writes, not those of somebody else."""
 
 
-def plugin_identity(entry: Registered) -> PluginIdentity:
+def plugin_identity(entry: Registered, edits: int = 0) -> PluginIdentity:
     """Return which plugin a registry entry is, for comparison with a later one of the same id.
 
     Args:
         entry: The registry entry.
+        edits: How often the core has written the pack of this id (`CoreState.plugin_identity` knows it).
 
     Returns:
         Its source, origin and version, and the hashes of a workflow pack in this process (None when the
-        pack cannot be read).
+        pack cannot be read). For a process or remote plugin: source, origin and `edits`.
     """
     from .runners import ExternalPlugin  # imported here so plugin processes stay light
     from .workflow import is_workflow_editable
 
     plugin: Any = entry.plugin
     if isinstance(plugin, ExternalPlugin):
-        return PluginIdentity(entry.source, entry.origin, None)
+        return PluginIdentity(entry.source, entry.origin, None, edits=edits)
     if not is_workflow_editable(plugin):
         return PluginIdentity(entry.source, entry.origin, plugin.version)
     try:

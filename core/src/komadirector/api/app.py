@@ -388,7 +388,7 @@ def _add_routes(app: FastAPI, state: CoreState) -> None:
 
     def plugin_identity(plugin_id: str) -> pl.PluginIdentity | None:
         entry = state.plugins.get_entry(plugin_id)
-        return pl.plugin_identity(entry) if entry is not None else None
+        return state.plugin_identity(entry) if entry is not None else None
 
     state.assistant.plugin_identity = plugin_identity
 

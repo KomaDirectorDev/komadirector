@@ -36,6 +36,7 @@ from ..plugins import (
     REMOTE,
     Plugin,
     PluginFacts,
+    PluginIdentity,
     PluginRegistry,
     ProjectPluginTrustStore,
     Published,
@@ -365,6 +366,8 @@ class CoreState:
         self.refresh_fenced: set[tuple[Path, str]] = set()
         """`(project_folder, plugin_id)` pairs whose local pack committed a write (or failed midway)
         and did not reload: their writes wait for a reload of that folder that loads them."""
+        self._pack_writes: dict[str, int] = {}
+        """How often this core wrote the workflow pack of a plugin id, or may have (`count_pack_write`)."""
         self._trust: ProjectPluginTrustStore | None = None
         self.assistant = AssistantService(self.events.publish)
         """The assistant agent session; idle until the user starts an agent."""
@@ -1110,6 +1113,30 @@ class CoreState:
             raise AssistantError("this approval does not cover a job")
         return facts
 
+    def plugin_identity(self, entry: Registered) -> PluginIdentity:
+        """Return which plugin an entry is now, with the core's own writes of its workflow pack.
+
+        Args:
+            entry: The registry entry.
+
+        Returns:
+            What an approval of the assistant holds, and is compared with (`plugins.plugin_identity`).
+        """
+        with self.lock:
+            edits = self._pack_writes.get(entry.plugin.id, 0)
+        return plugin_identity(entry, edits)
+
+    def count_pack_write(self, plugin_id: str) -> None:
+        """Count a write of a plugin's workflow pack, also one that only may have been made.
+
+        The count is never set back, so an approval cannot fit again after a project switch or Save as.
+
+        Args:
+            plugin_id: The plugin whose pack was written.
+        """
+        with self.lock:
+            self._pack_writes[plugin_id] = self._pack_writes.get(plugin_id, 0) + 1
+
     def check_job_plugin(self, entry: Registered) -> None:
         """Refuse a job of the assistant on another plugin than its approval was given for.
 
@@ -1124,7 +1151,7 @@ class CoreState:
                 has ended.
         """
         scope = request_scope.get()
-        if scope is None or scope.grant is None or scope.grant.grant.plugin == plugin_identity(entry):
+        if scope is None or scope.grant is None or scope.grant.grant.plugin == self.plugin_identity(entry):
             return
         log.warning("job refused: plugin %s was replaced or edited after its approval", entry.plugin.id)
         self.withdraw_grant()
@@ -1216,8 +1243,10 @@ class CoreState:
     def pack_written(self, plugin_id: str, *, known: bool = True) -> None:
         """In the slot, after a workflow pack was written: outstanding approvals that replace it look again.
 
+        Those for a job on it end if it is on a remote server (`count_pack_write`).
         `known` False: the outcome is unknown, so nobody can say what they would replace now.
         """
+        self.count_pack_write(plugin_id)
         scope = request_scope.get()
         use = scope.grant if scope is not None and known else None
         self.assistant.pack_written(self.approval_world(), plugin_id, use)
