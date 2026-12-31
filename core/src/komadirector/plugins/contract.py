@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Protocol, runtime_checkable
@@ -846,6 +846,43 @@ def motion_limits(plugin: object) -> MotionLimits | None:
     return limits if isinstance(limits, MotionLimits) else None
 
 
+ASK_THE_AUTHOR = "the plugin's author has to correct this"
+"""Who has to act when the core cannot use what a plugin says of itself."""
+
+MAX_SCHEMA_DEPTH = 64
+"""How many levels of objects and lists a settings schema may have. The API cannot send one of about 97."""
+MAX_SCHEMA_CONTAINERS = 10_000
+"""How many objects and lists a settings schema may hold, counted as they are written out as JSON."""
+
+
+def schema_problem(schema: object) -> str | None:
+    """Say why the core cannot use a settings schema, in words that quote nothing of it.
+
+    Args:
+        schema: What a plugin gave as its settings JSON Schema.
+
+    Returns:
+        The rest of a sentence that starts with "the settings schema", or None when it can be used.
+    """
+    count = 0
+    stack: list[tuple[object, int]] = [(schema, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if isinstance(value, dict):
+            inner: Iterable[object] = value.values()
+        elif isinstance(value, (list, tuple)):
+            inner = value
+        else:
+            continue
+        count += 1
+        if depth > MAX_SCHEMA_DEPTH:
+            return f"is nested more than {MAX_SCHEMA_DEPTH} levels deep"
+        if count > MAX_SCHEMA_CONTAINERS:
+            return f"has more than {MAX_SCHEMA_CONTAINERS:,} objects and lists"
+        stack.extend((v, depth + 1) for v in inner if isinstance(v, (dict, list, tuple)))
+    return None
+
+
 def check_plugin(obj: object) -> Plugin:
     """Return `obj` as a Plugin, or raise PluginContractError saying what is wrong."""
     missing = [a for a in ("id", "version", "role", "capabilities", "settings_schema") if not hasattr(obj, a)]
@@ -884,7 +921,9 @@ def check_plugin(obj: object) -> Plugin:
         if not isinstance(limits, MotionLimits):
             raise PluginContractError(f"{p.id}: motion_limits must be a MotionLimits")
     try:
-        p.settings_schema.model_json_schema()
+        schema = p.settings_schema.model_json_schema()
     except Exception as e:
         raise PluginContractError(f"{p.id}: settings_schema cannot be exported as JSON Schema: {e}") from None
+    if (problem := schema_problem(schema)) is not None:
+        raise PluginContractError(f"{p.id}: the settings schema {problem}; {ASK_THE_AUTHOR}")
     return p

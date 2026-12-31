@@ -55,6 +55,7 @@ from .. import logs
 from ..fileio import replace_file
 from . import wire
 from .contract import (
+    ASK_THE_AUTHOR,
     DEFAULT_RESOURCE,
     ID_PATTERN,
     USES_SEED_DEFAULT,
@@ -68,6 +69,7 @@ from .contract import (
     Progress,
     Result,
     Role,
+    schema_problem,
 )
 from .describe import PluginFacts, described_facts, settings_schema, warn_unknown_schema_extensions
 from .workflow import (
@@ -507,8 +509,13 @@ class ExternalPlugin:
                 reason = f"the plugin offers no wire version this core speaks (core speaks {expected})"
                 self.unavailable_reason = reason
                 raise PluginUnavailableError(reason)
-            self._wire_version = negotiated
             raw_schema = desc.get("settingsSchema")
+            if (problem := schema_problem(raw_schema)) is not None:
+                reason = f"the plugin's settings schema {problem}; {ASK_THE_AUTHOR}"
+                self.unavailable_reason = reason
+                log.warning("plugin %s cannot be used: its settings schema %s", self.id, problem)
+                raise PluginUnavailableError(reason)
+            self._wire_version = negotiated
             self._raw_settings_schema = raw_schema
             schema_for_model = raw_schema if isinstance(raw_schema, dict) else {}
             self._settings_model = settings_model(self.id, schema_for_model)
@@ -777,7 +784,7 @@ class ProcessPlugin(ExternalPlugin):
         for raw in proc.stdout:
             try:
                 message = json.loads(raw.decode("utf-8"))
-            except ValueError:
+            except (ValueError, RecursionError):  # RecursionError: JSON nested too deep to read
                 # Never the line itself: a fragment of it could hold part of a credential that
                 # redaction no longer recognises. Its length is enough to say what happened.
                 tail.append(f"(a line of {len(raw)} bytes that is not protocol JSON)")
@@ -1493,7 +1500,10 @@ class RemotePlugin(ExternalPlugin):
             raise PluginUnavailableError(f"cannot reach {self.url}: {e or type(e).__name__}") from None
         finally:
             self._release()
-        return json.loads(buf.decode("utf-8"))
+        try:
+            return json.loads(buf.decode("utf-8"))
+        except RecursionError:
+            raise RuntimeError("remote plugin response is nested too deep to read") from None
 
     def _call(
         self,

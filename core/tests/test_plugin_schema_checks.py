@@ -1,0 +1,305 @@
+"""A plugin whose settings schema the core cannot use is reported by itself; the other plugins stay listed."""
+
+from __future__ import annotations
+
+import collections
+import json
+import logging
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, cast
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import BaseModel
+
+from komadirector import plugins as pl
+from komadirector.api import ApiConfig, create_app
+from komadirector.api.state import CoreState
+from komadirector.assistant.permissions import plugin_reaches_outside
+from komadirector.plugins.contract import MAX_SCHEMA_CONTAINERS, MAX_SCHEMA_DEPTH, schema_problem
+from komadirector.plugins.runners import Manifest, ProcessPlugin, RemotePlugin, load_manifest
+from komadirector.plugins.server import create_plugin_server
+
+TOKEN = "t"
+MARK = "WORDS_OF_THE_PLUGIN"
+"""In every schema here; it must reach neither a message nor the log."""
+
+
+def nested(depth: int) -> dict[str, Any]:
+    """A schema whose objects and lists are `depth` levels deep (an odd number)."""
+    schema: dict[str, Any] = {"type": "string", "description": MARK}
+    for _ in range((depth - 1) // 2):
+        schema = {"type": "object", "properties": {"a": schema}}
+    return schema
+
+
+def wide(containers: int) -> dict[str, Any]:
+    """A schema of so many objects."""
+    settings = {f"s{i}": {"type": "string", "default": MARK} for i in range(containers - 2)}
+    return {"type": "object", "properties": settings}
+
+
+def in_process(schema: Any, plugin_id: str = "generate.odd") -> Any:
+    """A plugin object whose settings model exports `schema` (made by a function, or as it is)."""
+
+    class Settings(BaseModel):
+        @classmethod
+        def model_json_schema(cls, *args: Any, **kwargs: Any) -> Any:
+            return schema() if callable(schema) else schema
+
+    class Odd:
+        id = plugin_id
+        version = "1.0"
+        role = pl.Role.GENERATE
+        capabilities: frozenset[str] = frozenset()
+        settings_schema = Settings
+        network = False
+
+        def health(self) -> pl.Health:
+            return pl.Health.ok()
+
+        def run(self, job: pl.Job, settings: Any, progress: pl.Progress) -> pl.Result:
+            return pl.Result.success([])
+
+    return Odd()
+
+
+def description(schema: Any, **changed: Any) -> dict[str, Any]:
+    return {
+        "wireVersion": "1",
+        "contractVersion": "2",
+        "id": "generate.odd",
+        "version": "1.0",
+        "role": "generate",
+        "capabilities": [],
+        "resource": "cpu",
+        "network": False,
+        "settingsSchema": schema,
+        **changed,
+    }
+
+
+def external(runner: str, described: dict[str, Any]) -> ProcessPlugin | RemotePlugin:
+    """The proxy of a plugin elsewhere that describes itself with `described` (read at each contact)."""
+    proxy: ProcessPlugin | RemotePlugin
+    if runner == "process":
+        proxy = ProcessPlugin(Manifest(id="generate.odd", runner="process", target="x:P"), Path("."))
+    else:
+        proxy = RemotePlugin(Manifest(id="generate.odd", runner="remote", url="http://127.0.0.1:9"))
+    proxy._describe_call = lambda: described  # type: ignore[method-assign]
+    return proxy
+
+
+@contextmanager
+def listed(*plugins: Any) -> Iterator[tuple[TestClient, pl.PluginRegistry]]:
+    """A core with a good plugin and these."""
+    registry = pl.PluginRegistry()
+    for plugin in (in_process({"type": "object", "properties": {}}, "generate.good"), *plugins):
+        registry.add(plugin, pl.Source.BUILTIN, "test")
+    app = create_app(ApiConfig(token=TOKEN, allowed_hosts=["testserver"]), CoreState(plugins=registry))
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    with TestClient(app, headers=headers, raise_server_exceptions=False) as client:
+        yield client, registry
+
+
+def views(client: TestClient) -> dict[str, Any]:
+    r = client.get("/plugins")
+    assert r.status_code == 200, r.text[:300]
+    return {p["id"]: p for p in r.json()["plugins"]}
+
+
+@pytest.fixture
+def quiet(caplog: pytest.LogCaptureFixture) -> Iterator[None]:
+    """Nothing of a schema is in the log at the end of the test."""
+    with caplog.at_level(logging.DEBUG, logger="komadirector"):
+        yield
+    assert MARK not in caplog.text
+
+
+# ------------------------------------------------------------------ too deep, too large
+
+TOO_MUCH = {
+    "deep": (nested(MAX_SCHEMA_DEPTH + 1), "nested more than 64 levels deep"),
+    "large": (wide(MAX_SCHEMA_CONTAINERS + 1), "more than 10,000 objects and lists"),
+}
+AT_THE_LIMIT = {"deep": nested(MAX_SCHEMA_DEPTH - 1), "large": wide(MAX_SCHEMA_CONTAINERS)}
+
+
+@pytest.mark.parametrize("runner", ["in_process", "process"])
+@pytest.mark.parametrize("what", AT_THE_LIMIT)
+def test_a_schema_at_a_limit_is_listed_and_local(what: str, runner: str) -> None:
+    schema = AT_THE_LIMIT[what]
+    plugin = in_process(schema) if runner == "in_process" else external(runner, description(schema))
+    if runner == "process":
+        plugin.describe()
+    with listed(plugin) as (client, registry):
+        assert registry.problems == []
+        shown = views(client)["generate.odd"]
+        assert shown["settingsSchema"] == schema
+        assert shown["unavailableReason"] is None
+    assert not plugin_reaches_outside(plugin)
+
+
+@pytest.mark.parametrize("what", TOO_MUCH)
+def test_a_plugin_object_over_a_limit_is_a_load_problem(what: str, quiet: None) -> None:
+    schema, says = TOO_MUCH[what]
+    with listed(in_process(schema)) as (client, registry):
+        assert set(views(client)) == {"generate.good"}
+        (problem,) = client.get("/plugins").json()["problems"]
+        assert says in problem["error"] and "generate.odd" in problem["error"]
+        assert "author" in problem["error"]
+        assert MARK not in problem["error"]
+        assert registry.get("generate.odd") is None
+
+
+@pytest.mark.parametrize("runner", ["process", "remote"])
+@pytest.mark.parametrize("what", TOO_MUCH)
+def test_a_plugin_elsewhere_over_a_limit_is_unavailable(runner: str, what: str, quiet: None) -> None:
+    schema, says = TOO_MUCH[what]
+    described = description(schema)
+    plugin = external(runner, described)
+    with listed(plugin) as (client, _):
+        assert client.get("/plugins/generate.odd/health").json()["status"] == "unavailable"
+        shown = views(client)
+        reason = shown["generate.odd"]["unavailableReason"]
+        assert says in reason and "author" in reason and MARK not in reason
+        assert shown["generate.good"]["unavailableReason"] is None
+        assert plugin_reaches_outside(plugin)
+        described["settingsSchema"] = {"type": "object", "properties": {}}  # its author corrected it
+        assert plugin.try_describe()
+        assert views(client)["generate.odd"]["unavailableReason"] is None
+
+
+def test_the_count_ends_early_for_a_schema_that_repeats_its_parts() -> None:
+    """The same few objects used again and again would be an endless amount of JSON."""
+    part: list[Any] = []
+    for _ in range(50):
+        part = [part, part]
+    assert "more than" in (schema_problem({"properties": {}, "examples": part}) or "")
+    loop: dict[str, Any] = {"properties": {}}
+    loop["not"] = loop
+    assert "levels deep" in (schema_problem(loop) or "")
+
+
+PROCESS = """
+from pydantic import BaseModel
+from komadirector.plugins import Health, Result, Role
+
+class Settings(BaseModel):
+    @classmethod
+    def model_json_schema(cls, *args, **kwargs):
+        return SCHEMA
+
+class Plugin:
+    id = "generate.odd"
+    version = "1.0"
+    role = Role.GENERATE
+    capabilities = frozenset()
+    settings_schema = Settings
+    network = False
+    def health(self): return Health.ok()
+    def run(self, job, settings, progress): return Result.success([])
+"""
+
+
+def test_a_real_process_and_a_real_server_say_what_is_wrong(tmp_path: Path) -> None:
+    schema, says = TOO_MUCH["deep"]
+    (tmp_path / "_odd.py").write_text(PROCESS.replace("SCHEMA", repr(schema)), encoding="utf-8")
+    manifest = tmp_path / "odd.plugin.json"
+    manifest.write_text(json.dumps({"id": "generate.odd", "runner": "process", "target": "_odd.py:Plugin"}))
+    plugin = load_manifest(manifest)
+    try:
+        assert says in (plugin.unavailable_reason or "")
+    finally:
+        plugin.close()
+    with pytest.raises(pl.PluginContractError, match=says):
+        create_plugin_server(in_process(schema), token="x")
+
+
+def test_an_answer_too_deep_to_read_does_not_stop_the_reader(caplog: pytest.LogCaptureFixture) -> None:
+    """An answer no JSON reader takes: the plugin fails at once, not at the end of the start time."""
+
+    class Process:
+        stdout = iter([b'{"a":' * 100_000 + b"1" + b"}" * 100_000 + b"\n"])
+
+    plugin = external("process", description({}))
+    assert isinstance(plugin, ProcessPlugin)
+    ended: list[Any] = []
+    plugin._route = lambda pending, message, tail: ended.append(message)  # type: ignore[method-assign]
+    plugin._read_stdout(Process(), {}, collections.deque())  # type: ignore[arg-type]
+    assert len(ended) == 1
+    assert "not protocol JSON" in caplog.text
+
+
+def test_a_server_answer_too_deep_to_read_is_a_plain_error() -> None:
+    body = b'{"a":' * 100_000 + b"1" + b"}" * 100_000
+    manifest = Manifest(id="generate.odd", runner="remote", url="http://127.0.0.1:9")
+    plugin = RemotePlugin(
+        manifest, transport_factory=lambda: httpx.MockTransport(lambda _: httpx.Response(200, content=body))
+    )
+    try:
+        assert "nested too deep to read" in plugin.health().message
+    finally:
+        plugin.close()
+
+
+# ------------------------------------------------------------------ any other reason
+
+
+def second_time(first: Any, then: Callable[[], Any]) -> Callable[[], Any]:
+    """A schema that is good while the plugin is registered and `then()` afterwards."""
+    calls = threading.Event()
+
+    def schema() -> Any:
+        return then() if calls.is_set() else first
+
+    schema.go = calls.set  # type: ignore[attr-defined]
+    return schema
+
+
+def broken() -> Any:
+    raise RuntimeError(MARK)
+
+
+LATER: dict[str, Callable[[], Any]] = {
+    "raises": broken,
+    "too deep": lambda: nested(201),
+    "not JSON": lambda: {"properties": {}, "default": object()},
+    "text that is no Unicode": lambda: {"properties": {}, "title": "\ud800"},
+}
+
+
+@pytest.mark.parametrize("how", LATER)
+def test_a_schema_that_fails_later_takes_only_its_own_plugin_away(
+    how: str, quiet: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    schema: Any = second_time({"type": "object", "properties": {}}, LATER[how])
+    with listed(in_process(schema)) as (client, _):
+        assert views(client)["generate.odd"]["unavailableReason"] is None
+        schema.go()
+        shown = views(client)
+        assert shown["generate.good"]["unavailableReason"] is None
+        odd = shown["generate.odd"]
+        assert "author" in odd["unavailableReason"] and MARK not in odd["unavailableReason"]
+        assert odd["settingsSchema"] == {"type": "object", "properties": {}}
+        assert odd["defaultSettings"] is None
+        assert client.get("/plugins/generate.odd").json() == odd
+    warned = [r for r in caplog.records if "cannot be shown" in r.getMessage()]
+    assert warned and all(r.levelno == logging.WARNING and "generate.odd" in r.getMessage() for r in warned)
+
+
+def test_a_description_without_its_parts_takes_only_its_own_plugin_away() -> None:
+    described = description({"type": "object", "properties": {}})
+    del described["version"], described["capabilities"]
+    plugin = external("remote", described)
+    with listed() as (client, registry):
+        registry._plugins["generate.odd"] = pl.Registered(cast(pl.Plugin, plugin), pl.Source.FOLDER, "odd")
+        plugin.try_describe()
+        shown = views(client)
+        assert set(shown) == {"generate.good", "generate.odd"}
+        assert "author" in shown["generate.odd"]["unavailableReason"]
+        assert shown["generate.odd"]["version"] == "unknown"

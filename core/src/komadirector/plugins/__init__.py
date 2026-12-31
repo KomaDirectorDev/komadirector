@@ -72,6 +72,7 @@ from .contract import (
     model_licence,
     motion_limits,
     render_problems,
+    schema_problem,
 )
 from .describe import (
     PluginFacts,
@@ -259,6 +260,7 @@ __all__ = [
     "run_plugin",
     "runner_of",
     "schema_names_secret",
+    "schema_problem",
     "schema_requires_external",
     "settings_schema",
     "supports_conditional_write",

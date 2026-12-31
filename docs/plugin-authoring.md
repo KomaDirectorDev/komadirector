@@ -78,7 +78,7 @@ class Plugin(Protocol):
 | `version` | Non-empty string (e.g. `"1.0.0"`). Included in run records and the result cache key. |
 | `role` | A `Role` enum value: `Role.SEGMENT`, `Role.PREPROCESS`, `Role.PROMPT`, `Role.GENERATE`, `Role.MOTION`, `Role.EVALUATE`, `Role.UPSCALE`, or `Role.RENDER`. |
 | `capabilities` | `set[str]` or `frozenset[str]` of `lower_snake_case` names matching `^[a-z][a-z0-9_]*$`. |
-| `settings_schema` | A Pydantic v2 `BaseModel` subclass whose `model_json_schema()` succeeds. |
+| `settings_schema` | A Pydantic v2 `BaseModel` subclass whose `model_json_schema()` succeeds, with at most 64 levels of nested objects and lists and at most 10,000 of them. |
 
 ### Optional attributes and methods
 

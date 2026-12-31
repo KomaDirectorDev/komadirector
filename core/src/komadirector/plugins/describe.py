@@ -14,7 +14,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from .contract import KNOWN_SCHEMA_EXTENSIONS, SCHEMA_EXTENSION, Plugin
+from .contract import KNOWN_SCHEMA_EXTENSIONS, SCHEMA_EXTENSION, Plugin, schema_problem
 
 log = logging.getLogger(__name__)
 
@@ -92,9 +92,10 @@ def _inspect_schema(schema: Any) -> tuple[bool, tuple[str, ...], bool]:
     Returns:
         Tuple of `(names_secret, unknown_x_keys, malformed_or_unresolved)`.
         Literal data (`default`, `enum`, `examples`, `const`) is not walked unless explicitly
-        targeted by a `$ref`.
+        targeted by a `$ref`. A schema the core cannot use (`schema_problem`) counts as malformed and
+        is not walked.
     """
-    if not isinstance(schema, dict):
+    if not isinstance(schema, dict) or schema_problem(schema) is not None:
         return False, (), True
     nodes, unresolved = _schema_nodes(schema)
     unknown = {
