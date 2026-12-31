@@ -1250,8 +1250,9 @@ class AssistantService:
         """Which plugin an id stands for now (`plugins.plugin_identity`), None for an unknown one; set by
         the API. A card is good only for the plugin that was there when it was shown."""
         self.workflow_auto_safe: Callable[[str, Mapping[str, Any]], bool] = lambda tool, args: False
-        """Whether a staged workflow edit uses only built-in nodes and adds no unknown-licence model;
-        set by the API from the staged proposal, never trusted from the agent."""
+        """Whether a staged workflow edit uses only built-in nodes, adds no unknown-licence model and does
+        not change the pack of a remote plugin (a job in the queue would run the edited one);
+        set by the API from the staged proposal and the registry, never trusted from the agent."""
         self.workflow_approval_info: Callable[[str, Mapping[str, Any]], WorkflowApprovalView | None] = (
             lambda tool, args: None
         )

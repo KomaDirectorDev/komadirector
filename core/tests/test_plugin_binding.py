@@ -7,6 +7,7 @@ tools use.
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Callable, Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -343,3 +344,88 @@ def test_another_remote_pack_a_refused_edit_and_a_new_description_change_nothing
     for given in (grant, second["grant"]):
         bench.finish(bench.send(given))
     assert bench.ran == [20, 20]
+
+
+# ------------------------------------------------------------------ edits of the assistant itself
+
+
+def staged(bench: Bench, steps: int = 77, **more: Any) -> dict[str, Any]:
+    """The assistant validates an edit of the pack; what its next tool names."""
+    ops = [{"op": "set_input", "node_id": "1", "input": "steps", "value": steps}]
+    answer = json.loads(bench.desk.call("validate_workflow_edit", plugin_id=PACK, ops=ops, **more))
+    hashes = {"workflow_hash": answer["workflowHash"], "mapping_hash": answer["mappingHash"]}
+    return {"proposal_id": answer["proposalId"], **hashes}
+
+
+def waiting_job(bench: Bench) -> Any:
+    """A job on the pack that was approved with 20 steps and waits in the queue."""
+    bench.asks_for(PACK)
+    grant = bench.approve()["grant"]
+    bench.desk.state.jobs.pause()
+    return bench.send(grant)
+
+
+def answer_cards(bench: Bench, allow: bool) -> None:
+    user = bench.desk.user
+
+    def answered(method: str, path: str, body: Any = None) -> Any:
+        if path.startswith("/assistant/approvals/"):
+            body = {**body, "allow": allow}
+        return user(method, path, body)
+
+    bench.desk.user = answered  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("mode", ["auto", "always"])
+@pytest.mark.parametrize("allow", [False, True])
+def test_the_assistant_asks_before_it_edits_a_remote_pack(
+    far: tuple[Bench, Faults], mode: str, allow: bool
+) -> None:
+    """A job in the queue runs the pack the server has when it starts, so the user decides."""
+    bench, _ = far
+    job = waiting_job(bench)
+    bench.desk.mode(mode)
+    edit = staged(bench)
+    answer_cards(bench, allow)
+    bench.desk.call("apply_workflow_edit", plugin_id=PACK, **edit)
+    shown = bench.card
+    bench.desk.state.jobs.resume()
+    bench.finish(job)
+    assert (shown.title, shown.external) == ("apply_workflow_edit", True)
+    assert shown.status == ("allowed" if allow else "denied")
+    assert bench.ran == [77 if allow else 20]
+
+
+@pytest.mark.parametrize("mode", ["auto", "always"])
+def test_an_edit_of_a_pack_in_this_process_needs_no_card(bench: Bench, mode: str) -> None:
+    bench.desk.mode(mode)
+    edit = staged(bench)
+    answer_cards(bench, False)
+    bench.desk.call("apply_workflow_edit", plugin_id=PACK, **edit)
+    assert (bench.card.title, bench.card.status) == ("apply_workflow_edit", "auto")
+    assert bench.saved[PACK]["1"]["inputs"]["steps"] == 77
+
+
+def test_a_new_pack_on_a_server_needs_no_card_and_changes_no_waiting_job(far: tuple[Bench, Faults]) -> None:
+    """The core sends it as one that must not exist yet, so it replaces no pack a job could wait for."""
+    bench, _ = far
+    job = waiting_job(bench)
+    bench.desk.mode("auto")
+    mapping = {"id": "generate.mine", "role": "generate", "parameters": {}}
+    new = staged(bench, mapping=mapping, new_pack=True)
+    answer_cards(bench, False)
+    bench.desk.call("create_workflow_pack", pack_id="generate.mine", role="generate", **new)
+    assert (bench.card.title, bench.card.status) == ("create_workflow_pack", "auto")
+    bench.desk.state.jobs.resume()
+    bench.finish(job)
+    assert bench.ran == [20]
+
+
+def test_an_edit_whose_target_is_gone_is_not_safe_without_a_card(bench: Bench) -> None:
+    safe = bench.desk.service.workflow_auto_safe
+    edit = staged(bench)
+    assert safe("apply_workflow_edit", {"plugin_id": PACK, **edit})
+    for target in ({}, {"plugin_id": None}, {"plugin_id": "generate.unknown"}):
+        assert not safe("apply_workflow_edit", {**target, **edit})
+    bench.desk.state.plugins.unregister_project_plugin(PACK)
+    assert not safe("apply_workflow_edit", {"plugin_id": PACK, **edit})

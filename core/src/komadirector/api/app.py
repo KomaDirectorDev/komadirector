@@ -392,8 +392,21 @@ def _add_routes(app: FastAPI, state: CoreState) -> None:
 
     state.assistant.plugin_identity = plugin_identity
 
+    def pack_in_core(plugin_id: object) -> bool:
+        """Whether this is a known plugin whose workflow pack is kept in the core's process or project."""
+        plugin = state.plugins.get(plugin_id) if isinstance(plugin_id, str) else None
+        return (
+            plugin is not None
+            and pl.runner_of(plugin) == pl.IN_PROCESS
+            and pl.workflow_target(plugin) is None
+        )
+
     def workflow_auto_safe(tool: str, args: Mapping[str, Any]) -> bool:
         if tool not in ("apply_workflow_edit", "create_workflow_pack"):
+            return False
+        # A job in the queue runs a remote pack as it is when the job starts. A new pack changes none: it
+        # is written only where no pack is yet (`WorkflowBase.absent`).
+        if tool == "apply_workflow_edit" and not pack_in_core(args.get("plugin_id")):
             return False
         proposal_id = args.get("proposal_id")
         if not isinstance(proposal_id, str) or not proposal_id:
