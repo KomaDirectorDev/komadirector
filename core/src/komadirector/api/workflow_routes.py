@@ -19,8 +19,9 @@ pack, the approval is spent, the requested pack is fenced and only that pack is 
 read its fence), never the other one. An outcome lookup settles the fence only with a committed result
 for the requested pack or a bare `not_applied`; any other answer keeps it fenced. The pack ids of such a
 mismatch (a write's or lookup's answer, an Apply mapping that names another pack) stay out of
-default-level logs and reach messages only through `_outside`. Other outside values in logs and error
-bodies are tracked separately.
+default-level logs, and so does the id a provider's validation gives a new pack. Any value from outside
+(such an id or role, the id a Create asks for, a pack's node names) reaches a log line or an error message
+only through `logs.outside`.
 
 Trust: only an Apply or Create into the project folder records trust, for the hashes the request
 approved. A write to a remote store records none, in its answer or in an outcome lookup: a remote's hashes
@@ -32,7 +33,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, cast
@@ -41,6 +42,7 @@ from fastapi import APIRouter, Query, Request
 
 from .. import plugins as pl
 from ..assistant.grants import Effects
+from ..logs import outside
 from ..project.errors import ProjectWriteError
 from ..workflow_journal import PendingWorkflowWrite, WorkflowJournalError
 from .models import (
@@ -107,7 +109,7 @@ def _fenced(state: CoreState, plugin: object, pack_id: str) -> PendingWorkflowWr
         return state.workflow_journal.pending(target, pack_id)
     except WorkflowJournalError as e:
         state.release_grant()
-        raise pl.WorkflowTargetFencedError(f"edits of {pack_id!r} wait: {e}") from None
+        raise pl.WorkflowTargetFencedError(f"edits of {outside(pack_id)} wait: {e}") from None
 
 
 def _reconcile(state: CoreState, plugin: object, pack_id: str, folder: Path | None = None) -> None:
@@ -119,12 +121,13 @@ def _reconcile(state: CoreState, plugin: object, pack_id: str, folder: Path | No
     was not applied is fenced there for good and cleared here. While nobody can say, edits stay
     refused (`WorkflowTargetFencedError`); reads and jobs keep working.
     """
+    pack = outside(pack_id)
     target = pl.workflow_target(plugin)
     if target is None:
         if pl.runner_of(plugin) != pl.REMOTE and state.is_refresh_fenced(pack_id, folder):
             state.release_grant()
             raise pl.WorkflowTargetFencedError(
-                f"edits of {pack_id!r} wait: the pack did not reload after its last write; "
+                f"edits of {pack} wait: the pack did not reload after its last write; "
                 "repair the workflow file, then open the project again"
             )
         return
@@ -137,10 +140,10 @@ def _reconcile(state: CoreState, plugin: object, pack_id: str, folder: Path | No
             raise pl.WorkflowOutcomeUnknownError("this provider cannot resolve an earlier write")
         outcome = cast(pl.WorkflowOperationOutcome, resolve(entry.operation_key))
     except (pl.WorkflowOutcomeUnknownError, pl.PluginUnavailableError) as e:
-        log.warning("workflow edit of %s refused: an earlier write's outcome is still unknown", pack_id)
+        log.warning("workflow edit of %s refused: an earlier write's outcome is still unknown", pack)
         state.release_grant()
         raise pl.WorkflowTargetFencedError(
-            f"edits of {pack_id!r} wait until {entry.plugin_id!r} confirms what became of an earlier "
+            f"edits of {pack} wait until {entry.plugin_id!r} confirms what became of an earlier "
             f"{entry.action}; try again later ({e})"
         ) from None
     written = outcome.result
@@ -154,44 +157,31 @@ def _reconcile(state: CoreState, plugin: object, pack_id: str, folder: Path | No
             "earlier workflow %s of %s: the outcome lookup gave no usable answer for this pack; "
             "edits stay fenced",
             entry.action,
-            pack_id,
+            pack,
         )
         log.debug(
             "earlier workflow %s of %s: lookup answered status %s for pack %s",
             entry.action,
-            pack_id,
-            _outside(outcome.status),
-            _outside(written.plugin_id) if written is not None else "none",
+            pack,
+            outside(outcome.status),
+            outside(written.plugin_id) if written is not None else "none",
         )
         state.release_grant()
-        about = f"for pack {_outside(written.plugin_id)}" if written is not None else "without a result"
+        about = f"for pack {outside(written.plugin_id)}" if written is not None else "without a result"
         raise pl.WorkflowTargetFencedError(
-            f"edits of {pack_id!r} wait: {entry.plugin_id!r} answered {outcome.status} {about} when asked "
-            f"about an earlier {entry.action} of {pack_id!r}; its outcome is still unknown"
+            f"edits of {pack} wait: {entry.plugin_id!r} answered {outcome.status} {about} when asked "
+            f"about an earlier {entry.action} of {pack}; its outcome is still unknown"
         )
     if committed:
-        log.info("earlier workflow %s of %s resolved as committed", entry.action, pack_id)
+        log.info("earlier workflow %s of %s resolved as committed", entry.action, pack)
     else:
-        log.info("earlier workflow %s of %s resolved as not applied", entry.action, pack_id)
+        log.info("earlier workflow %s of %s resolved as not applied", entry.action, pack)
     try:
         state.workflow_journal.settle(entry.target, pack_id)
     except WorkflowJournalError as e:
         state.release_grant()
-        raise pl.WorkflowTargetFencedError(f"edits of {pack_id!r} wait: {e}") from None
+        raise pl.WorkflowTargetFencedError(f"edits of {pack} wait: {e}") from None
     state._publish_plugins_changed([pack_id])
-
-
-_OUTSIDE_MAX = 80
-"""How many characters of a value from a store or a proposal `_outside` keeps."""
-
-
-def _outside(value: object) -> str:
-    """A value that came from outside the core (a store's answer, a validated mapping), made safe to put
-    in a message or a diagnostic log line: ASCII-escaped (no control characters or line breaks) and cut
-    to `_OUTSIDE_MAX` characters. The pack-mismatch paths here log such values at debug level only;
-    other paths keep structured categories only."""
-    text = ascii(value)
-    return text if len(text) <= _OUTSIDE_MAX else text[: _OUTSIDE_MAX - 3] + "..."
 
 
 def _bound(
@@ -209,6 +199,7 @@ def _bound(
     has none). An answer that names another hash is an unknown outcome too. One that leaves a
     hash out stays committed, and nothing is trusted for it.
     """
+    pack = outside(pack_id)
     if written.plugin_id == pack_id:
         answered = (written.after_workflow_hash, written.after_mapping_hash)
         if approved is None or all(a is None or a == b for a, b in zip(answered, approved, strict=True)):
@@ -216,16 +207,16 @@ def _bound(
         log.error(
             "workflow %s of %s answered with other hashes than approved; counted as an unknown outcome",
             action,
-            pack_id,
+            pack,
         )
         raise pl.WorkflowOutcomeUnknownError(
-            f"the {action} of {pack_id!r} answered with other hashes than the approved ones; its outcome "
+            f"the {action} of {pack} answered with other hashes than the approved ones; its outcome "
             "is unknown and edits of this pack wait until it is confirmed"
         )
-    log.error("workflow %s of %s answered for another pack; counted as an unknown outcome", action, pack_id)
-    log.debug("workflow %s of %s answered for pack %s", action, pack_id, _outside(written.plugin_id))
+    log.error("workflow %s of %s answered for another pack; counted as an unknown outcome", action, pack)
+    log.debug("workflow %s of %s answered for pack %s", action, pack, outside(written.plugin_id))
     raise pl.WorkflowOutcomeUnknownError(
-        f"the {action} of {pack_id!r} answered for pack {_outside(written.plugin_id)}; its outcome is "
+        f"the {action} of {pack} answered for pack {outside(written.plugin_id)}; its outcome is "
         "unknown and edits of this pack wait until it is confirmed"
     )
 
@@ -248,6 +239,7 @@ def _write(
     always for `pack_id` and, when `approved` is given, never names other hashes: any other answer
     settles as unknown (`_bound`).
     """
+    pack = outside(pack_id)
     state.check_grant()  # a grant withdrawn since authorization writes nothing (403)
     target = pl.workflow_target(plugin)
     key = uuid.uuid4().hex
@@ -264,9 +256,7 @@ def _write(
         try:
             state.workflow_journal.settle(target, pack_id)
         except WorkflowJournalError:
-            log.error(
-                "workflow %s of %s settled but the journal kept it; it is resolved again", action, pack_id
-            )
+            log.error("workflow %s of %s settled but the journal kept it; it is resolved again", action, pack)
 
     try:
         written = _bound(send(key), pack_id=pack_id, action=action, approved=approved)
@@ -279,7 +269,7 @@ def _write(
                 state.proposals.discard(proposal_id)  # its base is gone: it can never be written
         else:
             state.release_grant()
-        log.info("workflow %s of %s refused before it wrote anything (%s)", action, pack_id, type(e).__name__)
+        log.info("workflow %s of %s refused before it wrote anything (%s)", action, pack, type(e).__name__)
         raise
     except BaseException as e:
         # Sent, or may have been: count it as done, never reuse the approval or the proposal, and
@@ -295,12 +285,12 @@ def _write(
         state.spend_grant()
         if proposal_id is not None:
             state.proposals.discard(proposal_id)
-        log.warning("workflow %s of %s has an unknown outcome (%s)", action, pack_id, type(e).__name__)
+        log.warning("workflow %s of %s has an unknown outcome (%s)", action, pack, type(e).__name__)
         state.pack_written(pack_id, known=False)
         state._publish_plugins_changed([pack_id])
         if isinstance(e, Exception) and not isinstance(e, pl.WorkflowOutcomeUnknownError):
             raise pl.WorkflowOutcomeUnknownError(
-                f"the {action} of {pack_id!r} failed midway; its outcome is unknown and edits of this "
+                f"the {action} of {pack} failed midway; its outcome is unknown and edits of this "
                 "pack wait until it is confirmed"
             ) from None
         raise
@@ -345,7 +335,7 @@ def _refresh(
     if error is None:
         return written
     state.fence_refresh(written.plugin_id, folder)
-    log.error("workflow pack %s written but not reloaded: %s", written.plugin_id, error)
+    log.error("workflow pack %s written but not reloaded: %s", outside(written.plugin_id), error)
     state._publish_plugins_changed([written.plugin_id])
     return written.model_copy(update={"refresh_error": error})
 
@@ -377,9 +367,26 @@ def _trust_written(state: CoreState, plugin: object, written: pl.WorkflowWriteRe
         try:
             state.trust.trust(written.plugin_id, written.after_workflow_hash, written.after_mapping_hash)
         except (ProjectWriteError, OSError) as e:
-            log.warning("workflow pack %s written but not trusted (%s)", written.plugin_id, type(e).__name__)
+            log.warning(
+                "workflow pack %s written but not trusted (%s)", outside(written.plugin_id), type(e).__name__
+            )
             return ["The pack could not be recorded as trusted; confirm it before it runs"]
     return []
+
+
+_BLOCKED_SHOWN = 10
+"""How many blocked nodes a refusal names."""
+_REASON_MAX = 160
+"""How many characters of a node's safety reason a refusal keeps."""
+
+
+def _blocked(nodes: Sequence[pl.WorkflowNodeSafety]) -> str:
+    """The blocked nodes of a pack for an error message: the pack chose their names, so both the names
+    and the list are bounded (the trust view has the full report)."""
+    shown = [f"{outside(n.class_type)} ({outside(n.reason, _REASON_MAX)})" for n in nodes[:_BLOCKED_SHOWN]]
+    if len(nodes) > _BLOCKED_SHOWN:
+        shown.append(f"and {len(nodes) - _BLOCKED_SHOWN} more")
+    return ", ".join(shown)
 
 
 def create_router(state: CoreState) -> APIRouter:
@@ -448,7 +455,12 @@ def create_router(state: CoreState) -> APIRouter:
                 provider=plugin,
             )
             proposal_id = staged.proposal_id
-            log.info("workflow edit of %s validated and staged", target_id)
+            if body.new_pack:
+                # the id is the provider's word, not a registered plugin's: never in a default log line
+                log.info("new workflow pack validated and staged by %s", plugin_id)
+                log.debug("new workflow pack from %s: its mapping names %s", plugin_id, outside(target_id))
+            else:
+                log.info("workflow edit of %s validated and staged", plugin_id)
         return WorkflowStageView(
             ok=result.ok,
             proposal_id=proposal_id,
@@ -490,9 +502,9 @@ def create_router(state: CoreState) -> APIRouter:
             if mapped_id is not None and mapped_id != plugin_id:
                 # the approval covers this pack; an edit that renames it would write another one.
                 log.info("workflow edit of %s refused: its mapping names another pack", plugin_id)
-                log.debug("workflow edit of %s: its mapping names pack %s", plugin_id, _outside(mapped_id))
+                log.debug("workflow edit of %s: its mapping names pack %s", plugin_id, outside(mapped_id))
                 raise pl.WorkflowEditError(
-                    f"the validated mapping names pack {_outside(mapped_id)}, not {plugin_id!r}; an edit "
+                    f"the validated mapping names pack {outside(mapped_id)}, not {plugin_id!r}; an edit "
                     "keeps its pack id (create a new pack instead)"
                 )
         except pl.WorkflowEditError:
@@ -529,7 +541,9 @@ def create_router(state: CoreState) -> APIRouter:
         staged = state.proposals.get(body.proposal_id)
         if staged is None:
             state.release_grant()
-            raise pl.WorkflowEditError(f"staged workflow proposal {body.proposal_id!r} not found or expired")
+            raise pl.WorkflowEditError(
+                f"staged workflow proposal {outside(body.proposal_id)} not found or expired"
+            )
         provider_id = staged.plugin_id
         if body.provider_plugin_id is not None and body.provider_plugin_id != provider_id:
             # review, 1: the validated provider is the executing provider.
@@ -537,7 +551,7 @@ def create_router(state: CoreState) -> APIRouter:
             state.release_grant()
             raise pl.WorkflowEditError(
                 f"proposal {body.proposal_id!r} was validated by {provider_id!r}, not "
-                f"{body.provider_plugin_id!r}; validate it with that plugin"
+                f"{outside(body.provider_plugin_id)}; validate it with that plugin"
             )
         with _selected(state, provider_id, write=True) as (provider, folder, opening):
             assert provider is not None
@@ -558,11 +572,12 @@ def create_router(state: CoreState) -> APIRouter:
             mapped_role = proposal.mapping.get("role")
             if mapped_id is not None and mapped_id != body.pack_id:
                 raise pl.WorkflowEditError(
-                    f"the validated mapping names pack {mapped_id!r}, not {body.pack_id!r}; validate it again"
+                    f"the validated mapping names pack {outside(mapped_id)}, "
+                    f"not {outside(body.pack_id)}; validate it again"
                 )
             if mapped_role is not None and mapped_role != body.role.value:
                 raise pl.WorkflowEditError(
-                    f"the validated mapping has role {mapped_role!r}, not {body.role.value!r}; "
+                    f"the validated mapping has role {outside(mapped_role)}, not {body.role.value!r}; "
                     "validate it again"
                 )
         except pl.WorkflowEditError:
@@ -590,7 +605,7 @@ def create_router(state: CoreState) -> APIRouter:
             ),
         )
         untrusted = _trust_written(state, provider, written)
-        log.info("workflow pack %s created", written.plugin_id)
+        log.info("workflow pack %s created", outside(written.plugin_id))
         written = _refresh(state, provider, folder, written)
         _note(state, request, written, [*proposal.diff.lines, *untrusted])
         return written
@@ -690,8 +705,9 @@ def create_router(state: CoreState) -> APIRouter:
         editable = cast(pl.WorkflowEditable, entry.plugin)
         safety = editable.check_workflow_safety()
         if not safety.ok:
-            blocked = ", ".join(f"{n.class_type} ({n.reason})" for n in safety.blocked_nodes)
-            raise pl.WorkflowEditError(f"cannot trust {plugin_id!r}: blocked nodes present: {blocked}")
+            raise pl.WorkflowEditError(
+                f"cannot trust {plugin_id!r}: blocked nodes present: {_blocked(safety.blocked_nodes)}"
+            )
         if body.workflow_hash != safety.workflow_hash or body.mapping_hash != safety.mapping_hash:
             raise pl.WorkflowEditError(
                 f"hashes for {plugin_id!r} changed since inspection; inspect again before confirming"

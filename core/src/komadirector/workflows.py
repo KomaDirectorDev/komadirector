@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .logs import outside
 from .plugins.contract import ModelLicence
 from .plugins.workflow import (
     WorkflowBase,
@@ -211,7 +212,9 @@ class WorkflowProposalStore:
             item = self._items.get(proposal_id)
             if item is None or now - item.created_at > self._ttl_sec:
                 self._items.pop(proposal_id, None)
-                raise WorkflowEditError(f"staged workflow proposal {proposal_id!r} not found or expired")
+                raise WorkflowEditError(
+                    f"staged workflow proposal {outside(proposal_id)} not found or expired"
+                )
             if item.project_folder != resolved_folder:
                 raise WorkflowEditError("staged workflow proposal belongs to a different project")
             if expected_plugin_id is not None and item.plugin_id != expected_plugin_id:
@@ -220,7 +223,8 @@ class WorkflowProposalStore:
                 )
             if expected_pack_id is not None and item.target_pack_id != expected_pack_id:
                 raise WorkflowEditError(
-                    f"proposal {proposal_id!r} targets pack {item.target_pack_id!r}, not {expected_pack_id!r}"
+                    f"proposal {proposal_id!r} targets pack {outside(item.target_pack_id)}, "
+                    f"not {outside(expected_pack_id)}"
                 )
             if new_pack is not None and item.new_pack != new_pack:
                 raise WorkflowEditError(f"proposal {proposal_id!r} mode does not match this operation")
