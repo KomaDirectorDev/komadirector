@@ -35,6 +35,8 @@ export interface NewWrite {
   gap: string;
   texts: DraftedTexts;
   by: string | null;
+  /** Its fields that held the same words already, with who wrote them: not a plugin. They stay theirs. */
+  stays?: Readonly<Partial<Record<PromptField, string | null>>>;
   /**
    * What follows once the write is in the project: called once, with the version it made. `overtaken` are its fields to
    * which a newer write of this page went out before that was known: they will not keep its text.
@@ -199,6 +201,12 @@ export class PromptWrites {
     return [...this.#sent.values()].filter(({ state }) => state === "unanswered").length;
   }
 }
+
+/** Whose the field's text is once `write` is in. */
+export const writerIn = ({ by, stays }: SentWrite, field: PromptField): string | null => {
+  const stayed = stays?.[field];
+  return stayed === undefined ? by : stayed;
+};
 
 const fieldsOf = ({ texts }: { texts: DraftedTexts }): PromptField[] => PROMPT_FIELDS.filter((field) => texts[field] !== undefined);
 

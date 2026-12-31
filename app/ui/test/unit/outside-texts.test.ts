@@ -28,9 +28,11 @@ type View = ReturnType<typeof view>;
 
 let ids = 0;
 /** A request of this page that goes out now. `end` is its answer, or with "lost" or "refused" how it failed. */
-function ownWrite(texts: DraftedTexts, { by = null, gap = GAP, opening = "one", onIn = () => {} }: { by?: string | null; gap?: string; opening?: string; onIn?: () => void } = {}) {
+function ownWrite(texts: DraftedTexts, { by = null, stays, gap = GAP, opening = "one", onIn = () => {} }: {
+  by?: string | null; stays?: SentWrite["stays"]; gap?: string; opening?: string; onIn?: () => void;
+} = {}) {
   const writes = promptWritesOf(opening);
-  const write = writes.begin({ id: `w-${(ids += 1)}`, gap, texts, by, onIn });
+  const write = writes.begin({ id: `w-${(ids += 1)}`, gap, texts, by, onIn, ...(stays && { stays }) });
   const end = (how: "answered" | "lost" | "refused" = "answered") => {
     if (how === "refused") writes.refused(write);
     else if (how === "lost") writes.unanswered(write);
@@ -586,6 +588,16 @@ for (const field of PROMPT_FIELDS) {
       end();
       outside("drafted", BY);
       assert.deepEqual(lines(), ["-typed"]);
+    });
+
+    test("words of the user's stay the user's when a draft of this page has the same ones (#84)", (t) => {
+      const { outside, arrive, lines } = setup(t);
+      const own = ownWrite({ [field]: "mine" }, { by: BY, stays: { [field]: null } });
+      arrive(own);
+      own.end();
+      assert.equal(writer(field), null);
+      outside("written");
+      assert.deepEqual(lines(), ["-mine"]);
     });
 
     test("an older save that lands on the same words from outside makes them the user's", (t) => {

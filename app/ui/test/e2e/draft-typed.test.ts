@@ -1186,6 +1186,29 @@ for (const name of browserNames) {
       assert.equal(await lines.count(), 1, "draft 2 is not offered as a replaced text");
     });
 
+    test("texts the user saved stay the user's when the same draft goes in again (#84)", LIMIT, async () => {
+      await start();
+      const drafted = await (await draft())();
+      await savedAs(drafted);
+      for (const box of [prompt(), negative()]) {
+        await box.press("Control+End");
+        await box.pressSequentially("!");
+        await box.press("Backspace");
+      }
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ ...drafted, by: null });
+      // The same draft comes from the cache at once.
+      const again = page.waitForResponse((res) => res.request().method() === "PUT" && res.url().endsWith("/prompt"));
+      again.catch(() => undefined); // awaited below, unless the click fails
+      await page.getByTestId("draft-prompt").click();
+      assert.equal((await again).status(), 200);
+      await page.getByTestId("draft-prompt").filter({ hasText: "Draft prompt" }).waitFor();
+      await draftFromOutside();
+      for (const [line, text] of [["drafted-text", drafted.text], ["drafted-negative", drafted.negative]] as const) {
+        await page.getByTestId(line).filter({ hasText: text }).getByRole("button", { name: "Put back" }).waitFor();
+      }
+    });
+
     test("a Put back that Fill was left during is settled while Fill is not on screen (#89)", LIMIT, async () => {
       await offeredBeside(MINE);
       const offer = page.getByTestId("drafted-text");

@@ -13,7 +13,7 @@ import {
   type OfferText, PROMPT_FIELDS, type PromptField, afterNewDraft, draftLines, endUse, isPluginDraft, keepReplaced, linesNow, withNewestDraft,
 } from "./draftedTexts.ts";
 import { gapEnds, gapKey } from "./model.ts";
-import { type NamedWrite, promptWritesOf } from "./promptWrites.ts";
+import { type NamedWrite, promptWritesOf, writerIn } from "./promptWrites.ts";
 
 type Gaps = ProjectView["project"]["gaps"];
 type SavedPrompt = Gaps[number]["prompt"];
@@ -103,7 +103,7 @@ function noteGap({ opening, revision }: ProjectView, gap: string, was: SavedProm
     // Whose the text before was, and whose this one is. The project keeps that itself only for the prompt.
     const noted = writes.writer(gap, field, revision);
     const savedBy = noted === undefined && field === "text" ? (was?.by ?? null) : (noted ?? null);
-    const by = written.by.has(key) || field === "negative" ? (written.by.get(key) ?? null) : now.by;
+    const by = own ? writerIn(own.write, field) : written.by.has(key) || field === "negative" ? (written.by.get(key) ?? null) : now.by;
     if (own && !own.late) {
       outside.delete(key);
       writes.noteWriter(gap, field, by, revision);
@@ -114,7 +114,7 @@ function noteGap({ opening, revision }: ProjectView, gap: string, was: SavedProm
     const before = unseen?.texts[field] ?? was?.[field] ?? "";
     // A text on its way from here can still go in after the one that is there now.
     const sent = writes.onItsWay(gap, field);
-    const onItsWay: HeldText | undefined = sent && { value: sent.texts[field] ?? "", by: sent.by };
+    const onItsWay: HeldText | undefined = sent && { value: sent.texts[field] ?? "", by: writerIn(sent, field) };
     // The same words again: the text stays whose it was. Not when they went over one that was on its way.
     if (before === value && !(written.by.has(key) && onItsWay && onItsWay.value !== value)) {
       if (own) outside.delete(key);
@@ -134,7 +134,7 @@ function noteGap({ opening, revision }: ProjectView, gap: string, was: SavedProm
     const isUsers = own !== undefined || typed === value;
     if (!isUsers) outside.add(key);
     const replaced: OfferText = {
-      ...(held ?? { value: before, by: unseen ? unseen.by : savedBy }),
+      ...(held ?? { value: before, by: unseen ? writerIn(unseen, field) : savedBy }),
       meta: field === "text" ? (ui.draftMetadata.get(gap) ?? {}) : {},
     };
     const drafter = isPluginDraft(by) ? by : null;

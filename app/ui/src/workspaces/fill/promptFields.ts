@@ -14,7 +14,7 @@ import { type FieldDraft, draftSaved, isUnsaved, stillToSave, typedValue } from 
 import { trackProjectEdit, useProjectDraft } from "../../state/projectDrafts.ts";
 import { useUi } from "../../state/ui.ts";
 import {
-  type AnsweredDraft, type DraftedTexts, PROMPT_FIELDS, type PromptField, type PromptTexts, type SortedDraft, afterTyping, hasTexts, sortAnswered, sortDraft,
+  type AnsweredDraft, type DraftedTexts, PROMPT_FIELDS, type PromptField, type PromptTexts, type SortedDraft, afterTyping, hasTexts, isPluginDraft, sortAnswered, sortDraft,
 } from "./draftedTexts.ts";
 import { gonePrompts } from "./droppedInputs.ts";
 import { showTypedFields } from "./outsideTexts.ts";
@@ -94,6 +94,12 @@ interface DraftWrite {
   seen: Set<PromptField>;
 }
 
+/** The texts that go into a request, and whose the ones are that were in their fields already. */
+interface PickedTexts {
+  texts: DraftedTexts;
+  stays?: SentWrite["stays"];
+}
+
 /** Typed texts by `keyOf`. */
 type Drafts = Record<string, FieldDraft<string>>;
 
@@ -159,17 +165,17 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
    * `pick` is asked once those are over, right before the request, and may leave some of `values` out.
    */
   const send = (
-    target: GapPair, values: DraftedTexts, by: string | null, onIn: SentWrite["onIn"], pick: () => DraftedTexts = () => values,
+    target: GapPair, values: DraftedTexts, by: string | null, onIn: SentWrite["onIn"], pick: () => PickedTexts = () => ({ texts: values }),
   ): Promise<void> => {
     // Waiting is invisible to Save, which looks at requests.
     const waits = PROMPT_FIELDS.some((field) => values[field] !== undefined && writes.last(target.key, field));
     const finishWait = waits ? trackProjectEdit() : undefined;
     const done = writes.inTurn({ gap: target.key, texts: values, by, visit }, LEAVE_TIMEOUT_MS, async (writeId) => {
       finishWait?.();
-      const picked = pick();
+      const { texts: picked, stays } = pick();
       if (!hasTexts(picked)) return;
       // The project can name the write before its answer comes.
-      const write = writes.begin({ id: writeId, gap: target.key, texts: picked, by, onIn });
+      const write = writes.begin({ id: writeId, gap: target.key, texts: picked, by, onIn, ...(stays && { stays }) });
       let answer: Scoped;
       try {
         answer = await setPrompt.mutateAsync({
@@ -212,9 +218,9 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
       });
       setRefused((prev) => (prev[key] && prev[key].attempt <= attempt ? Object.fromEntries(Object.entries(prev).filter(([other]) => other !== key)) : prev));
     }), () => {
-      if (stillToSave(latest.current[key], value)) return { [field]: value };
+      if (stillToSave(latest.current[key], value)) return { texts: { [field]: value } };
       console.info(`fill: a queued prompt (${field}) save was skipped; the field changed while it waited`);
-      return {};
+      return { texts: {} };
     });
     try {
       await request;
@@ -257,10 +263,11 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
       before = textsNow(target);
       sorted = sortDraft(drafted, started, before);
       write.texts = sorted.replace;
-      if (hasTexts(sorted.replace)) {
-        onWrite({ texts: before, by: { text: writerOf(target, "text"), negative: writerOf(target, "negative") }, replace: sorted.replace });
-      }
-      return sorted.replace;
+      const writers = { text: writerOf(target, "text"), negative: writerOf(target, "negative") };
+      if (hasTexts(sorted.replace)) onWrite({ texts: before, by: writers, replace: sorted.replace });
+      // Words that are in the field already change nothing: the user's do not become the plugin's.
+      const same = PROMPT_FIELDS.filter((field) => sorted.replace[field] === before[field] && !isPluginDraft(writers[field]));
+      return { texts: sorted.replace, stays: Object.fromEntries(same.map((field) => [field, writers[field]])) };
     });
     try {
       await sent;
