@@ -396,6 +396,69 @@ def test_the_assistant_asks_before_it_edits_a_remote_pack(
     assert bench.ran == [77 if allow else 20]
 
 
+def gone(bench: Bench) -> None:
+    """The project pack goes away, so the id is the remote plugin's again."""
+    bench.desk.state.plugins.unregister_project_plugin(PACK)
+
+
+def held_steps(bench: Bench) -> Any:
+    """The steps in the pack that the plugin with the id has now."""
+    plugin: Any = bench.desk.state.plugins.get(PACK)
+    return plugin.read_workflow_pack().workflow["1"]["inputs"]["steps"]
+
+
+@pytest.mark.parametrize("mode", ["auto", "always"])
+@pytest.mark.parametrize("allow", [False, True])
+def test_a_project_pack_that_comes_and_goes_hides_no_edit_of_a_remote_pack(
+    far: tuple[Bench, Faults], mode: str, allow: bool
+) -> None:
+    """The remote plugin validated the edit and writes it, whichever plugin has the id in between."""
+    bench, _ = far
+    plugins = bench.desk.state.plugins
+    bench.desk.mode(mode)
+    edit = staged(bench)
+    plugins.register_project_plugin(Pack(PACK, {}, []), origin="packs")
+    bench.desk.api.then = lambda: gone(bench)
+    answer_cards(bench, allow)
+    bench.desk.call("apply_workflow_edit", plugin_id=PACK, **edit)
+    gone(bench)
+    assert (bench.card.title, bench.card.external) == ("apply_workflow_edit", True)
+    assert bench.card.status == ("allowed" if allow else "denied")
+    assert held_steps(bench) == (77 if allow else 20)
+
+
+def test_an_edit_validated_by_a_project_pack_never_reaches_the_remote_one(
+    far: tuple[Bench, Faults],
+) -> None:
+    """Allowed without a card for the project pack, and the remote pack has the same content."""
+    bench, _ = far
+    plugins = bench.desk.state.plugins
+    plugins.register_project_plugin(Pack(PACK, {}, []), origin="packs")
+    bench.desk.mode("auto")
+    edit = staged(bench)
+    bench.desk.api.then = lambda: gone(bench)
+    with pytest.raises(ToolError, match="staged workflow proposal belongs to a different project"):
+        bench.desk.call("apply_workflow_edit", plugin_id=PACK, **edit)
+    assert bench.card.status == "auto"
+    assert held_steps(bench) == 20
+
+
+def test_a_reload_after_the_validation_asks_and_a_new_validation_does_not(bench: Bench) -> None:
+    """A reload makes new objects of the same packs; the old edit was never written after one."""
+    bench.desk.mode("auto")
+    edit = staged(bench)
+    bench.reload()
+    with pytest.raises(ToolError, match="validate the edit again"):
+        bench.desk.call("apply_workflow_edit", plugin_id=PACK, **edit)
+    assert bench.card.status == "allowed"
+    assert held_steps(bench) == 20
+    edit = staged(bench)
+    answer_cards(bench, False)
+    bench.desk.call("apply_workflow_edit", plugin_id=PACK, **edit)
+    assert bench.card.status == "auto"
+    assert held_steps(bench) == 77
+
+
 @pytest.mark.parametrize("mode", ["auto", "always"])
 def test_an_edit_of_a_pack_in_this_process_needs_no_card(bench: Bench, mode: str) -> None:
     bench.desk.mode(mode)
