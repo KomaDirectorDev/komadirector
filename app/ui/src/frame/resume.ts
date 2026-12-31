@@ -28,6 +28,9 @@ export function useResumeView(project: ProjectView | null): void {
   const shown = useRef<{ opening: string | undefined; folder: string } | null>(null);
   /** The folder the open project was copied from by Save as, until the copy has its view. */
   const copiedFrom = useRef<string | null>(null);
+  /** The remembered view is not the one on screen, which nobody chose: the first choice is remembered even if it changes nothing. */
+  const awaitsChoice = useRef(false);
+  const viewChosen = useUi((s) => s.viewChosen);
 
   const store = (next: ResumeView) => {
     if (folder !== null && !sameView(viewFor(views, folder), next)) setViews(rememberView(views, folder, next));
@@ -46,6 +49,7 @@ export function useResumeView(project: ProjectView | null): void {
     if (shown.current?.opening !== opening) copiedFrom.current = null;
     else if (shown.current && shown.current.folder !== folder) copiedFrom.current ??= shown.current.folder;
     shown.current = { opening, folder };
+    awaitsChoice.current = false;
     const ui = useUi.getState();
     if (!loaded) {
       if (unread && !ui.viewSettled) {
@@ -69,9 +73,18 @@ export function useResumeView(project: ProjectView | null): void {
     // Only now: the subscription below would remember the change above without the gap of `saved`.
     restored.current = folder;
     // Kept only because the settings could not be read, the view on screen is nobody's choice.
-    store(saved && !ui.viewChosen ? saved : { workspace, gap: activeGap ?? saved?.gap ?? null });
+    awaitsChoice.current = keeps && saved !== null && !ui.viewChosen;
+    store(awaitsChoice.current && saved ? saved : { workspace, gap: activeGap ?? saved?.gap ?? null });
     // Only when another project opens or the settings arrive; `views` changes with every remembered step.
   }, [opening, folder, loaded, unread]);
+
+  // After drawing, not in the subscription below: a choice of another workspace is made by then.
+  useEffect(() => {
+    if (!viewChosen || !awaitsChoice.current) return;
+    awaitsChoice.current = false;
+    const ui = useUi.getState();
+    remember(ui.workspace, ui.activeGap);
+  }, [viewChosen]);
 
   useEffect(
     () =>

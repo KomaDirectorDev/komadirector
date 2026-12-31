@@ -217,6 +217,64 @@ for (const name of browserNames) {
       await untilRemembered(folder, { workspace: "arrange", gap: [ids[1]!, ids[2]!] });
     });
 
+    for (const [what, act] of [
+      ["Fill clicked", () => button("fill").click()],
+      ["an intent typed", () => intent().fill(INTENT)],
+    ] as const) {
+      test(`the first choice after settings that arrived late is remembered, also when nothing on screen changes: ${what}`, async () => {
+        await open("timeline", { failing: Infinity });
+        await settleShownGap(env, page);
+        const read = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === "/settings" && r.ok());
+        release();
+        await setting("ui.arrange.thumbSize", "large"); // the page reads its settings again
+        await (await read).finished();
+        await page.waitForTimeout(QUIET_MS);
+        assert.deepEqual(await remembered(folder), { workspace: "timeline", gap: [ids[1], ids[2]] }, "nothing chosen yet");
+        await act();
+        await untilRemembered(folder, { workspace: "fill", gap: [ids[1]!, ids[2]!] });
+        await shows("fill");
+      });
+    }
+
+    // Playwright can swipe only through Chromium's own protocol.
+    if (name === "chromium") {
+      /** Touches the middle of the intent field, moves the finger up by `distance` and lifts it; the pointer events the page got. */
+      const touchIntent = async (distance: number): Promise<string[]> => {
+        const cdp = await page.context().newCDPSession(page);
+        await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true });
+        await intent().scrollIntoViewIfNeeded();
+        const box = (await intent().boundingBox())!;
+        await page.evaluate(() => {
+          const seen: string[] = ((globalThis as unknown as { seenPointers: string[] }).seenPointers = []);
+          for (const type of ["pointerdown", "pointercancel", "pointerup", "click"]) window.addEventListener(type, () => seen.push(type), true);
+        });
+        const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        for (let moved = 10; moved <= distance; moved += 10) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - moved }] });
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await page.waitForTimeout(100);
+        return page.evaluate(() => (globalThis as unknown as { seenPointers: string[] }).seenPointers);
+      };
+
+      test("a swipe that starts on the intent field and scrolls is no choice", async () => {
+        await open("timeline");
+        assert.deepEqual(await touchIntent(120), ["pointerdown", "pointercancel"], "the browser took the touch for scrolling");
+        await settingsArrive();
+        await shows("timeline");
+        assert.deepEqual(await remembered(folder), { workspace: "timeline", gap: [ids[1], ids[2]] });
+      });
+
+      test("a tap on the intent field is a choice", async () => {
+        await open("timeline");
+        assert.deepEqual(await touchIntent(0), ["pointerdown", "pointerup", "click"]);
+        await settingsArrive();
+        await shows("fill");
+        await untilRemembered(folder, { workspace: "fill", gap: [ids[1]!, ids[2]!] });
+      });
+    }
+
     test("a first read that fails and a retry that answers: the remembered view comes back without a job", async () => {
       const { classified } = await open("timeline", { failing: 1 });
       await settingsArrive();

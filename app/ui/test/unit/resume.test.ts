@@ -103,7 +103,7 @@ test("only what has an effect is an action of the user", () => {
   const on = (control: boolean) => ({ closest: () => (control ? {} : null) });
   const event = (type: string, change: object = {}) => ({ type, isTrusted: true, defaultPrevented: false, target: on(true), ...change });
   assert.equal(isUserAction(event("input")), true);
-  assert.equal(isUserAction(event("pointerdown")), true);
+  assert.equal(isUserAction(event("pointerdown", { pointerType: "mouse" })), true);
   assert.equal(isUserAction(event("click")), true);
   assert.equal(isUserAction(event("click", { target: on(false) })), false, "beside every control");
   assert.equal(isUserAction(event("pointerdown", { target: null })), false);
@@ -111,4 +111,23 @@ test("only what has an effect is an action of the user", () => {
   assert.equal(isUserAction(event("keydown", { defaultPrevented: true })), true, "a shortcut the app took");
   assert.equal(isUserAction(event("focus")), false);
   for (const type of ["input", "pointerdown", "click"]) assert.equal(isUserAction(event(type, { isTrusted: false })), false, "made by a script");
+});
+
+test("a touch counts at once only where a finger drags; elsewhere the click after it does", (t) => {
+  const touch = (touchAction: string, pointerType = "touch", handle = false) => {
+    const parent = { touchAction, parentElement: null };
+    const target = { touchAction: "auto", parentElement: parent, closest: (selector: string) => (handle || !selector.includes("slider") ? {} : null) };
+    return { type: "pointerdown", isTrusted: true, defaultPrevented: false, pointerType, target };
+  };
+  const before = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+  Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, value: (element: { touchAction: string }) => element });
+  t.after(() => {
+    if (before) Object.defineProperty(globalThis, "getComputedStyle", before);
+    else Reflect.deleteProperty(globalThis, "getComputedStyle");
+  });
+  assert.equal(isUserAction(touch("auto")), false, "it can be the start of a swipe");
+  assert.equal(isUserAction(touch("auto", "pen")), false);
+  assert.equal(isUserAction(touch("none")), true, "a drag, such as moving a cut");
+  assert.equal(isUserAction(touch("auto", "touch", true)), true, "the handle of a key, or the mask");
+  assert.equal(isUserAction({ ...touch("auto"), type: "click" }), true);
 });
