@@ -248,12 +248,9 @@ for (const name of browserNames) {
         await unrouteAndWait(page, release);
         await putBack(MINE).click();
         await savedAs({ text: MINE });
-        // Until #89 is done, a lost Put back answer that arrives before the project update offers `edited`
-        // under "Use this text" instead of "Put back"; `MINE` above always stays under "Put back" on main.
-        const restoreEdited = offer.filter({ hasText: edited }).getByRole("button", { name: /^(Put back|Use this text)/ });
-        await restoreEdited.waitFor(); // the line changes with the field, which can be later than the project
+        await putBack(edited).waitFor(); // the line changes with the field, which can be later than the project
         assert.equal(await prompt().inputValue(), MINE);
-        await restoreEdited.click();
+        await putBack(edited).click();
         await savedAs({ text: edited });
         await putBack(MINE).waitFor(); // wait for the field to reflect the saved text
         assert.equal(await prompt().inputValue(), edited);
@@ -942,27 +939,235 @@ for (const name of browserNames) {
       await savedAs({ text: "newer refused", by: null });
       await until("refused typed text stays in box", async () => (await prompt().inputValue()) === "newer refused" || undefined);
       await offer.filter({ hasText: MINE }).getByRole("button", { name: "Put back" }).waitFor();
+    });
 
-      // 3. Put back answer is lost while Ctrl+S queues behind it: neither text disappears.
-      await prompt().fill("newer lost");
-      held = await holdPutText(MINE, "abort");
+    /**
+     * The core takes each save of a prompt, but its answer never comes. `versionFirst`: it is dropped by `drop` only
+     * after the page has read the project with the save in it; else the page reads no project until `drop` is over.
+     * With `first`, the core gets the save only once that is done.
+     */
+    const loseAnswers = async (versionFirst: boolean, first?: Promise<unknown>) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let taken!: () => void;
+      const arrived = new Promise<void>((resolve) => (taken = resolve));
+      await page.route("**/gaps/*/*/prompt", async (route) => {
+        await first;
+        await fetchRoute(route);
+        taken();
+        if (versionFirst) await gate;
+        await route.abort();
+      });
+      if (!versionFirst) {
+        await page.route("**/project", async (route) => {
+          await gate;
+          await route.continue();
+        });
+      }
+      const failed = page.waitForEvent("requestfailed", (request) => request.method() === "PUT" && request.url().endsWith("/prompt"));
+      failed.catch(() => undefined); // awaited below, unless a step before fails
+      return {
+        release,
+        /** `seen` waits for what the page shows once it has read the project with the save in it. */
+        drop: async (seen: () => Promise<unknown>) => {
+          await arrived;
+          if (versionFirst) await seen();
+          else await failed;
+          await unrouteAndWait(page, release);
+          await failed;
+          await seen();
+        },
+      };
+    };
+    const boxHolds = (value: string) => until(`the box holds "${value}"`, async () => (await prompt().inputValue()) === value || undefined);
+
+    for (const versionFirst of [true, false]) {
+      const order = versionFirst ? "after the page has read the project" : "before the page reads the project";
+      test(`a press whose answer is lost ${order} stays Put back, twice in a row, without what the draft said (#89)`, LIMIT, async () => {
+        await offeredBeside(MINE);
+        const offer = page.getByTestId("drafted-text");
+        const putBack = (text: string) => offer.filter({ hasText: text }).getByRole("button", { name: "Put back" });
+        await offer.getByRole("button", { name: "Use this text" }).click();
+        await putBack(MINE).waitFor();
+        await page.getByTestId("prompt-meta").waitFor();
+        await prompt().fill("edited draft");
+        await page.getByTestId("fill-advanced-toggle").focus();
+        await savedAs({ text: "edited draft", by: null });
+        for (const [text, replaced] of [[MINE, "edited draft"], ["edited draft", MINE], [MINE, "edited draft"]] as const) {
+          const lost = await loseAnswers(versionFirst);
+          try {
+            await putBack(text).click();
+            await lost.drop(() => boxHolds(text));
+          } finally {
+            await unrouteAndWait(page, lost.release);
+          }
+          await putBack(replaced).waitFor();
+          assert.equal(await offer.count(), 1);
+          // The edited draft brings back what the draft said; the user's own text has nothing of it.
+          await page.getByTestId("prompt-meta").waitFor({ state: text === MINE ? "detached" : "visible" });
+          await page.getByTestId("inspector-error").waitFor({ state: "detached" });
+        }
+        await savedAs({ text: MINE, by: null });
+      });
+
+      for (const typed of [undefined, "typed while it was saved"]) {
+        test(`a draft whose answer is lost ${order} ends the older one${typed ? ", beside an unsaved text" : ""} (#89)`, LIMIT, async () => {
+          const old = await offeredBeside(MINE);
+          const offer = page.getByTestId("drafted-text");
+          await offer.filter({ hasText: old.text }).getByRole("button", { name: "Use this text" }).waitFor();
+          await page.getByTestId("prompt-plugin-select").selectOption("prompt.fake-template");
+          const finish = await draft();
+          let typedOn!: () => void;
+          const lost = await loseAnswers(versionFirst, new Promise<void>((resolve) => (typedOn = resolve)));
+          let drafted: Awaited<ReturnType<typeof finish>>;
+          try {
+            const taken = page.waitForRequest("**/gaps/*/*/prompt");
+            const finished = finish();
+            finished.catch(() => undefined); // awaited below, unless a step before fails
+            await taken;
+            if (typed) await prompt().fill(typed);
+            typedOn();
+            await lost.drop(async () => {
+              const text = await until("the draft is in the project", async () => {
+                const now = await saved();
+                return now.text !== MINE ? now.text : undefined;
+              });
+              if (typed) await offer.filter({ hasText: text }).waitFor();
+              else await boxHolds(text);
+            });
+            drafted = await finished;
+          } finally {
+            typedOn();
+            await unrouteAndWait(page, lost.release);
+          }
+          // Typed over the user's own text: that one is not brought back, as without a draft.
+          const line = typed ? { text: drafted.text, button: "Use this text" } : { text: MINE, button: "Put back" };
+          await offer.filter({ hasText: line.text }).getByRole("button", { name: line.button }).waitFor();
+          assert.equal(await offer.count(), 1, "the older draft is gone");
+          assert.equal(await prompt().inputValue(), typed ?? drafted.text);
+          if (!typed) return;
+          await page.getByTestId("fill-advanced-toggle").focus();
+          await savedAs({ text: typed, by: null });
+          await offer.filter({ hasText: drafted.text }).getByRole("button", { name: "Use this text" }).click();
+          await offer.filter({ hasText: typed }).getByRole("button", { name: "Put back" }).waitFor();
+          await savedAs({ text: drafted.text });
+        });
+      }
+
+      test(`a lost Put back with Ctrl+S queued behind it, its answer lost ${order}, keeps both texts (point 26)`, LIMIT, async () => {
+        await offeredBeside(MINE);
+        const offer = page.getByTestId("drafted-text");
+        const putBack = (text: string) => offer.filter({ hasText: text }).getByRole("button", { name: "Put back" });
+        await offer.getByRole("button", { name: "Use this text" }).click();
+        await putBack(MINE).waitFor();
+        await prompt().fill("newer lost");
+        await page.getByTestId("fill-advanced-toggle").focus();
+        await savedAs({ text: "newer lost", by: null });
+        await prompt().fill("newer lost again");
+        const held = await holdPutText(MINE, "abort");
+        let showProject: (() => void) | undefined;
+        try {
+          if (!versionFirst) {
+            const gate = new Promise<void>((resolve) => (showProject = resolve));
+            await page.route("**/project", async (route) => {
+              await gate;
+              await route.continue();
+            });
+          }
+          await putBack(MINE).click();
+          await held.arrived;
+          if (versionFirst) {
+            // The page knows that Put back is in: the queued save of the text before it is skipped, as after an answer.
+            await boxHolds(MINE);
+            await page.keyboard.press("Control+s");
+            held.release();
+          } else {
+            const queued = page.waitForResponse((res) => res.status() === 200 && res.request().method() === "PUT" && res.url().endsWith("/prompt"));
+            queued.catch(() => undefined); // awaited below, unless a step before fails
+            await page.keyboard.press("Control+s");
+            held.release();
+            assert.equal((await queued).status(), 200);
+          }
+        } finally {
+          await unrouteAndWait(page, () => {
+            held.release();
+            showProject?.();
+          });
+        }
+        const [text, other] = versionFirst ? [MINE, "newer lost again"] : ["newer lost again", MINE];
+        await savedAs({ text, by: null });
+        await boxHolds(text);
+        await putBack(other).waitFor();
+      });
+
+      test(`a typed text whose answer is lost ${order} is saved, and what is typed on offers nothing (#84)`, LIMIT, async () => {
+        await start();
+        await page.getByTestId("fill-advanced-toggle").focus();
+        await savedAs({ text: "saved before", negative: "not wanted before" });
+        const lost = await loseAnswers(versionFirst);
+        try {
+          await prompt().fill(MINE);
+          await page.getByTestId("fill-advanced-toggle").focus();
+          await lost.drop(() => page.getByTestId("save-prompt").and(page.locator(":disabled")).waitFor());
+        } finally {
+          await unrouteAndWait(page, lost.release);
+        }
+        await page.getByTestId("prompt-refused").waitFor({ state: "detached" });
+        await prompt().fill(`${MINE} and more`);
+        await page.getByTestId("fill-advanced-toggle").focus();
+        await savedAs({ text: `${MINE} and more`, by: null });
+        assert.equal(await page.getByTestId("drafted-text").count(), 0);
+      });
+    }
+
+    test("the user's words from a plugin are another text, and words saved again are the user's (#89)", LIMIT, async () => {
+      await start();
+      const offer = page.getByTestId("drafted-text");
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ text: "saved before" });
+      await prompt().fill(MINE);
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ text: MINE });
+      // A plugin saves what the user saved once.
+      await draftFromOutside({ ...ASSISTANT, text: "saved before" });
+      await offer.filter({ hasText: MINE }).getByRole("button", { name: "Put back" }).click();
+      await savedAs({ text: MINE, by: null });
+      await offer.filter({ hasText: "saved before" }).getByRole("button", { name: "Use this text" }).waitFor();
+      // The user saves the words that just arrived.
+      await draftFromOutside({ ...ASSISTANT, text: "just arrived" });
+      await boxHolds("just arrived");
+      await prompt().press("Control+End");
+      await prompt().pressSequentially("!");
+      await prompt().press("Backspace");
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ text: "just arrived", by: null });
+      await draftFromOutside({ ...ASSISTANT, text: "arrived after it" });
+      await offer.filter({ hasText: "just arrived" }).getByRole("button", { name: "Put back" }).waitFor();
+      await offer.filter({ hasText: MINE }).getByRole("button", { name: "Put back" }).waitFor();
+    });
+
+    test("a Put back that Fill was left during is settled while Fill is not on screen (#89)", LIMIT, async () => {
+      await offeredBeside(MINE);
+      const offer = page.getByTestId("drafted-text");
+      await offer.getByRole("button", { name: "Use this text" }).click();
+      await offer.filter({ hasText: MINE }).getByRole("button", { name: "Put back" }).waitFor();
+      await prompt().fill("edited draft");
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ text: "edited draft", by: null });
+      const lost = await loseAnswers(false);
       try {
         await offer.filter({ hasText: MINE }).getByRole("button", { name: "Put back" }).click();
-        await held.arrived;
-        const queuedSave = page.waitForResponse((res) =>
-          res.status() === 200 && res.request().method() === "PUT" && res.url().endsWith("/prompt"));
-        queuedSave.catch(() => undefined);
-        await page.keyboard.press("Control+s");
-        held.release();
-        // Wait for the queued save to finish before unrouting so the route teardown never drops it.
-        assert.equal((await queuedSave).status(), 200);
+        await page.getByTestId("workspace-arrange").click();
+        await page.getByTestId("fill-workspace").waitFor({ state: "detached" });
+        await lost.drop(() => savedAs({ text: MINE, by: null }));
       } finally {
-        await unrouteAndWait(page, held.release);
+        await unrouteAndWait(page, lost.release);
       }
-      await savedAs({ text: "newer lost", by: null });
-      await until("lost-answer typed text stays in box", async () => (await prompt().inputValue()) === "newer lost" || undefined);
-      // Point 25 (outside this PR) may offer MINE as "Another text" (Use this text) after a lost answer; accept either button.
-      await offer.filter({ hasText: MINE }).getByRole("button", { name: /Put back|Use this text/ }).waitFor();
+      await backToGap();
+      await boxHolds(MINE);
+      await offer.filter({ hasText: "edited draft" }).getByRole("button", { name: "Put back" }).waitFor();
+      assert.equal(await offer.count(), 1);
+      await page.getByTestId("prompt-meta").waitFor({ state: "detached" });
     });
 
     test("a skipped queued save keeps the refusal line, while a sent save clears it even if typed on (point 26)", LIMIT, async () => {

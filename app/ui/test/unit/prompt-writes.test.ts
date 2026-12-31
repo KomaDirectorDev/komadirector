@@ -63,6 +63,42 @@ test("a request that is never answered does not hold the next one for ever", asy
   await next;
 });
 
+test("a write that turns out to be in says which of its fields a newer one went out to", () => {
+  const writes = new PromptWrites();
+  const said: string[][] = [];
+  const begin = (id: string, texts: { text?: string; negative?: string }, gap = GAP) =>
+    writes.begin({ id, gap, texts, by: null, onIn: (_at, overtaken) => said.push([id, ...overtaken]) });
+  const at = (revision: number) => ({ opening: "one", revision });
+  const both = begin("both", { text: "one", negative: "fog" });
+  writes.unanswered(both);
+  const newer = begin("newer", { text: "two" });
+  begin("elsewhere", { negative: "snow" }, "b->c");
+  assert.equal(writes.named("both", GAP, "negative", at(2))?.late, false);
+  writes.answered(newer, at(3));
+  assert.deepEqual(said, [["both", "text"], ["newer"]]);
+
+  const older = begin("older", { text: "three" });
+  writes.unanswered(older);
+  writes.answered(begin("newest", { text: "four" }), at(4));
+  assert.equal(writes.named("older", GAP, "text", at(5))?.late, true, "it came after the newer one and replaced it");
+  assert.deepEqual(said.slice(2), [["newest"], ["older"]], "so the field shows its text");
+});
+
+test("a write is known as this page's until its request is over and a version showed it", () => {
+  const writes = new PromptWrites();
+  const at = { opening: "one", revision: 2 };
+  const write = writes.begin({ id: "w", gap: GAP, texts: { text: "one" }, by: null, onIn: () => {} });
+  assert.ok(writes.named("w", GAP, "text", at));
+  writes.shown(2);
+  assert.equal(writes.unanswered(write), true, "it is in, although its answer was lost");
+  writes.shown(2);
+  assert.equal(writes.named("w", GAP, "text", at), undefined);
+  const refused = writes.begin({ id: "r", gap: GAP, texts: { text: "two" }, by: null, onIn: () => assert.fail("not in") });
+  writes.refused(refused);
+  writes.answered(refused, at);
+  assert.equal(writes.onItsWay(GAP, "text"), undefined);
+});
+
 test("the last write of a field is known until it is over", async () => {
   const writes = new PromptWrites();
   const { sent, send } = core();

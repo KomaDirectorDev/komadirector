@@ -16,7 +16,7 @@ import { applyTracker, usePluginWork, useProjectDraft } from "../../state/projec
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
 import { ClipPanel } from "./ClipPanel.tsx";
 import { DraftOffer } from "./DraftOffer.tsx";
-import { type DraftMeta, type FieldOffer, type OfferText, PROMPT_FIELDS, type PromptField, afterNewDraft, dismissedIn, draftLines, endUse, keepReplaced } from "./draftedTexts.ts";
+import { type DraftMeta, type DraftedTexts, type FieldOffer, type OfferText, PROMPT_FIELDS, type PromptField, afterNewDraft, dismissedIn, draftLines, endUse, hasTexts, keepReplaced } from "./draftedTexts.ts";
 import { goneIntents, goneSuggestions } from "./droppedInputs.ts";
 import { reportDropped } from "./useDroppedWithGap.ts";
 import { IntentCard } from "./IntentCard.tsx";
@@ -25,7 +25,7 @@ import {
   savedFieldText, shownIntent, takeSavedField, typeIntent, unsavedFields, withEdit,
 } from "./intentEdits.ts";
 import { type IntentClick, intentOrderOf } from "./intentOrder.ts";
-import type { PromptFields } from "./promptFields.ts";
+import { type PromptFields, wroteNothing } from "./promptFields.ts";
 import { type GapSuggestions, type SuggestionsByGap, suggestionsFor, useStepSuggestions } from "./stepSuggestions.ts";
 import {
   GAP_CLASSES, GAP_CLASS_HINTS, GAP_CLASS_LABELS, GAP_TRANSITIONS, type GapClass, type GapPair, type ProjectView,
@@ -617,41 +617,55 @@ export function FillInspector({
       const by = `${finished.pluginId}@${finished.pluginVersion}`;
       const write = Symbol("draft");
       const startedUses = new Set<PromptField>();
-      const { replace, offer, typedOn, failed } = await prompts.saveDrafted(pair, drafted, by, started, (before) => {
-        if (openingNow() !== opening) return;
-        for (const field of PROMPT_FIELDS) {
-          const next = before.replace[field];
-          if (next === undefined) continue;
-          const replaced: OfferText = {
-            value: before.texts[field],
-            by: before.by[field],
-            meta: field === "text" ? (useUi.getState().draftMetadata.get(targetKey) ?? {}) : {},
-          };
-          if (!keepReplaced(replaced, next)) continue;
-          const draft: OfferText = { value: next, by, meta };
-          startOfferUse(targetKey, field, { used: { text: draft, draft }, replaced, write });
-          startedUses.add(field);
-        }
-        if (startedUses.size > 0) console.info(`fill: the draft replaces ${[...startedUses].join(" and ")}; Put back is offered`);
+      let written: DraftedTexts = {};
+      let shownError: string | undefined;
+      /** An old draft beside each of `fields` goes; the new one is offered where it is in `fresh`. */
+      const endOldDrafts = (fields: readonly PromptField[], fresh: DraftedTexts) => {
+        const lines = draftLines(fresh, by, meta);
+        for (const field of fields) changeOffers(targetKey, field, (now) => afterNewDraft(now, lines[field]));
+      };
+      const { offer, failed } = await prompts.saveDrafted(pair, drafted, by, started, {
+        onWrite: (before) => {
+          written = before.replace;
+          if (openingNow() !== opening) return;
+          for (const field of PROMPT_FIELDS) {
+            const next = before.replace[field];
+            if (next === undefined) continue;
+            const replaced: OfferText = {
+              value: before.texts[field],
+              by: before.by[field],
+              meta: field === "text" ? (useUi.getState().draftMetadata.get(targetKey) ?? {}) : {},
+            };
+            if (!keepReplaced(replaced, next)) continue;
+            const draft: OfferText = { value: next, by, meta };
+            startOfferUse(targetKey, field, { used: { text: draft, draft }, replaced, write });
+            startedUses.add(field);
+          }
+          if (startedUses.size > 0) console.info(`fill: the draft replaces ${[...startedUses].join(" and ")}; Put back is offered`);
+        },
+        onIn: ({ replace, offer: typedOver, typedOn }) => {
+          if (openingNow() !== opening) return;
+          for (const field of startedUses) changeOffers(targetKey, field, (now) => endUse(now, write, true, prompts.textsNow(pair)[field]));
+          // The texts that were not written are offered below, once.
+          endOldDrafts(PROMPT_FIELDS.filter((field) => written[field] !== undefined || drafted[field] === undefined), typedOver);
+          if (replace.text !== undefined || typedOn.includes("text")) setDraftMeta(targetKey, meta);
+          setActionError((shown) => (shown !== null && shown === shownError ? null : shown));
+        },
       });
 
-      const refused = failed instanceof CoreError && failed.status >= 400 && failed.status < 500;
-      if (openingNow() === opening && (!failed || refused)) {
-        for (const field of startedUses) {
-          changeOffers(targetKey, field, (now) => endUse(now, write, !failed, prompts.textsNow(pair)[field]));
-        }
+      if (openingNow() === opening && wroteNothing(failed)) {
+        for (const field of startedUses) changeOffers(targetKey, field, (now) => endUse(now, write, false, prompts.textsNow(pair)[field]));
       }
 
       if (!mountedRef.current || activeFolderRef.current !== startedFolder || controller.signal.aborted) {
         return;
       }
-      const fresh = draftLines(offer, by, meta);
-      for (const field of PROMPT_FIELDS) {
-        // A text whose save failed keeps what is offered beside it.
-        if (!failed || fresh[field]) changeOffers(targetKey, field, (now) => afterNewDraft(now, fresh[field]));
+      // Without a write there was no answer either: then every old draft ends here.
+      endOldDrafts(PROMPT_FIELDS.filter((field) => offer[field] || (!failed && offer[field] !== undefined) || !hasTexts(written)), offer);
+      if (failed) {
+        shownError = failed.message;
+        setActionError(failed.message);
       }
-      if (failed) setActionError(failed.message);
-      if (replace.text !== undefined || typedOn.includes("text")) setDraftMeta(targetKey, meta);
     } catch (err) {
       if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         return;
@@ -679,22 +693,32 @@ export function FillInspector({
     const { key } = pair;
     const write = Symbol(field);
     setActionError(null);
-    const { replace, typedOn, failed } = await prompts.saveDrafted(pair, { [field]: value }, by, prompts.textsNow(pair), (before) => {
-      // A second press finds the text in the field already: it replaces nothing.
-      if (openingNow() !== opening || before.texts[field] === value) return;
-      const replaced = {
-        value: before.texts[field],
-        by: before.by[field],
-        meta: field === "text" ? (useUi.getState().draftMetadata.get(key) ?? {}) : {},
-      };
-      startOfferUse(key, field, { used, replaced, write });
+    let shownError: string | undefined;
+    const { failed } = await prompts.saveDrafted(pair, { [field]: value }, by, prompts.textsNow(pair), {
+      onWrite: (before) => {
+        // A second press finds the text in the field already: it replaces nothing.
+        if (openingNow() !== opening || before.texts[field] === value) return;
+        const replaced = {
+          value: before.texts[field],
+          by: before.by[field],
+          meta: field === "text" ? (useUi.getState().draftMetadata.get(key) ?? {}) : {},
+        };
+        startOfferUse(key, field, { used, replaced, write });
+      },
+      onIn: ({ replace, typedOn }) => {
+        if (openingNow() !== opening) return;
+        changeOffers(key, field, (now) => endUse(now, write, true, prompts.textsNow(pair)[field]));
+        if (field === "text" && (replace.text !== undefined || typedOn.includes("text"))) setDraftMeta(key, meta);
+        setActionError((shown) => (shown !== null && shown === shownError ? null : shown));
+      },
     });
-    // Only an answer that refuses says that nothing was written. Without one the use stays open, and the field tells.
-    const refused = failed instanceof CoreError && failed.status >= 400 && failed.status < 500;
-    if (!failed || refused) changeOffers(key, field, (now) => endUse(now, write, !failed, prompts.textsNow(pair)[field]));
     if (openingNow() !== opening) return;
-    if (failed) setActionError(failed.message);
-    if (field === "text" && (replace.text !== undefined || typedOn.includes("text"))) setDraftMeta(key, meta);
+    // Without an answer the use stays open, and the field tells until a version of the project names the write.
+    if (wroteNothing(failed)) changeOffers(key, field, (now) => endUse(now, write, false, prompts.textsNow(pair)[field]));
+    if (failed) {
+      shownError = failed.message;
+      setActionError(failed.message);
+    }
   };
   const offerLines = (field: PromptField, shown: string) => (
     <DraftOffer
