@@ -8,6 +8,7 @@ Field names in the schema are the keys the settings object uses; KomaDirector hi
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -45,6 +46,8 @@ _SCHEMA_SINGLE_KEYWORDS: frozenset[str] = frozenset(
     }
 )
 _DYNAMIC_REFS = ("$dynamicRef", "$recursiveRef")
+_LIST_INDEX = re.compile(r"0|[1-9][0-9]{0,8}")
+"""A place in a list as JSON Pointer writes it (RFC 6901), in a length that is always a number here."""
 _SCHEMA_LIST_KEYWORDS: frozenset[str] = frozenset({"allOf", "anyOf", "oneOf", "prefixItems"})
 
 
@@ -72,12 +75,9 @@ def _resolve_local_ref(root: dict[str, Any], ref: Any) -> tuple[bool, dict[str, 
                 return False, None
             cur = cur[token]
         elif isinstance(cur, list):
-            if not token.isdigit():
+            if not _LIST_INDEX.fullmatch(token) or int(token) >= len(cur):
                 return False, None
-            idx = int(token)
-            if idx < 0 or idx >= len(cur):
-                return False, None
-            cur = cur[idx]
+            cur = cur[int(token)]
         else:
             return False, None
     if not isinstance(cur, dict):

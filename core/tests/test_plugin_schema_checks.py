@@ -433,3 +433,21 @@ def test_a_schema_that_fails_right_after_the_check_does_not_stop_the_registratio
     registry.add(in_process(schema), pl.Source.BUILTIN, "test")
     assert registry.get("generate.odd") is not None
     assert "cannot be read (RuntimeError)" in caplog.text and MARK not in caplog.text
+
+
+# ------------------------------------------------------------------ references by the number of an entry
+
+
+@pytest.mark.parametrize("token", ["\u00b2", "\u0661", "9" * 5000, "01", "-1", "+1", "1_0", "", "2"])
+def test_a_reference_to_no_plain_index_is_unresolved(token: str) -> None:
+    """The plugin stays, and the assistant asks before its jobs."""
+    setting = {"$ref": f"#/anyOf/{token}"}
+    schema = {"type": "object", "properties": {"s": setting}, "anyOf": [{"title": "a"}, {"title": "b"}]}
+    plugin = external("remote", description(schema))
+    plugin.describe()
+    for one in (plugin, in_process(schema)):
+        assert plugin_reaches_outside(one)
+        with listed(one) as (client, _):
+            assert views(client)["generate.odd"]["unavailableReason"] is None
+    setting["$ref"] = "#/anyOf/1"
+    assert not plugin_reaches_outside(in_process(schema))
