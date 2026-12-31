@@ -508,12 +508,12 @@ for (const field of PROMPT_FIELDS) {
         own.end();
       };
       const lines = (value = shown) => offered(field, value);
-      /** A button's text goes out as `handleUseOffer` sends it. */
-      const press = (value: string) => {
+      /** A button's text goes out as `handleUseOffer` sends it; `by` wrote the text in the field. */
+      const press = (value: string, by: string | null = null) => {
         const used = linesNow(useUi.getState().offeredDrafts.get(GAP)?.[field] ?? { lines: [] }, shown).find(({ text }) => text.value === value);
         assert.ok(used, `"${value}" is offered`);
         const write = Symbol("press");
-        useUi.getState().startOfferUse(GAP, field, { used, replaced: { value: shown, by: null, meta: {} }, write });
+        useUi.getState().startOfferUse(GAP, field, { used, replaced: { value: shown, by, meta: {} }, write });
         return ownWrite({ [field]: value }, {
           by: used.text.by,
           onIn: () => useUi.getState().changeOffers(GAP, field, (offers) => endUse(offers, write, true, value)),
@@ -648,6 +648,27 @@ for (const field of PROMPT_FIELDS) {
       arrive(older);
       outside("written");
       assert.deepEqual(new Set(lines()), new Set(["-older", "-newer"]));
+    });
+
+    for (const by of [BY, null]) test(`a text offered with Put back stays when ${by ? "a plugin" : "somebody"} writes the same words and another one is put back (#84)`, (t) => {
+      const { outside, arrive, save, press, lines } = setup(t);
+      const ui = useUi.getState();
+      outside("written", BY);
+      save("second");
+      outside("written 2", BY);
+      assert.deepEqual(lines(), ["-second", "-mine"]);
+      const second = useUi.getState().offeredDrafts.get(GAP)?.[field]?.lines[0];
+      assert.ok(second);
+      if (by === null) ui.dismissOffer(GAP, field, "written 2", second);
+      outside("mine", by);
+      const [dismissed] = useUi.getState().dismissedOffers;
+      if (dismissed) ui.undoDismissOffer(dismissed, "mine");
+      const own = press("second", by);
+      arrive(own);
+      own.end();
+      assert.deepEqual(lines(), ["-mine"]);
+      outside("written 3", BY);
+      assert.deepEqual(new Set(lines()), new Set(["-second", "-mine"]));
     });
 
     test("a text from outside that equals a refused draft hides nothing", (t) => {

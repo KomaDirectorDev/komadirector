@@ -294,7 +294,6 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
 
   const type = (target: GapPair, field: PromptField, value: string) => {
     const shown = textsNow(target)[field];
-    const typing = isUnsaved(latest.current[keyOf(target, field)]);
     for (const write of draftWrites.current) {
       const drafted = write.texts[field];
       if (write.gap !== target.key) continue;
@@ -303,7 +302,7 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
       write.typed.add(field);
       if (drafted === shown || drafted === value) write.seen.add(field);
     }
-    useUi.getState().changeOffers(target.key, field, (offers) => (offers.lines.length > 0 || offers.use ? afterTyping(offers, shown, value, typing) : offers));
+    useUi.getState().changeOffers(target.key, field, (offers) => (offers.lines.length > 0 || offers.use ? afterTyping(offers, shown, value) : offers));
     change((prev) => ({ ...prev, [keyOf(target, field)]: { value } }));
   };
 

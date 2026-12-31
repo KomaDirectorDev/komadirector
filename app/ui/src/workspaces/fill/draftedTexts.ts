@@ -168,21 +168,25 @@ export function afterUse(used: FieldOffer, replaced: OfferText): FieldOffer | un
   return offersDraft(used) || draft.value === "" ? undefined : { text: draft, draft };
 }
 
+/** The line that offers `value` as a replaced text. */
+const usersLine = (lines: readonly FieldOffer[], value: string) => lines.find((line) => !offersDraft(line) && line.text.value === value);
+
 /**
  * The lines as the field shows `shown`. A use under way counts once the field left the text it replaces: the replaced
  * text takes the place of the used one, or the first place if that line is gone. But a field that holds a third text
  * is no proof that the used one went in, so the line of a used text that was itself replaced stays: it can be the only
- * copy. A used draft goes, its job keeps it.
+ * copy. A used draft goes, its job keeps it. A line of the user's with the same words as either of the two stays as it
+ * is: only Put back or Dismiss of that very line ends it, never somebody else who writes the same words.
  */
 export function linesNow({ lines, use }: FieldOffers, shown: string): readonly FieldOffer[] {
   if (!use || shown === use.replaced.value) return lines;
   const { used, replaced, outside } = use;
   const raw = afterUse(used, replaced);
-  const line = raw && outside && shown !== used.text.value && !offersDraft(raw) ? { ...raw, draft: outside } : raw;
+  const line = (raw && usersLine(lines, raw.text.value)) ?? (raw && outside && shown !== used.text.value && !offersDraft(raw) ? { ...raw, draft: outside } : raw);
   const at = lines.findIndex(({ text }) => text.value === used.text.value);
-  const stays = at >= 0 && !offersDraft(used) && shown !== used.text.value;
+  const stays = offersDraft(used) ? usersLine(lines, used.text.value) : at >= 0 && shown !== used.text.value ? used : undefined;
   const swap = (part: readonly FieldOffer[]) => without(line ? without(part, line.text.value) : part, used.text.value);
-  return [...swap(lines.slice(0, Math.max(0, at))), ...(line ? [line] : []), ...(stays ? [used] : []), ...swap(lines.slice(Math.max(0, at)))];
+  return [...swap(lines.slice(0, Math.max(0, at))), ...(line ? [line] : []), ...(stays ? [stays] : []), ...swap(lines.slice(Math.max(0, at)))];
 }
 
 /** The offers as the text of `use.used` is about to be written over `use.replaced`. */
@@ -204,14 +208,11 @@ export function endUse(offers: FieldOffers, write: symbol, wentIn: boolean, show
 
 /**
  * The offers as the user types `value` where the field held `shown`. A replaced text that is still in the field is
- * written over, so neither a use under way nor an older line brings it back; but with `typing`, `shown` was being typed
- * itself and only passes through the words of a line, which stays. A draft the user typed the same is not offered again.
+ * written over, so a use under way brings it back no more. A draft the user typed the same is not offered again.
  */
-export function afterTyping(offers: FieldOffers, shown: string, value: string, typing = false): FieldOffers {
+export function afterTyping(offers: FieldOffers, shown: string, value: string): FieldOffers {
   if (value === shown) return offers;
-  return { lines: linesNow(offers, shown).filter((line) => offersDraft(line)
-    ? line.text.value !== value && line.text.value !== shown
-    : typing || line.text.value !== shown) };
+  return { lines: linesNow(offers, shown).filter((line) => !offersDraft(line) || (line.text.value !== value && line.text.value !== shown)) };
 }
 
 /**
@@ -319,7 +320,8 @@ export function afterNewDraft(offers: FieldOffers, fresh: FieldOffer | undefined
       || offers.use.replaced.value === ""
       || offers.use.replaced.by !== null);
   const pending = offers.use && !dropPendingOldDraft ? { use: offers.use } : {};
-  return { ...pending, lines: fresh ? [fresh, ...without(replaced, fresh.text.value)] : replaced };
+  // The same words that are offered as a replaced text already stay that one.
+  return { ...pending, lines: fresh && !usersLine(replaced, fresh.text.value) ? [fresh, ...replaced] : replaced };
 }
 
 /**

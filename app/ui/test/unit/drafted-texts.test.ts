@@ -80,10 +80,16 @@ describe("what is offered beside a prompt field", () => {
     assert.deepEqual(afterNewDraft({ lines: [line!] }, undefined).lines, [], "the next draft ends it");
   });
 
-  test("typing over a text that came back ends its line, typing through the same words does not (#84)", () => {
+  test("only Put back or Dismiss of its own line ends a line of the user's, not the same words from elsewhere (#84)", () => {
     const line = { text: mine, draft };
-    assert.deepEqual(afterTyping({ lines: [line] }, "typed", "typed over", false).lines, []);
-    assert.deepEqual(afterTyping({ lines: [line] }, "typed", "typed on", true).lines, [line], "the user was typing it");
+    const other = { text: { value: "other", by: null, meta: {} }, draft };
+    const same = { value: "typed", by: "prompt.other@1", meta: {} };
+    const write = Symbol("use");
+    const after = (use: Pick<PendingUse, "used" | "replaced">, shown: string) => endUse(startUse({ lines: [other, line] }, { ...use, write }), write, true, shown).lines;
+    assert.deepEqual(after({ used: other, replaced: same }, "other"), [line], "the same words were in the field");
+    assert.deepEqual(after({ used: { text: same, draft: same }, replaced: { value: "x", by: null, meta: {} } }, "typed").filter(({ text }) => text.value === "typed"), [line], "a draft had the same words");
+    assert.deepEqual(afterNewDraft({ lines: [line] }, { text: same, draft: same }).lines, [line], "a draft beside it has the same words");
+    assert.deepEqual(afterTyping({ lines: [line] }, "typed", "typed over").lines, [line], "they were typed over");
   });
 
   test("a used draft offers the replaced text with its writer, and putting that back offers the draft again", () => {

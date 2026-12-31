@@ -1256,28 +1256,6 @@ for (const name of browserNames) {
       await putBack("being typed").waitFor();
     });
 
-    test("a text that something else replaced and wrote again during a refused save is not offered once typed over (#84)", LIMIT, async () => {
-      const drafted = await offeredBeside(MINE);
-      const offer = page.getByTestId("drafted-text");
-      const held = await holdPutText(drafted.text, "refuse");
-      try {
-        await offer.getByRole("button", { name: "Use this text" }).click();
-        await held.arrived;
-        await draftFromOutside({ text: "written meanwhile", by: null });
-        await boxHolds("written meanwhile");
-        await draftFromOutside({ text: MINE, by: null });
-        await boxHolds(MINE);
-        held.release();
-        await page.getByTestId("inspector-error").waitFor();
-      } finally {
-        await unrouteAndWait(page, held.release);
-      }
-      await prompt().fill("typed over it");
-      await page.getByTestId("fill-advanced-toggle").focus();
-      await savedAs({ text: "typed over it", by: null });
-      assert.equal(await offer.filter({ hasText: MINE }).count(), 0);
-    });
-
     test("after two drafts, Put back offers the second one as another text, until the next draft (#84)", LIMIT, async () => {
       await start();
       await prompt().fill(MINE);
@@ -1465,6 +1443,30 @@ for (const name of browserNames) {
       assert.ok(row && panel);
       assert.ok(row.x + row.width <= panel.x + panel.width, `the row ends at ${row.x + row.width}, the panel at ${panel.x + panel.width}`);
       assert.equal(await line.evaluate((el) => el.scrollWidth <= el.clientWidth), true, "the text is as wide as its row");
+    });
+
+    for (const how of ["a plugin repeats it", "somebody repeats it while the other one is dismissed"]) test(`a text offered with Put back stays when ${how} (#84)`, LIMIT, async () => {
+      await start();
+      const offer = page.getByTestId("drafted-text");
+      const putBack = (text: string) => offer.filter({ hasText: text }).getByRole("button", { name: "Put back" });
+      for (const [mine, written] of [["first text", "written 1"], ["second text", "written 2"]] as const) {
+        await prompt().fill(mine);
+        await page.getByTestId("fill-advanced-toggle").focus();
+        await savedAs({ text: mine });
+        await draftFromOutside({ ...ASSISTANT, text: written });
+        await putBack(mine).waitFor();
+      }
+      const dismissed = how !== "a plugin repeats it";
+      if (dismissed) await offer.filter({ hasText: "second text" }).getByRole("button", { name: "Dismiss" }).click();
+      await draftFromOutside({ text: "first text", by: dismissed ? null : ASSISTANT.by });
+      await boxHolds("first text");
+      if (dismissed) await page.getByTestId("dismissed-text").getByRole("button", { name: "Undo" }).click();
+      await putBack("second text").click();
+      await savedAs({ text: "second text", by: null });
+      await putBack("first text").waitFor();
+      await draftFromOutside({ ...ASSISTANT, text: "written 3" });
+      await putBack("second text").waitFor();
+      await putBack("first text").waitFor();
     });
 
     test("a Put back that Fill was left during is settled while Fill is not on screen (#89)", LIMIT, async () => {
