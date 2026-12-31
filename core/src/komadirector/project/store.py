@@ -92,8 +92,9 @@ class OpenProject:
     (`changed_on_disk`). `incarnation` names the storage this object writes to (`new_incarnation`)
     and `identity` is the folder's filesystem identity when it was opened or created, so a discard
     quarantines only that folder, never one that later took its name. `prompt_writes` names the last
-    write of each prompt field in this opening; it is in memory only and kept across Save as. It is
-    replaced, never changed in place: the committed snapshot shares it.
+    write of each prompt field in this opening; it is in memory only and kept across Save as, and a
+    save that removes a gap removes the gap's writes. It is replaced, never changed in place: the
+    committed snapshot shares it.
     """
 
     folder: Path
@@ -124,14 +125,23 @@ class OpenProject:
         return resolved
 
     def save(self) -> None:
+        """Save the open project; a failed save raises and counts nothing."""
         self.saved_hash = save(self.folder, self.project)
-        self.revision += 1
+        self._saved()
 
     def replace(self, project: Project) -> None:
         """Save `project` and make it the open one; on a failed save nothing changes."""
         self.saved_hash = save(self.folder, project)
         self.project = project
+        self._saved()
+
+    def _saved(self) -> None:
+        """Count a save, and forget the prompt writes of gaps it removed: nothing can name them again."""
         self.revision += 1
+        if self.prompt_writes:
+            gaps = {(gap.after, gap.before) for gap in self.project.all_gaps()}
+            if any(key[:2] not in gaps for key in self.prompt_writes):
+                self.prompt_writes = {k: write for k, write in self.prompt_writes.items() if k[:2] in gaps}
 
     def changed_on_disk(self) -> str | None:
         """The hash of `project.json` on disk when it is not the file this opening last read or wrote.

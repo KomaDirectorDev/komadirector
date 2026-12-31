@@ -79,7 +79,6 @@ def project_view(op: store.OpenProject, *, has_conversation: bool = False) -> Pr
     Returns:
         Serialized `ProjectView` for the API response.
     """
-    gaps = {(g.after, g.before) for g in op.project.all_gaps()}
     return ProjectView(
         folder=str(op.folder),
         project=op.project,
@@ -102,7 +101,6 @@ def project_view(op: store.OpenProject, *, has_conversation: bool = False) -> Pr
                 revision=write.revision,
             )
             for (after, before, name), write in op.prompt_writes.items()
-            if (after, before) in gaps
         ],
     )
 

@@ -626,7 +626,7 @@ for (const name of browserNames) {
 
     // Point 21: the assistant's draft_gap_prompt ends with this one request, so no agent is needed here.
     const ASSISTANT = { text: "drafted by the assistant", negative: "not wanted by the assistant", by: "prompt.template@1.0.0" };
-    const draftFromOutside = (texts: { text: string; negative?: string; by: string | null } = ASSISTANT) =>
+    const draftFromOutside = (texts: { text?: string; negative?: string; by: string | null } = ASSISTANT) =>
       call(env.client.api.PUT("/gaps/{after}/{before}/prompt", { params: { path: { after: "c001", before: "c002" } }, body: texts }));
     /** Shows Fill again with the gap of the draft and its prompt fields: Fill opens with Advanced closed. */
     const backToGap = async () => {
@@ -944,7 +944,7 @@ for (const name of browserNames) {
     /**
      * The core takes each save of a prompt, but its answer never comes. `versionFirst`: it is dropped by `drop` only
      * after the page has read the project with the save in it; else the page reads no project until `drop` is over.
-     * With `first`, the core gets the save only once that is done.
+     * With `first`, the core gets the save only once that is done. The page's log says which of the two it learned first.
      */
     const loseAnswers = async (versionFirst: boolean, first?: Promise<unknown>) => {
       let release!: () => void;
@@ -966,15 +966,19 @@ for (const name of browserNames) {
       }
       const failed = page.waitForEvent("requestfailed", (request) => request.method() === "PUT" && request.url().endsWith("/prompt"));
       failed.catch(() => undefined); // awaited below, unless a step before fails
+      const said = `fill: a prompt save without an answer is in the project${versionFirst ? "" : " after all"}`;
+      const settled = page.waitForEvent("console", (message) => message.text() === said);
+      settled.catch(() => undefined); // awaited below, unless a step before fails
       return {
         release,
-        /** `seen` waits for what the page shows once it has read the project with the save in it. */
+        /** `seen` waits for what the page shows only once it has read the project with the save in it, not while it saves. */
         drop: async (seen: () => Promise<unknown>) => {
           await arrived;
           if (versionFirst) await seen();
           else await failed;
           await unrouteAndWait(page, release);
           await failed;
+          await settled;
           await seen();
         },
       };
@@ -1032,8 +1036,11 @@ for (const name of browserNames) {
                 const now = await saved();
                 return now.text !== MINE ? now.text : undefined;
               });
-              if (typed) await offer.filter({ hasText: text }).waitFor();
-              else await boxHolds(text);
+              if (!typed) return boxHolds(text);
+              // The draft can be offered before; its negative prompt goes into the other field only with the project.
+              const { negative: drafted } = await saved();
+              assert.notEqual(drafted, old.negative);
+              await until("the draft's negative prompt is in its field", async () => (await negative().inputValue()) === drafted || undefined);
             });
             drafted = await finished;
           } finally {
@@ -1108,7 +1115,13 @@ for (const name of browserNames) {
         try {
           await prompt().fill(MINE);
           await page.getByTestId("fill-advanced-toggle").focus();
-          await lost.drop(() => page.getByTestId("save-prompt").and(page.locator(":disabled")).waitFor());
+          await lost.drop(async () => {
+            // Save prompt is disabled while it saves too. A negative prompt written after the save shows that the page has
+            // read a project with both.
+            await draftFromOutside({ negative: "written after the save", by: null });
+            await until("the page has read it", async () => (await negative().inputValue()) === "written after the save" || undefined);
+          });
+          await page.getByTestId("save-prompt").and(page.locator(":disabled")).waitFor();
         } finally {
           await unrouteAndWait(page, lost.release);
         }

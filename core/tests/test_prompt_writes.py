@@ -169,3 +169,40 @@ def test_a_gap_that_is_gone_is_not_named(client: TestClient) -> None:
         ("c002", "c003"),
     }
     assert ("c001", "c002") in named
+
+
+def held(client: TestClient) -> set[tuple[str, str, str]]:
+    """The gaps and fields whose last write the open project remembers."""
+    return set(client.app.state.core.snapshot.project.prompt_writes)  # type: ignore[attr-defined]
+
+
+def test_the_writes_of_a_gap_go_with_it(client: TestClient, tmp_path: Path) -> None:
+    put(client, text="rain", writeId="w-1")
+    kept = {("c001", "c002", "text")}
+    for undo in (False, True, False, True):
+        send(client, "POST", "/cuts/import", files=[str(tmp_path / "a.png")]).raise_for_status()
+        new = project(client)["project"]["cuts"][-1]["id"]
+        put(client, after="c002", before=new, text="snow", negative="fog", writeId="w-2")
+        assert held(client) == kept | {("c002", new, "text"), ("c002", new, "negative")}
+        if undo:
+            r = send(client, "POST", "/cuts/import/undo", ids=[new], restoreBlank=False)
+        else:
+            r = send(client, "POST", "/cuts/delete", ids=[new])
+        assert r.status_code == 200, r.text
+        assert held(client) == kept
+        assert [w["writeId"] for w in r.json()["promptWrites"]] == ["w-1"]
+
+
+def test_a_delete_that_is_not_saved_keeps_the_writes(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = put(client, text="rain", writeId="w-1")
+
+    def full(*_: object) -> str:
+        raise ProjectWriteError("disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "save", full)
+        assert send(client, "POST", "/cuts/delete", ids=["c002"]).status_code >= 400
+    assert held(client) == {("c001", "c002", "text")}
+    assert project(client) == before

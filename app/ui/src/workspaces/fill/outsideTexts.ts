@@ -103,7 +103,7 @@ function noteGap({ opening, revision }: ProjectView, gap: string, was: SavedProm
     // Whose the text before was, and whose this one is. The project keeps that itself only for the prompt.
     const noted = writes.writer(gap, field, revision);
     const savedBy = noted === undefined && field === "text" ? (was?.by ?? null) : (noted ?? null);
-    const by = written.by.get(key) ?? null;
+    const by = written.by.has(key) || field === "negative" ? (written.by.get(key) ?? null) : now.by;
     if (own && !own.late) {
       outside.delete(key);
       writes.noteWriter(gap, field, by, revision);
@@ -124,7 +124,8 @@ function noteGap({ opening, revision }: ProjectView, gap: string, was: SavedProm
     const fromOutside = outside.has(key) && !unseen;
     outside.delete(key);
     const typed = typedText(opening, gap, field);
-    if (written.by.has(key)) writes.noteWriter(gap, field, own || typed !== value ? by : null, revision);
+    // Also without a named write, as after a gap was gone: who wrote the text before says nothing about this one.
+    writes.noteWriter(gap, field, own || typed !== value ? by : null, revision);
     if (imported) continue;
     changed.push(field);
     // While the field just shows the project, nothing is held.

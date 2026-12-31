@@ -45,14 +45,14 @@ let revision = 0;
 /**
  * The page's project cache with Fill's store. `show` is a version of the project that arrives; it names the last write
  * of each prompt field, as the core does: `own` when that write brought it, else nobody. `outside` says who wrote which
- * fields when the texts do not tell: the same words again, or a negative prompt alone.
+ * fields when the texts do not tell: the same words again, or a negative prompt alone; "unnamed" that nothing is named.
  */
 function page(t: { after: (fn: () => void) => void }, first: View | null = view([record(GAP, MINE)]), firstBy?: string) {
   const queries = new QueryClient();
   const core = "launch-test" as CoreKey;
   let named: Record<string, ProjectView["promptWrites"][number]> = {};
   let texts: Record<string, string> = {};
-  const show = (now: View | null, own?: SentWrite, outside?: { fields: readonly PromptField[]; by: string | null }) => {
+  const show = (now: View | null, own?: SentWrite, outside?: { fields: readonly PromptField[]; by: string | null } | "unnamed") => {
     revision += 1;
     const next: Record<string, string> = {};
     const walk = (gaps: readonly unknown[]) => {
@@ -61,8 +61,8 @@ function page(t: { after: (fn: () => void) => void }, first: View | null = view(
           const key = `${field} ${after}->${before}`;
           next[key] = prompt[field];
           const byOwn = own?.gap === `${after}->${before}` && own.texts[field] !== undefined;
-          const said = `${after}->${before}` === GAP && outside?.fields.includes(field) ? outside : undefined;
-          if (byOwn || said || (texts[key] ?? "") !== prompt[field]) {
+          const said = `${after}->${before}` === GAP && outside !== "unnamed" && outside?.fields.includes(field) ? outside : undefined;
+          if (byOwn || said || (outside !== "unnamed" && (texts[key] ?? "") !== prompt[field])) {
             named[key] = { after, before, field, writeId: byOwn ? own.id : null, by: byOwn ? own.by : (said ?? prompt).by, revision };
           }
         }
@@ -71,6 +71,7 @@ function page(t: { after: (fn: () => void) => void }, first: View | null = view(
     };
     walk(now?.gaps ?? []);
     texts = next;
+    named = Object.fromEntries(Object.entries(named).filter(([key]) => key in next)); // a gap's writes go with it
     queries.setQueryData(keys.project(core), now && {
       opening: now.opening, revision, promptWrites: Object.values(named), project: { gaps: now.gaps, cuts: ["a", "b", "c"].map((id) => ({ id })) },
     });
@@ -396,6 +397,16 @@ describe("a text saved from outside the page (point 21)", () => {
     show(view([record(GAP, MINE, [record("a->k", DRAFT)])]));
     assert.deepEqual([...useUi.getState().offeredDrafts.keys()], ["a->k"]);
     assert.deepEqual(offered("text", "drafted", "a->k"), ["-mine"]);
+  });
+
+  test("a gap that was deleted and comes back without its writes has no known writer", (t) => {
+    const { show, prompt } = page(t);
+    prompt(DRAFT);
+    assert.equal(writer("negative"), BY);
+    show({ opening: "one", gaps: [] });
+    show(view([record(GAP, DRAFT)]), undefined, "unnamed");
+    assert.equal(writer("negative"), null);
+    assert.equal(writer("text"), BY, "the project itself says who wrote the prompt");
   });
 
   test("a second draft ends the offer of an old one and keeps the user's text once", (t) => {
