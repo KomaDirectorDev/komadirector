@@ -274,16 +274,22 @@ def _summary(view: dict[str, Any]) -> dict[str, Any]:
 
 
 def _parameters(schema: dict[str, Any]) -> dict[str, Any]:
-    """A plugin's settings as the agent needs them: meaning, type, range, choices and default."""
-    defs = schema.get("$defs", {})
+    """A plugin's settings as the agent needs them: meaning, type, range, choices and default.
+
+    The core passes on what plugins write below the settings, so a definition or an alternative that is no
+    schema is left out here: one plugin must not take the list of the others away.
+    """
+    defs = schema.get("$defs")
     required = set(schema.get("required", []))
     out: dict[str, Any] = {}
     for name, raw in schema.get("properties", {}).items():
         prop = dict(raw)
         ref = prop.pop("$ref", None)
         if isinstance(ref, str):
-            prop = {**defs.get(ref.rsplit("/", 1)[-1], {}), **prop}
-        options = prop.pop("anyOf", None)
+            target = defs.get(ref.rsplit("/", 1)[-1]) if isinstance(defs, dict) else None
+            prop = {**(target if isinstance(target, dict) else {}), **prop}
+        listed = prop.pop("anyOf", None)
+        options = [o for o in listed if isinstance(o, dict)] if isinstance(listed, list) else []
         if options:
             kinds = [o for o in options if o.get("type") != "null"]
             if len(kinds) == 1:
