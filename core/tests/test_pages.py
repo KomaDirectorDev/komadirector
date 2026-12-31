@@ -5,6 +5,7 @@ from __future__ import annotations
 import shutil
 import time
 from collections.abc import Iterator
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -810,3 +811,146 @@ def test_api_splits_of_a_client_without_cuts_was_apply_as_before(client: TestCli
     body = {"polygons": [BOXES[0], BOXES[2]], "cutIds": [first, third], "was": page["splits"]}
     applied = _call(client, "PUT", f"/pages/{page['id']}/splits", body)
     assert [c["id"] for c in applied["cuts"]] == [first, third]
+
+
+FOUR = [[[20.0, t], [580.0, t], [580.0, t + 200.0], [20.0, t + 200.0]] for t in (10.0, 220.0, 430.0, 640.0)]
+
+
+@pytest.fixture
+def four(client: TestClient, tmp_path: Path) -> tuple[str, list[str], dict[str, Any]]:
+    """A page of four cuts with a built timeline, each gap with a chosen candidate accepted as a key.
+
+    Returns the splits URL, the ids of the cuts and the body of an Apply that removes the second cut.
+    """
+    _call(client, "POST", "/project/create", {"folder": str(tmp_path / "proj")})
+    draw_page().save(tmp_path / "page.png")
+    page = _call(client, "POST", "/pages/import", {"path": str(tmp_path / "page.png")})["page"]
+    url = f"/pages/{page['id']}/splits"
+    saved = _call(client, "PUT", url, {"polygons": FOUR, "was": []})
+    ids = [c["id"] for c in saved["cuts"]]
+    for after, before in pairwise(ids):
+        outputs = _generated(client, after, before)
+        _call(client, "PUT", f"/gaps/{after}/{before}/chosen", {"chosen": outputs[:1]})
+        _call(client, "POST", f"/gaps/{after}/{before}/keys", {"path": outputs[0]})
+    view = _call(client, "POST", "/timeline/build", {"folder": str(tmp_path / "proj")})
+    body = {
+        "polygons": [FOUR[0], *FOUR[2:]],
+        "cutIds": [ids[0], *ids[2:]],
+        "was": saved["page"]["splits"],
+        "cutsWas": _cuts_was(view),
+        "workWas": view["cutWork"],
+    }
+    return url, ids, body
+
+
+def _generated(client: TestClient, after: str, before: str) -> list[str]:
+    """The outputs of a generation for the gap `after` to `before`, once it succeeded."""
+    job = _generate(client, after, before)
+    deadline = time.monotonic() + 30
+    while (done := _call(client, "GET", f"/jobs/{job['id']}"))["state"] != "succeeded":
+        assert done["state"] in ("queued", "running") and time.monotonic() < deadline, done
+        time.sleep(0.01)
+    outputs: list[str] = done["outputs"]
+    return outputs
+
+
+def _change(client: TestClient, what: str, after: str, before: str) -> None:
+    """Change one kind of work on the gap `after` to `before`."""
+    project = _call(client, "GET", "/project")["project"]
+    gap = next(g for g in project["gaps"] if (g["after"], g["before"]) == (after, before))
+    key = next(k for k in project["keys"] if k["parentGapId"] == gap["id"])
+    at = f"/gaps/{after}/{before}"
+    if what == "prompt":
+        _call(client, "PUT", f"{at}/prompt", {"text": "she turns"})
+    elif what == "intent":
+        _call(
+            client, "PUT", f"{at}/intent", {"changes": {"description": "a turn"}, "was": {"description": ""}}
+        )
+    elif what == "run":
+        _generated(client, after, before)
+    elif what == "choice":
+        _call(client, "PUT", f"{at}/chosen", {"chosen": []})
+    elif what == "class":
+        _call(client, "PUT", f"{at}/class", {"gapClass": "same-shot"})
+    elif what == "key":
+        child = next(c for c in gap["children"] if c["before"] == key["id"])
+        outputs = _generated(client, child["after"], child["before"])
+        _call(client, "PUT", f"/gaps/{child['after']}/{child['before']}/chosen", {"chosen": outputs[:1]})
+        _call(client, "POST", f"/gaps/{child['after']}/{child['before']}/keys", {"path": outputs[0]})
+    elif what == "key time":
+        _call(client, "PUT", f"/keys/{key['id']}/time", {"timeFrames": key["timeFrames"] + 1})
+    else:
+        index = next(i for i, t in enumerate(project["timeline"]) if t["ref"] in (key["source"], key["id"]))
+        folder = _call(client, "GET", "/project")["folder"]
+        item = {"folder": folder, "ref": project["timeline"][index]["ref"], "durationFrames": 31}
+        _call(client, "PUT", f"/timeline/items/{index}", item)
+
+
+WORK = ["prompt", "intent", "run", "choice", "class", "key", "key time", "timeline"]
+
+
+@pytest.mark.parametrize("what", WORK)
+def test_api_splits_are_refused_when_work_they_take_away_is_new(
+    client: TestClient, four: tuple[str, list[str], dict[str, Any]], what: str
+) -> None:
+    url, ids, body = four
+    _change(client, what, ids[0], ids[1])
+    message = _refused(client, "PUT", url, body, "SplitsCutsConflictError")
+    assert "work on a cut these splits remove" in message
+    # The page read the project again and asked: now it goes.
+    now = _call(client, "GET", "/project")
+    applied = _call(client, "PUT", url, {**body, "workWas": now["cutWork"]})
+    assert [c["id"] for c in applied["cuts"]] == body["cutIds"]
+
+
+@pytest.mark.parametrize("what", WORK)
+def test_api_splits_go_on_when_work_they_leave_is_new(
+    client: TestClient, four: tuple[str, list[str], dict[str, Any]], what: str
+) -> None:
+    url, ids, body = four
+    _change(client, what, ids[2], ids[3])
+    applied = _call(client, "PUT", url, body)
+    kept = [(g["after"], g["before"]) for g in applied["project"]["project"]["gaps"]]
+    assert kept == [(ids[2], ids[3])]
+
+
+def test_api_splits_go_on_when_only_the_app_changed_what_goes(
+    client: TestClient, four: tuple[str, list[str], dict[str, Any]]
+) -> None:
+    """A computed class and a rebuilt timeline are made anew by themselves: nobody would miss them."""
+    url, ids, body = four
+    folder = _call(client, "GET", "/project")["folder"]
+    job = _call(
+        client,
+        "POST",
+        "/jobs",
+        {
+            "pluginId": "prompt.fake-template",
+            "input": {"cut_a": f"cuts/{ids[0]}.png", "cut_b": f"cuts/{ids[1]}.png"},
+            "gap": ids[:2],
+        },
+    )
+    while _call(client, "GET", f"/jobs/{job['id']}")["state"] in ("queued", "running"):
+        time.sleep(0.01)
+    _call(client, "POST", "/timeline/build", {"folder": folder})
+    assert _call(client, "PUT", url, body)["cuts"]
+
+
+def test_api_splits_without_work_was_apply_as_before(
+    client: TestClient, four: tuple[str, list[str], dict[str, Any]]
+) -> None:
+    url, ids, body = four
+    _change(client, "prompt", ids[0], ids[1])
+    assert _call(client, "PUT", url, {k: v for k, v in body.items() if k != "workWas"})["cuts"]
+
+
+def test_cut_work_leaves_out_cuts_without_any_and_classes_the_app_computed(tmp_path: Path) -> None:
+    op = pj.create(tmp_path / "proj")
+    page = page_ops.import_page(op, _make_page_image(tmp_path / "page.png", (600, 900)))
+    _, cuts = page_ops.apply_splits(op, page.id, BOXES)
+    first, second, third = (c.id for c in cuts)
+    assert page_ops.cut_work(op.project) == {}
+    gap_ops.set_gap_class(op, first, second, "same-shot", by="prompt.any@1", run_id="r1")
+    assert page_ops.cut_work(op.project) == {}
+    gap_ops.set_prompt(op, second, third, "she turns")
+    assert page_ops.cut_work(op.project).keys() == {second, third}

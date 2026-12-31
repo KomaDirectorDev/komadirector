@@ -1113,7 +1113,8 @@ export type paths = {
          *     When `was` is provided and the page's saved splits differ from `was`, returns the existing
          *     cuts without writing if the page already holds the requested applied splits, or answers
          *     409 `SplitsConflictError` without writing anything. `cutsWas` does the same for the
-         *     preprocessing steps and the order of the cuts (409 `SplitsCutsConflictError`). While an
+         *     preprocessing steps and the order of the cuts, and `workWas` for the other work on removed
+         *     cuts (409 `SplitsCutsConflictError`). While an
          *     unfinished job makes something for a gap that would go away with a removed cut, the answer is
          *     409 `SplitsJobError`.
          */
@@ -3471,6 +3472,13 @@ export type components = {
              * @description The page's saved splits this Apply was made from. When the page's saved splits differ from `was`, the core checks whether the page already holds the requested applied splits (a repeated Apply) and otherwise answers 409 `SplitsConflictError` without writing
              */
             was?: components["schemas"]["PageSplitRef"][] | null;
+            /**
+             * Workwas
+             * @description The `cutWork` of the project this Apply was made from. When the work that would go away with a removed cut is another one now, the core answers 409 `SplitsCutsConflictError` without writing; work on cuts that stay does not matter
+             */
+            workWas?: {
+                [key: string]: string;
+            } | null;
         };
         /** PageSplitsResult */
         PageSplitsResult: {
@@ -3719,6 +3727,13 @@ export type components = {
              * @description Cuts per project above which the UI warns after an import: a soft limit, adding cuts is never refused
              */
             cutSoftLimit: number;
+            /**
+             * Cutwork
+             * @description By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied
+             */
+            cutWork: {
+                [key: string]: string;
+            };
             /** Folder */
             folder: string;
             /**
@@ -3989,6 +4004,13 @@ export type components = {
              * @description Cuts per project above which the UI warns after an import: a soft limit, adding cuts is never refused
              */
             cutSoftLimit: number;
+            /**
+             * Cutwork
+             * @description By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied
+             */
+            cutWork: {
+                [key: string]: string;
+            };
             /** Folder */
             folder: string;
             /**
@@ -4222,6 +4244,13 @@ export type components = {
              * @description Cuts per project above which the UI warns after an import: a soft limit, adding cuts is never refused
              */
             cutSoftLimit: number;
+            /**
+             * Cutwork
+             * @description By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied
+             */
+            cutWork: {
+                [key: string]: string;
+            };
             /**
              * Droppededits
              * @description Items with author edits (FR-14) that the rebuild removed: they are no longer shown
@@ -4464,6 +4493,13 @@ export type components = {
              * @description Cuts per project above which the UI warns after an import: a soft limit, adding cuts is never refused
              */
             cutSoftLimit: number;
+            /**
+             * Cutwork
+             * @description By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied
+             */
+            cutWork: {
+                [key: string]: string;
+            };
             /** Folder */
             folder: string;
             /**

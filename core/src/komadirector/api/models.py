@@ -119,6 +119,11 @@ class ProjectView(_Body):
         "has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save "
         "as keeps it"
     )
+    cut_work: dict[str, str] = Field(
+        description="By cut id, a marker of the saved work that would go away with the cut: the gaps "
+        "beside it with all that is in them, their keys, and edited timeline items. It changes with that "
+        "work; a cut without any is left out. Send it as `workWas` when splits are applied"
+    )
 
 
 class DroppedTimelineEdit(_Body):
@@ -340,6 +345,12 @@ class PageSplitsRequest(_Body):
         description="The project's cuts, in their order, that this Apply was made from. When it would "
         "remove a cut whose preprocessing steps are others now, or remove cuts or change their order while "
         "that order is another one now, the core answers 409 `SplitsCutsConflictError` without writing",
+    )
+    work_was: dict[str, str] | None = Field(
+        None,
+        description="The `cutWork` of the project this Apply was made from. When the work that would go "
+        "away with a removed cut is another one now, the core answers 409 `SplitsCutsConflictError` "
+        "without writing; work on cuts that stay does not matter",
     )
 
 

@@ -13,7 +13,7 @@ import { ASSISTANT_MUTATION } from "../frame/saveCheck.ts";
 import { applySaveAsHello, applySaveAsProgress, shouldIgnoreSaveProgress } from "../frame/saveAsState.ts";
 import { useImportState } from "../workspaces/arrange/importState.ts";
 import { SPLITS_CONFLICT, SPLITS_CUTS_CONFLICT } from "../workspaces/arrange/splits.ts";
-import { stepsNotSaved, stepsSaving } from "../workspaces/arrange/stepErrors.ts";
+import { stepsNotSaved, stepsSaved } from "../workspaces/arrange/stepErrors.ts";
 import { type GapClass, type GapTransition, activeGapList } from "../workspaces/fill/model.ts";
 import { moveRememberedDestination } from "../workspaces/timeline/export.ts";
 import { uiLog } from "../shell/log.ts";
@@ -748,8 +748,8 @@ export function useTimelineActions(folder: string) {
           : call(client.api.POST("/timeline/build", { body: { folder }, ...inOpening(opening) })),
       onMutate: started,
       // The answer also lists the edits the rebuild dropped (`droppedEdits`); the cache keeps the project.
-      onSuccess: ({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites }, vars, context) =>
-        doneProject({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites }, vars, context),
+      onSuccess: ({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork }, vars, context) =>
+        doneProject({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork }, vars, context),
     }),
     editItem: useMutation({
       mutationFn: ({ index, opening, ...body }: InOpening<{ index: number } & Omit<Schema<"TimelineItemEditRequest">, "folder">>) =>
@@ -940,11 +940,11 @@ export function useProjectActions() {
     setCutPreprocess: useMutation({
       mutationFn: ({ cutId, steps, opening }: InOpening<{ cutId: string; steps: PreprocessStepInput[] }>) =>
         call(client.api.PUT("/cuts/{cut_id}/preprocess", { params: { path: { cut_id: cutId } }, body: { steps }, ...inOpening(opening) })),
-      onMutate: ({ opening }) => {
-        stepsSaving(opening);
-        return started();
+      onMutate: started,
+      onSuccess: (view, vars, context) => {
+        stepsSaved(vars.opening, vars.cutId);
+        doneProject(view, vars, context);
       },
-      onSuccess: doneProject,
       onError: (error, { opening, cutId }) => stepsNotSaved(opening, cutId, error),
     }),
     runCutPreprocess: useMutation({

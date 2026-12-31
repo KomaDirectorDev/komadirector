@@ -470,3 +470,8 @@ test("a result the core refuses for a job that started just before is kept out i
   await finish({ state: "succeeded" });
   assert.deepEqual(run("p1"), { running: null, error: notApplied(["a job that has not finished"]), issues: [] });
 });
+
+test("only a result kept out by a job says to deal with that job before another run", () => {
+  assert.match(notApplied(["gaps", JOB]), /\. Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again to replace them\.$/);
+  assert.match(notApplied(["gaps"]), /\. Run it again to replace them\.$/);
+});

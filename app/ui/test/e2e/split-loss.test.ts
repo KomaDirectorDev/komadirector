@@ -65,6 +65,7 @@ for (const name of browserNames) {
 
     const project = async () => (await call(env.client.api.GET("/project"))).project;
     const order = async () => (await project()).cuts.map((cut) => cut.id);
+    const gapOf = async (after: string, before: string) => (await project()).gaps.find((gap) => gap.after === after && gap.before === before);
     const splitError = (text: string | RegExp) => page.getByTestId("split-error").filter({ hasText: text }).waitFor({ timeout: 10_000 });
 
     /** Holds the next request to `url`; `sent` resolves once the page made it, `release` lets the core have it. */
@@ -135,7 +136,7 @@ for (const name of browserNames) {
       await sent;
       await generate();
       release();
-      await splitError(/Not applied: work was added to cuts of this page .*\(a job that has not finished\)/);
+      await splitError(/Not applied: work was added to cuts of this page .*\(a job that has not finished\)\. Wait for the job, resume the queue if it is paused, or cancel the job;/);
       assert.deepEqual(await order(), cutIds);
     });
 
@@ -155,11 +156,13 @@ for (const name of browserNames) {
       release();
       await page.getByTestId("step-error").filter({ hasText: `The preprocessing steps of cut ${cutIds[1]} were not saved: unknown cut` }).waitFor({ timeout: 10_000 });
 
-      // It is about the last steps saved: the next ones take it away.
+      // Steps of another cut say nothing about these: it stays until the user dismisses it.
       await page.locator('[data-testid=cut-cell][data-index="0"]').click();
       await page.getByTestId("preprocess-add-step").click();
       await page.getByTestId("preprocess-step").waitFor();
-      assert.equal(await page.getByTestId("step-error").count(), 0);
+      assert.equal(await page.getByTestId("step-error").count(), 1);
+      await page.getByTestId("step-error-dismiss").click();
+      await page.getByTestId("step-error").waitFor({ state: "detached" });
     });
 
     test("a step added while Apply asks its question keeps the cut, and the next question knows it", async () => {
@@ -172,7 +175,7 @@ for (const name of browserNames) {
         await question.accept();
       };
       await apply.click();
-      await splitError("The splits were not applied because the preprocessing steps or the order of the cuts changed first.");
+      await splitError("The splits were not applied because work on a cut they remove, or the order of the cuts, changed first.");
       assert.equal((await project()).cuts.find((cut) => cut.id === cutIds[1])?.preprocess.length, 2);
 
       const questions: string[] = [];
@@ -187,6 +190,57 @@ for (const name of browserNames) {
       assert.deepEqual(await order(), [cutIds[0], cutIds[2]]);
     });
 
+    test("a prompt and a result that a gap got while Apply asks its question are not taken away", async () => {
+      await openPage();
+      await deleteSecond();
+      const apply = page.getByTestId("apply-splits");
+      const [after, before] = cutIds as [string, string, string];
+      const questions: string[] = [];
+      answer = async (question) => {
+        questions.push(question.message());
+        if (questions.length === 1) {
+          await call(env.client.api.PUT("/gaps/{after}/{before}/prompt", { params: { path: { after, before } }, body: { text: "she turns", by: null } }));
+          await generate();
+          await call(env.client.api.POST("/jobs/resume"));
+          const deadline = Date.now() + 20_000;
+          while ((await gapOf(after, before))?.runs.length !== 1) {
+            assert.ok(Date.now() < deadline, "the generation is in its gap");
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          }
+        }
+        await question.accept();
+      };
+      await apply.click();
+      await splitError("The splits were not applied because work on a cut they remove, or the order of the cuts, changed first.");
+      assert.deepEqual(await order(), cutIds);
+      const kept = await gapOf(after, before);
+      assert.deepEqual([kept?.prompt.text, kept?.runs.length], ["she turns", 1]);
+
+      // The page has read it: it asks anew, and the user's answer counts.
+      await apply.click();
+      await apply.filter({ hasText: /^Apply splits$/ }).waitFor();
+      assert.equal(questions.length, 2);
+      assert.deepEqual(await order(), [cutIds[0], cutIds[2]]);
+    });
+
+    test("work elsewhere in the project that Apply does not know of keeps nothing back", async () => {
+      await openPage();
+      await deleteSecond();
+      const { sent, release } = await hold(APPLY);
+      await page.getByTestId("apply-splits").click();
+      await sent;
+      await call(env.client.api.PUT("/cuts/{cut_id}/preprocess", {
+        params: { path: { cut_id: cutIds[2]! } }, body: { steps: [{ id: null, pluginId: "preprocess.fake-tone", settings: {}, enabled: true }] },
+      }));
+      await call(env.client.api.POST("/cuts/import", { body: { files: images } }));
+      release();
+      await page.getByTestId("apply-splits").filter({ hasText: /^Apply splits$/ }).waitFor();
+      assert.equal(await page.getByTestId("split-error").count(), 0);
+      const { cuts } = await project();
+      assert.deepEqual(cuts.slice(0, 2).map((cut) => cut.id), [cutIds[0], cutIds[2]]);
+      assert.equal(cuts[1]!.preprocess.length, 1);
+    });
+
     test("a new order of the cuts that Apply does not know of is not undone", async () => {
       await openPage();
       await deleteSecond();
@@ -195,7 +249,7 @@ for (const name of browserNames) {
       await sent;
       await call(env.client.api.POST("/cuts/move", { body: { ids: [cutIds[0]!], index: 3 } }));
       release();
-      await splitError("The splits were not applied because the preprocessing steps or the order of the cuts changed first.");
+      await splitError("The splits were not applied because work on a cut they remove, or the order of the cuts, changed first.");
       assert.deepEqual(await order(), [cutIds[1], cutIds[2], cutIds[0]]);
     });
   });

@@ -309,7 +309,7 @@ export const SPLITS_CONFLICT = "SplitsConflictError";
 /** Plain-sentence explanation shown when Apply is refused because the saved splits changed first. */
 export const SPLITS_CONFLICT_MESSAGE = "The splits were not applied because the saved splits changed first.";
 
-/** The core error type when an Apply is refused because steps or an order of the cuts it would take away are new to it. */
+/** The core error type when an Apply is refused because work on a cut it removes, or the order of the cuts, is new to it. */
 export const SPLITS_CUTS_CONFLICT = "SplitsCutsConflictError";
 
 /** The core error type when splits are refused because an unfinished job makes something for a gap they remove. */
@@ -318,7 +318,7 @@ export const SPLITS_JOB = "SplitsJobError";
 /** What the page says for each reason the core refuses an Apply for. */
 const APPLY_REFUSALS: ReadonlyMap<string, string> = new Map([
   [SPLITS_CONFLICT, SPLITS_CONFLICT_MESSAGE],
-  [SPLITS_CUTS_CONFLICT, "The splits were not applied because the preprocessing steps or the order of the cuts changed first."],
+  [SPLITS_CUTS_CONFLICT, "The splits were not applied because work on a cut they remove, or the order of the cuts, changed first."],
   [SPLITS_JOB, "The splits were not applied because a job for a gap they remove has not finished. Wait for it or cancel it, then apply them again."],
 ]);
 

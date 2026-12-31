@@ -66,7 +66,8 @@ def create_router(state: CoreState) -> APIRouter:
         When `was` is provided and the page's saved splits differ from `was`, returns the existing
         cuts without writing if the page already holds the requested applied splits, or answers
         409 `SplitsConflictError` without writing anything. `cutsWas` does the same for the
-        preprocessing steps and the order of the cuts (409 `SplitsCutsConflictError`). While an
+        preprocessing steps and the order of the cuts, and `workWas` for the other work on removed
+        cuts (409 `SplitsCutsConflictError`). While an
         unfinished job makes something for a gap that would go away with a removed cut, the answer is
         409 `SplitsJobError`.
         """
@@ -95,6 +96,7 @@ def create_router(state: CoreState) -> APIRouter:
                 insert_index=body.insert_index,
                 was=was,
                 cuts_was=cuts_was,
+                work_was=body.work_was,
                 filling=state.gaps_being_filled(),
             )
             changed = op.revision != before_rev

@@ -512,8 +512,9 @@ export function PageSplitView({
             polygons: drafts.map((d) => d.polygon),
             cutIds: drafts.map((d) => d.cutId),
             was: saved.map((s) => ({ polygon: s.polygon, cutId: s.cutId })),
-            // What the question was asked about: the core refuses to take away steps or an order that are not in it.
+            // What the question was asked about: the core refuses to take away steps, an order or other work that are not in it.
             cutsWas: project.project.cuts.map((cut) => ({ id: cut.id, preprocess: cut.preprocess.map(toStepInput) })),
+            workWas: project.cutWork,
           },
         });
         answer = versionKey(page.id, pageDrafts(result.page));
