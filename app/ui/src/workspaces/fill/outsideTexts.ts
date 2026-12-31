@@ -153,6 +153,7 @@ function noteGap({ opening, revision }: ProjectView, gap: string, was: SavedProm
       const next = afterNewDraft(held ? offers : settled, fresh);
       return isUsers ? next : withNewestDraft(next, arrived);
     });
+    if (!isUsers) ui.noteNewestDraft(gap, field, arrived);
     if (field === "text" && !held) ui.setDraftMeta(gap, {});
   }
   if (changed.length === 0) return;

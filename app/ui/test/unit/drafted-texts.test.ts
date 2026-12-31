@@ -72,6 +72,14 @@ describe("what is offered beside a prompt field", () => {
     assert.deepEqual(draftLines({ text: "" }, "prompt.test@1", meta), {});
   });
 
+  test("a draft that Put back replaces is another text, also when it is not the one that replaced the user's (#84)", () => {
+    const second = { value: "drafted 2", by: "prompt.other@1", meta: {} };
+    const line = afterUse({ text: mine, draft }, second);
+    assert.deepEqual(line, { text: second, draft: second });
+    assert.equal(offersDraft(line!), true);
+    assert.deepEqual(afterNewDraft({ lines: [line!] }, undefined).lines, [], "the next draft ends it");
+  });
+
   test("typing over a text that came back ends its line, typing through the same words does not (#84)", () => {
     const line = { text: mine, draft };
     assert.deepEqual(afterTyping({ lines: [line] }, "typed", "typed over", false).lines, []);

@@ -1278,6 +1278,26 @@ for (const name of browserNames) {
       assert.equal(await offer.filter({ hasText: MINE }).count(), 0);
     });
 
+    test("after two drafts, Put back offers the second one as another text, until the next draft (#84)", LIMIT, async () => {
+      await start();
+      await prompt().fill(MINE);
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ text: MINE });
+      const offer = page.getByTestId("drafted-text");
+      const first = await (await draft())();
+      await savedAs({ text: first.text });
+      await page.getByTestId("prompt-plugin-select").selectOption("prompt.fake-template");
+      const second = await (await draft())();
+      assert.notEqual(second.text, first.text);
+      await savedAs({ text: second.text });
+      await offer.filter({ hasText: MINE }).getByRole("button", { name: "Put back" }).click();
+      await savedAs({ text: MINE, by: null });
+      await offer.filter({ hasText: second.text }).getByRole("button", { name: "Use this text" }).waitFor();
+      await draftFromOutside({ ...ASSISTANT, text: "the third draft" });
+      await offer.filter({ hasText: MINE }).getByRole("button", { name: "Put back" }).waitFor();
+      assert.equal(await offer.count(), 1, "the second draft is not kept as a replaced text");
+    });
+
     test("a Put back that Fill was left during is settled while Fill is not on screen (#89)", LIMIT, async () => {
       await offeredBeside(MINE);
       const offer = page.getByTestId("drafted-text");

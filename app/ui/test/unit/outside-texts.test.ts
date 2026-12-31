@@ -230,6 +230,35 @@ describe("a text saved from outside the page (point 21)", () => {
     assert.deepEqual(offered("text", "mine"), []);
   });
 
+  test("a dismissed text knows the newest text from outside too, so Undo and Put back offer that as another one (#84)", (t) => {
+    const { prompt } = page(t);
+    prompt({ ...MINE, text: "w1" });
+    const line = useUi.getState().offeredDrafts.get(GAP)?.text?.lines[0];
+    assert.ok(line);
+    useUi.getState().dismissOffer(GAP, "text", "w1", line);
+    prompt({ ...MINE, text: "w2" });
+    const [dismissed] = useUi.getState().dismissedOffers;
+    assert.ok(dismissed);
+    useUi.getState().undoDismissOffer(dismissed, "w2");
+    assert.deepEqual(offered("text", "w2"), ["-mine"]);
+    putBack(prompt, "mine", "w2");
+    assert.deepEqual(offered("text", "mine"), ["+w2"]);
+  });
+
+  test("a dismissed text of the user's that comes back from outside stays the user's (#84)", (t) => {
+    const { prompt } = page(t);
+    prompt({ ...MINE, text: "w1" });
+    const line = useUi.getState().offeredDrafts.get(GAP)?.text?.lines[0];
+    assert.ok(line);
+    useUi.getState().dismissOffer(GAP, "text", "w1", line);
+    prompt(MINE);
+    prompt({ ...MINE, text: "w2" });
+    const [dismissed] = useUi.getState().dismissedOffers;
+    assert.ok(dismissed);
+    useUi.getState().undoDismissOffer(dismissed, "w2");
+    assert.deepEqual(offered("text", "w2"), ["-mine"]);
+  });
+
   test("an older text of the user's knows it too, after an edit or typing in between", (t) => {
     const { prompt } = page(t);
     prompt({ ...MINE, text: "w1" });

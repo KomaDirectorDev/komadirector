@@ -159,9 +159,11 @@ const without = (lines: readonly FieldOffer[], value: string) => lines.filter(({
 /**
  * The line after its text went in over `replaced`, which it offers now. Over an empty field there is nothing to bring
  * back: a used draft leaves no line, and a text put back offers the draft again, unless that was an emptied field.
+ * An unchanged draft of a plugin is offered as such, also when it is not the one that `used` came with.
  */
 export function afterUse(used: FieldOffer, replaced: OfferText): FieldOffer | undefined {
   const { draft } = used;
+  if (replaced.value !== "" && replaced.value !== draft.value && isPluginDraft(replaced.by)) return { text: replaced, draft: replaced };
   if (replaced.value !== "") return { text: replaced.value === draft.value ? draft : replaced, draft };
   return offersDraft(used) || draft.value === "" ? undefined : { text: draft, draft };
 }
@@ -334,6 +336,15 @@ export function withNewestDraft(offers: FieldOffers, draft: OfferText): FieldOff
     ? { ...offers.use, outside: draft }
     : { ...offers.use, used: { ...offers.use.used, draft } });
   return { ...offers, ...(use && { use }), lines: offers.lines.map((line) => (offersDraft(line) ? line : { ...line, draft })) };
+}
+
+/** `withNewestDraft` for the dismissed texts of a field, so that one brought back knows the newest text from outside too. */
+export function dismissedWithNewestDraft(
+  all: readonly DismissedText[], gap: string, field: PromptField, draft: OfferText,
+): readonly DismissedText[] {
+  const own = dismissedIn(all, gap, field);
+  if (own.length === 0 || own.some(({ line }) => line.text.value === draft.value)) return all;
+  return all.map((one) => (own.includes(one) ? { ...one, line: { ...one.line, draft } } : one));
 }
 
 /** The offers by gap key with those of the gap's `field` changed; a gap with none is left out. */

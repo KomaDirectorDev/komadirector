@@ -1,7 +1,7 @@
 /** Local UI state that does not outlive the window: workspace, cut selection, Fill state, open drawer (Zustand). */
 import { create } from "zustand";
 import {
-  type DismissedText, type DraftMeta, type FieldOffer, type FieldOffers, type GapOffers, type PendingUse, type PromptField, belowAfterUse, dismissLine, startUse, undoDismiss, withDismissed, withOffers,
+  type DismissedText, type DraftMeta, type FieldOffer, type FieldOffers, type GapOffers, type OfferText, type PendingUse, type PromptField, belowAfterUse, dismissLine, dismissedWithNewestDraft, startUse, undoDismiss, withDismissed, withOffers,
 } from "../workspaces/fill/draftedTexts.ts";
 import type { DroppedInput } from "../workspaces/fill/droppedInputs.ts";
 import { type ShownGap, gapKey } from "../workspaces/fill/model.ts";
@@ -148,6 +148,8 @@ interface UiState {
   startOfferUse(gap: string, field: PromptField, use: PendingUse): void;
   /** Dismisses a line beside a field that holds `shown`. A replaced text can be brought back with `undoDismissOffer`. */
   dismissOffer(gap: string, field: PromptField, shown: string, line: FieldOffer): void;
+  /** Notes for the field's dismissed texts that `draft` arrived from outside. */
+  noteNewestDraft(gap: string, field: PromptField, draft: OfferText): void;
   /** Offers one of `dismissedOffers` again; `shown` is the text in its field. */
   undoDismissOffer(dismissed: DismissedText, shown: string): void;
   addDroppedInputs(inputs: readonly DroppedInput[]): void;
@@ -265,6 +267,7 @@ export const useUi = create<UiState>((set) => ({
     if (dismissedOffers !== s.dismissedOffers) console.info(`fill: a replaced text (${field}) was dismissed; Undo offers it again`);
     return { offeredDrafts, dismissedOffers };
   }),
+  noteNewestDraft: (gap, field, draft) => set((s) => ({ dismissedOffers: dismissedWithNewestDraft(s.dismissedOffers, gap, field, draft) })),
   undoDismissOffer: (dismissed, shown) => set((s) => {
     if (!s.dismissedOffers.includes(dismissed)) return {};
     const { gap, field } = dismissed;
