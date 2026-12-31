@@ -249,8 +249,9 @@ Both apply the same rules and are tested with the same cases (`core/tests/fixtur
      - a process plugin's manifest credentials, registered before each of its processes starts, against
        the final launch environment:
        - with `secretEnv`: the value of every listed name, whether set in `env` or inherited from the core's
-         environment, and of every `env` name that looks like a secret. Short values count too. Other `env` values
-         (`MODE=fast`, `STATUS=starting`) are ordinary, whatever their length, and are not registered. A listed name
+         environment, and of every `env` name that looks like a secret. Short values count too. When the list is
+         empty or has a name of the author's own, other `env` values (`MODE=fast`, `STATUS=starting`) are ordinary,
+         whatever their length, and are not registered. A listed name
          that resolves to no value is registered itself (a value pasted where a name belongs), except the names in
          `SECRET_ENV`: a message must be able to say that `GEMINI_API_KEY` is not set;
        - without `secretEnv` (manifests written before it), or with only names of `SECRET_ENV` in it (listed to let
