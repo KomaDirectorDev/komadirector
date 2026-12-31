@@ -1452,6 +1452,21 @@ for (const name of browserNames) {
       assert.equal(await offer.count(), 1, "the draft from before is still offered");
     });
 
+    test("a long word without spaces wraps in an offered text (#84)", LIMIT, async () => {
+      await start();
+      const word = "longword".repeat(40);
+      await prompt().fill(word);
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ text: word });
+      await draftFromOutside();
+      const line = page.getByTestId("drafted-text").filter({ hasText: word });
+      await line.waitFor();
+      const [row, panel] = await Promise.all([line.boundingBox(), page.getByTestId("fill-inspector").boundingBox()]);
+      assert.ok(row && panel);
+      assert.ok(row.x + row.width <= panel.x + panel.width, `the row ends at ${row.x + row.width}, the panel at ${panel.x + panel.width}`);
+      assert.equal(await line.evaluate((el) => el.scrollWidth <= el.clientWidth), true, "the text is as wide as its row");
+    });
+
     test("a Put back that Fill was left during is settled while Fill is not on screen (#89)", LIMIT, async () => {
       await offeredBeside(MINE);
       const offer = page.getByTestId("drafted-text");

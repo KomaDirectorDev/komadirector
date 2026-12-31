@@ -437,6 +437,7 @@ button.mini {
 
 .meta-line {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: var(--text-sm);
 }
 
