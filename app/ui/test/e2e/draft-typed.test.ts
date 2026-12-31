@@ -1298,6 +1298,128 @@ for (const name of browserNames) {
       assert.equal(await offer.count(), 1, "the second draft is not kept as a replaced text");
     });
 
+    /** Presses Draft prompt for the gap on screen while the queue is paused; answers the id of its job. */
+    const queueDraft = async (known: readonly string[] = []) => {
+      await page.getByTestId("draft-prompt").and(page.locator(":enabled")).click();
+      await page.getByTestId("draft-prompt").filter({ hasText: "Drafting…" }).waitFor();
+      return until("the draft's job is queued", async () => (await jobs()).find((job) => job.state === "queued" && !known.includes(job.id))?.id);
+    };
+    const draftedBy = (id: string) => until("the draft's job ended", async () => {
+      const data = (await jobs()).find((job) => job.id === id && job.state === "succeeded")?.data;
+      return data && String(data.prompt);
+    });
+
+    test("drafts asked for in two gaps both go in (#84)", LIMIT, async () => {
+      await start();
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ text: "saved before" });
+      await call(env.client.api.POST("/jobs/pause"));
+      const first = await queueDraft();
+      await showGap("c002->c003");
+      await page.getByTestId("draft-prompt").filter({ hasText: "Draft prompt" }).waitFor();
+      const second = await queueDraft([first]);
+      await showGap("c001->c002");
+      await page.getByTestId("draft-prompt").filter({ hasText: "Drafting…" }).waitFor();
+      await call(env.client.api.POST("/jobs/resume"));
+      const texts = [await draftedBy(first), await draftedBy(second)];
+      await savedAs({ text: texts[0]! });
+      await boxHolds(texts[0]!);
+      await page.getByTestId("drafted-text").filter({ hasText: "saved before" }).getByRole("button", { name: "Put back" }).waitFor();
+      await showGap("c002->c003");
+      await boxHolds(texts[1]!);
+      await page.getByTestId("draft-prompt").filter({ hasText: "Draft prompt" }).waitFor();
+    });
+
+    /** The first gap of an untitled project, which Save as can copy, with both texts saved. */
+    const startUntitled = async () => {
+      await start();
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ text: "saved before", negative: "not wanted before" });
+      const { project, folder } = await call(env.client.api.GET("/project"));
+      const files = project.cuts.map(({ src }) => path.join(folder, src));
+      await call(env.client.api.POST("/project/untitled"));
+      await call(env.client.api.POST("/cuts/import", { body: { files } }));
+      const { project: { cuts }, folder: untitled } = await call(env.client.api.GET("/project"));
+      const [a, b] = cuts.map(({ id }) => id);
+      await page.getByTestId("project-name").filter({ hasNotText: path.basename(folder) }).waitFor();
+      const showFirstGap = async () => {
+        await page.getByTestId("workspace-fill").click();
+        await settleShownGap(env, page);
+        await showGap(`${a}->${b}`);
+        await settleShownGap(env, page);
+        if (!(await prompt().isVisible())) await page.getByTestId("fill-advanced-toggle").click();
+      };
+      await showFirstGap();
+      await prompt().fill("saved before");
+      await page.getByTestId("fill-advanced-toggle").focus();
+      const ownPrompt = async () => (await call(env.client.api.GET("/project"))).project.gaps.find((gap) => gap.after === a && gap.before === b)?.prompt;
+      await until("the text is saved", async () => (await ownPrompt())?.text === "saved before" || undefined);
+      let copies = 0;
+      const saveAs = async () => {
+        const target = path.join(env.work, `draft-copy-${Date.now()}-${(copies += 1)}`);
+        await call(env.client.api.POST("/project/save-as", { body: { folder: untitled, target } }));
+        await page.getByTestId("project-name").filter({ hasText: path.basename(target) }).waitFor();
+      };
+      return { ownPrompt, saveAs, showFirstGap };
+    };
+
+    test("a draft whose job ended goes in, also when Save as comes before the page has its result (#84)", LIMIT, async () => {
+      const { ownPrompt, saveAs, showFirstGap } = await startUntitled();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      let id = "";
+      // The page learns of the end from the event stream or by reading the job. The route is there for a loaded page only.
+      await page.routeWebSocket(/\/events/, (socket) => {
+        socket.connectToServer().onMessage((message) => {
+          if (id && String(message).includes(id)) void gate.then(() => socket.send(message));
+          else socket.send(message);
+        });
+      });
+      await page.reload();
+      await showFirstGap();
+      await call(env.client.api.POST("/jobs/pause"));
+      id = await queueDraft();
+      await page.route(`**/jobs/${id}`, async (route) => {
+        await gate;
+        await route.continue();
+      });
+      let text: string;
+      try {
+        await call(env.client.api.POST("/jobs/resume"));
+        text = await draftedBy(id);
+        // The core refuses Save as while a job is queued or running.
+        await saveAs();
+        await page.getByTestId("draft-prompt").filter({ hasText: "Drafting…" }).waitFor();
+      } finally {
+        await unrouteAndWait(page, release);
+      }
+      await boxHolds(text);
+      await until("the draft is saved", async () => (await ownPrompt())?.text === text || undefined);
+      await page.getByTestId("drafted-text").filter({ hasText: "saved before" }).getByRole("button", { name: "Put back" }).waitFor();
+      await page.getByTestId("draft-prompt").filter({ hasText: "Draft prompt" }).waitFor();
+    });
+
+    test("the part of a draft that does not go in is offered, also after Save as during its save (#84)", LIMIT, async () => {
+      const { saveAs } = await startUntitled();
+      await call(env.client.api.POST("/jobs/pause"));
+      const id = await queueDraft();
+      await prompt().fill(MINE);
+      const release = await hold();
+      try {
+        const saving = page.waitForRequest((request) => request.method() === "PUT" && request.postDataJSON()?.negative !== undefined);
+        saving.catch(() => undefined); // awaited below, unless a step before fails
+        await call(env.client.api.POST("/jobs/resume"));
+        const text = await draftedBy(id);
+        await saving;
+        await saveAs();
+        release();
+        await page.getByTestId("drafted-text").filter({ hasText: text }).getByRole("button", { name: "Use this text" }).waitFor();
+      } finally {
+        await unrouteAndWait(page, release);
+      }
+      assert.equal(await prompt().inputValue(), MINE);
+    });
+
     test("a Put back that Fill was left during is settled while Fill is not on screen (#89)", LIMIT, async () => {
       await offeredBeside(MINE);
       const offer = page.getByTestId("drafted-text");

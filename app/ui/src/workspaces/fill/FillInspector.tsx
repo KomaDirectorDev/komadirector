@@ -94,14 +94,12 @@ export function FillInspector({
   const projectNow = useProjectNow();
 
   const mountedRef = useRef(true);
-  const activeFolderRef = useRef(projectFolder);
-  const draftAbortRef = useRef<AbortController | null>(null);
+  /** Ends the waits for drafts, one per gap, when Fill or this opening of the project is left. Save as keeps both. */
+  const draftAborts = useRef(new Set<AbortController>());
   useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      draftAbortRef.current?.abort();
-      draftAbortRef.current = null;
     };
   }, []);
 
@@ -180,10 +178,10 @@ export function FillInspector({
   const savedPrompt = pair.gap?.prompt.text ?? "";
   const savedBy = pair.gap?.prompt.by ?? null;
 
-  const [draftingTarget, setDraftingTarget] = useState<{ folder: string; key: string } | null>(null);
+  /** The gaps of this opening whose prompt is being drafted, by key. */
+  const [draftingGaps, setDraftingGaps] = useState<ReadonlySet<string>>(new Set());
   // A prompt being drafted is a running job, not something typed: only the updater asks about it.
-  // A Save as ends the drafting with the folder it was for.
-  usePluginWork(draftingTarget !== null && draftingTarget.folder === projectFolder ? gapEnds(draftingTarget.key) : []);
+  usePluginWork([...draftingGaps].flatMap(gapEnds));
   // An intent whose gap is gone has nothing to be saved to: the user is told and gets its text to copy. One being
   // saved waits for the end of that.
   useEffect(() => {
@@ -261,12 +259,13 @@ export function FillInspector({
   const negativeFieldRef = useRef<HTMLInputElement | null>(null);
 
   useLayoutEffect(() => {
-    activeFolderRef.current = projectFolder;
+    const aborts = draftAborts.current;
     return () => {
-      draftAbortRef.current?.abort();
-      draftAbortRef.current = null;
+      for (const controller of aborts) controller.abort();
+      aborts.clear();
+      setDraftingGaps(new Set());
     };
-  }, [projectFolder]);
+  }, [opening]);
 
   const promptPlugin = useMemo(() => {
     const chosen = promptPlugins.find((p) => p.id === selectedPromptId);
@@ -570,14 +569,12 @@ export function FillInspector({
     const targetAfter = pair.after.id;
     const targetBefore = pair.before.id;
     const targetKey = pair.key;
-    const startedFolder = projectFolder;
     // The draft may replace only these: what is typed or saved while the job runs stays.
     const started = prompts.textsNow(pair);
-    draftAbortRef.current?.abort();
     const controller = new AbortController();
-    draftAbortRef.current = controller;
+    draftAborts.current.add(controller);
     setActionError(null);
-    setDraftingTarget({ folder: startedFolder, key: targetKey });
+    setDraftingGaps((now) => new Set(now).add(targetKey));
     try {
       const submitted = await gapActions.submitJob.mutateAsync({
         opening,
@@ -592,9 +589,7 @@ export function FillInspector({
         useCache: true,
       });
       const finished = await waitForPrompt(submitted.id, controller.signal);
-      if (!mountedRef.current || activeFolderRef.current !== startedFolder || controller.signal.aborted) {
-        return;
-      }
+      if (controller.signal.aborted) return;
       if (finished.state !== "succeeded") {
         setActionError(finished.error ?? `Prompt job ${finished.state}`);
         return;
@@ -657,9 +652,7 @@ export function FillInspector({
         for (const field of startedUses) changeOffers(targetKey, field, (now) => endUse(now, write, false, prompts.textsNow(pair)[field]));
       }
 
-      if (!mountedRef.current || activeFolderRef.current !== startedFolder || controller.signal.aborted) {
-        return;
-      }
+      if (controller.signal.aborted) return;
       // Without a write there was no answer either: then every old draft ends here.
       endOldDrafts(PROMPT_FIELDS.filter((field) => offer[field] || (!failed && offer[field] !== undefined) || !hasTexts(written)), offer);
       if (failed) {
@@ -670,16 +663,11 @@ export function FillInspector({
       if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         return;
       }
-      if (mountedRef.current && activeFolderRef.current === startedFolder) {
-        setActionError(err instanceof Error ? err.message : String(err));
-      }
+      setActionError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (draftAbortRef.current === controller) {
-        draftAbortRef.current = null;
-      }
-      if (mountedRef.current && activeFolderRef.current === startedFolder) {
-        setDraftingTarget((cur) => (cur && cur.folder === startedFolder && cur.key === targetKey ? null : cur));
-      }
+      draftAborts.current.delete(controller);
+      // Once it is aborted, the gaps being drafted are those of another opening.
+      if (!controller.signal.aborted) setDraftingGaps((now) => new Set([...now].filter((key) => key !== targetKey)));
     }
   };
 
@@ -916,7 +904,7 @@ export function FillInspector({
   };
 
   const runsNewestFirst = useMemo(() => [...(pair.gap?.runs ?? [])].reverse(), [pair.gap]);
-  const drafting = draftingTarget !== null && draftingTarget.folder === projectFolder && draftingTarget.key === pair.key;
+  const drafting = draftingGaps.has(pair.key);
   const submitting = gapActions.submitJob.isPending || gapActions.setIntent.isPending || validateSettings.isPending;
 
   const refusals = prompts.refusals(pair);
