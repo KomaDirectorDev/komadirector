@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 
 from .. import logs
 from ..fileio import replace_file
-from . import wire
+from . import process_tree, wire
 from .contract import (
     ASK_THE_AUTHOR,
     DEFAULT_RESOURCE,
@@ -763,15 +763,7 @@ class ProcessPlugin(ExternalPlugin):
             return self._proc
         command = self._command()
         try:
-            proc = subprocess.Popen(
-                command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=self.folder,
-                env=self._environment(),
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # no console window on Windows
-            )
+            proc = process_tree.start(command, cwd=self.folder, env=self._environment(), name=self.id)
         except OSError as e:
             raise PluginUnavailableError(f"cannot start the plugin process ({command[0]}): {e}") from None
         pending: dict[int, queue.Queue[Any]] = {}
@@ -1020,6 +1012,8 @@ class ProcessPlugin(ExternalPlugin):
     def _end(self, *procs: subprocess.Popen[bytes]) -> None:
         """Tell detached processes to exit and wait for them; one that does not within 5 s is killed.
 
+        What a process started and left behind ends with it, whichever way it ended (`process_tree.py`).
+
         Two threads can end the same process (`close` while a restart waits for it): the first tells
         it, both wait. It stays in `_old` until it has exited, so `close` can always find it.
         """
@@ -1078,9 +1072,10 @@ class ProcessPlugin(ExternalPlugin):
                 log.debug("plugin %s: started again during close; manifest credentials kept", self.id)
                 return
             if alive:
-                # Something still holds a pipe of an earlier process open (a grandchild): keep
-                # redacting rather than log a credential it prints. The values stay registered until
-                # the plugin is closed again with no reader left, or the core exits.
+                # Something still holds a pipe of an earlier process open (a program that left the
+                # plugin's tree): keep redacting rather than log a credential it prints. The values
+                # stay registered until the plugin is closed again with no reader left, or the core
+                # exits.
                 log.warning(
                     "plugin %s: %d output reader(s) still running after close; manifest credentials kept",
                     self.id,
@@ -1156,6 +1151,9 @@ class ProcessPlugin(ExternalPlugin):
                     try:
                         reply = call.replies.get(timeout=0.05)
                     except queue.Empty:
+                        # A program the plugin started can hold its output open: then the end of the output
+                        # tells of a crash only once `poll` has noticed it and ended that program.
+                        call.proc.poll()
                         continue
                     reply = self._check(call, reply, "during the run")
                     if reply.get("event") == "progress":

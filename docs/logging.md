@@ -265,9 +265,9 @@ Both apply the same rules and are tested with the same cases (`core/tests/fixtur
        On Windows environment names ignore case: the launch environment holds each name once, upper case, and
        `secretEnv` names match whatever their case. Elsewhere names keep their case. The values are released when
        the plugin is closed (unloaded, reloaded, or the core stops), decided under its start lock: only when no
-       process of it runs and every output reader of every process it started has ended (a grandchild holding a
-       pipe keeps them registered). It registers them again when it starts on next use. A value also registered by
-       another source stays registered when the plugin releases it.
+       process of it runs and every output reader of every process it started has ended (a program that
+       left the plugin's process tree and holds a pipe keeps them registered). It registers them again when it
+       starts on next use. A value also registered by another source stays registered when the plugin releases it.
    - In the shell:
      - the same environment variables;
      - every value in the encrypted secret store, registered each time the store is read for a hand-over;

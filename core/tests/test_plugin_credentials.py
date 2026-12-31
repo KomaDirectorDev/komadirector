@@ -190,7 +190,9 @@ class Plugin:
             "print('late', os.environ['HOLDER_AUTH'], file=sys.stderr)"
         )
         dn = subprocess.DEVNULL
-        subprocess.Popen([sys.executable, "-c", code], stdin=dn, stdout=dn, stderr=sys.stderr)
+        # It leaves the plugin's tree, else it would end with the plugin (Windows: and its console).
+        leave = {"creationflags": 0x09000000} if sys.platform == "win32" else {"start_new_session": True}
+        subprocess.Popen([sys.executable, "-c", code], stdin=dn, stdout=dn, stderr=sys.stderr, **leave)
         os._exit(3)
 
 PLUGINS = [Plugin]
