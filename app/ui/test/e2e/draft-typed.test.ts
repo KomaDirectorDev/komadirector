@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import type { Browser, Page } from "playwright-core";
+import type { Browser, Page, Route } from "playwright-core";
 import { BROWSERS, type Env, browserNames, fetchRoute, openUi, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
 
 /** Each test has this long: one that waits for something that never comes fails instead of holding the run. */
@@ -1144,6 +1144,33 @@ for (const name of browserNames) {
       await draftFromOutside({ ...ASSISTANT, text: "arrived after it" });
       await offer.filter({ hasText: "just arrived" }).getByRole("button", { name: "Put back" }).waitFor();
       await offer.filter({ hasText: MINE }).getByRole("button", { name: "Put back" }).waitFor();
+    });
+
+    test("an earlier draft is not taken for the user's text after a refused Put back of the negative prompt (#84)", LIMIT, async () => {
+      await start();
+      await negative().fill(MINE_NOT);
+      await page.getByTestId("fill-advanced-toggle").focus();
+      await savedAs({ text: "saved before", negative: MINE_NOT });
+      const lines = page.getByTestId("drafted-negative");
+      const putBack = lines.filter({ hasText: MINE_NOT }).getByRole("button", { name: "Put back" });
+      for (const n of [1, 2]) {
+        await draftFromOutside({ ...ASSISTANT, negative: `not wanted in draft ${n}` });
+        await until("the draft is shown", async () => (await negative().inputValue()) === `not wanted in draft ${n}` || undefined);
+      }
+      const refuse = (route: Route) => route.fulfill({ status: 422, contentType: "application/json", body: JSON.stringify({ detail: "disk full" }) });
+      await page.route("**/gaps/*/*/prompt", refuse);
+      try {
+        await putBack.click();
+        await page.getByTestId("inspector-error").waitFor();
+      } finally {
+        await page.unroute("**/gaps/*/*/prompt", refuse);
+      }
+      assert.equal(await negative().inputValue(), "not wanted in draft 2");
+      const finish = await draft();
+      const drafted = await finish();
+      await savedAs({ negative: drafted.negative });
+      await putBack.waitFor();
+      assert.equal(await lines.count(), 1, "draft 2 is not offered as a replaced text");
     });
 
     test("a Put back that Fill was left during is settled while Fill is not on screen (#89)", LIMIT, async () => {

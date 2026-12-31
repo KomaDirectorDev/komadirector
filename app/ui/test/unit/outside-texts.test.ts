@@ -44,14 +44,15 @@ let revision = 0;
 
 /**
  * The page's project cache with Fill's store. `show` is a version of the project that arrives; it names the last write
- * of each prompt field, as the core does: `own` when that write brought it, else nobody.
+ * of each prompt field, as the core does: `own` when that write brought it, else nobody. `outside` says who wrote which
+ * fields when the texts do not tell: the same words again, or a negative prompt alone.
  */
-function page(t: { after: (fn: () => void) => void }, first: View | null = view([record(GAP, MINE)])) {
+function page(t: { after: (fn: () => void) => void }, first: View | null = view([record(GAP, MINE)]), firstBy?: string) {
   const queries = new QueryClient();
   const core = "launch-test" as CoreKey;
   let named: Record<string, ProjectView["promptWrites"][number]> = {};
   let texts: Record<string, string> = {};
-  const show = (now: View | null, own?: SentWrite) => {
+  const show = (now: View | null, own?: SentWrite, outside?: { fields: readonly PromptField[]; by: string | null }) => {
     revision += 1;
     const next: Record<string, string> = {};
     const walk = (gaps: readonly unknown[]) => {
@@ -60,8 +61,9 @@ function page(t: { after: (fn: () => void) => void }, first: View | null = view(
           const key = `${field} ${after}->${before}`;
           next[key] = prompt[field];
           const byOwn = own?.gap === `${after}->${before}` && own.texts[field] !== undefined;
-          if (byOwn || (texts[key] ?? "") !== prompt[field]) {
-            named[key] = { after, before, field, writeId: byOwn ? own.id : null, by: byOwn ? own.by : prompt.by, revision };
+          const said = `${after}->${before}` === GAP && outside?.fields.includes(field) ? outside : undefined;
+          if (byOwn || said || (texts[key] ?? "") !== prompt[field]) {
+            named[key] = { after, before, field, writeId: byOwn ? own.id : null, by: byOwn ? own.by : (said ?? prompt).by, revision };
           }
         }
         walk(children);
@@ -73,11 +75,19 @@ function page(t: { after: (fn: () => void) => void }, first: View | null = view(
       opening: now.opening, revision, promptWrites: Object.values(named), project: { gaps: now.gaps, cuts: ["a", "b", "c"].map((id) => ({ id })) },
     });
   };
-  if (first) show(first);
-  named = {}; // The first version the page gets can name writes too; nothing is known of them.
+  if (first) {
+    show(first);
+    // Only with `firstBy` were its texts written in this opening, by that one.
+    named = firstBy === undefined ? {} : Object.fromEntries(Object.entries(named).map(([key, write]) => [key, { ...write, by: firstBy }]));
+    const cached = queries.getQueryData<ProjectView>(keys.project(core));
+    queries.setQueryData(keys.project(core), { ...cached, promptWrites: Object.values(named) });
+  }
   t.after(watchOutsideTexts(queries, core));
   t.after(() => queries.clear());
-  return { show, prompt: (now: Prompt, own?: { write: SentWrite }) => show(view([record(GAP, now)]), own?.write) };
+  return {
+    show,
+    prompt: (now: Prompt, own?: { write: SentWrite }, outside?: Parameters<typeof show>[2]) => show(view([record(GAP, now)]), own?.write, outside),
+  };
 }
 
 /** What is offered beside the field while it holds `shown`: `+` a draft, `-` a replaced text. */
@@ -85,6 +95,8 @@ const offered = (field: PromptField, shown: string, gap = GAP): string[] => {
   const offers = useUi.getState().offeredDrafts.get(gap)?.[field];
   return offers ? linesNow(offers, shown).filter(({ text }) => text.value !== shown).map((line) => `${offersDraft(line) ? "+" : "-"}${line.text.value}`) : [];
 };
+/** Whom the page knows as the writer of the field's text, as Fill asks it before a draft goes in. */
+const writer = (field: PromptField) => promptWritesOf("one").writer(GAP, field, revision);
 const nothing = () => assert.equal(useUi.getState().offeredDrafts.size, 0);
 
 describe("a text saved from outside the page (point 21)", () => {
@@ -96,7 +108,7 @@ describe("a text saved from outside the page (point 21)", () => {
   test("offers both texts of the user, also when Fill is not on screen", (t) => {
     page(t).prompt(DRAFT);
     for (const field of PROMPT_FIELDS) assert.deepEqual(offered(field, DRAFT[field]), [`-${MINE[field]}`]);
-    assert.deepEqual(useUi.getState().draftedNegative.get(GAP), { value: "not drafted", by: BY }, "Fill's next draft knows it for a draft");
+    assert.equal(writer("negative"), BY, "Fill's next draft knows it for a draft");
   });
 
   test("judges the two fields apart, and a draft without a negative prompt leaves that one alone", (t) => {
@@ -122,19 +134,33 @@ describe("a text saved from outside the page (point 21)", () => {
     assert.equal(useUi.getState().offeredDrafts.get(GAP)?.text?.lines[0]?.text.by, "inbetween_plan:vlm");
   });
 
-  test("offers the user's negative prompt when the draft changes that one alone, and does not take the new one for a sure draft", (t) => {
+  test("a negative prompt that changes alone goes by who wrote it, not by who wrote the prompt beside it", (t) => {
     const { prompt } = page(t, view([record(GAP, { ...DRAFT, negative: "not mine" })]));
-    prompt(DRAFT);
+    prompt({ ...DRAFT, negative: "not written" }, undefined, { fields: ["negative"], by: null });
     assert.deepEqual(offered("text", "drafted"), []);
+    assert.deepEqual(offered("negative", "not written"), ["-not mine"]);
+    assert.equal(writer("negative"), null);
+    prompt(DRAFT, undefined, { fields: ["negative"], by: BY });
     assert.deepEqual(offered("negative", "not drafted"), ["-not mine"]);
-    assert.equal(useUi.getState().draftedNegative.get(GAP), undefined);
+    assert.equal(writer("negative"), BY);
+    assert.equal(promptWritesOf("one").writer(GAP, "negative", revision - 1), null, "not known for a version from before it");
+  });
+
+  test("the first version says who wrote a negative prompt in this opening; without that Put back is offered", (t) => {
+    const first = view([record(GAP, DRAFT)]);
+    page(t, first, BY).prompt({ ...DRAFT, negative: "not written" });
+    nothing();
+    useUi.getState().resetProjectState();
+    promptWritesOf("none");
+    page(t, first).prompt({ ...DRAFT, negative: "not written" });
+    assert.deepEqual(offered("negative", "not written"), ["-not drafted"]);
   });
 
   test("offers the user's texts when the assistant writes a prompt itself or another client saves one", (t) => {
     page(t).prompt({ text: "written", negative: "not written", by: null });
     assert.deepEqual(offered("text", "written"), ["-mine"]);
     assert.deepEqual(offered("negative", "not written"), ["-not mine"]);
-    assert.equal(useUi.getState().draftedNegative.get(GAP), undefined);
+    assert.equal(writer("negative"), null);
   });
 
   test("over an empty field or an unchanged earlier draft a written text offers nothing", (t) => {
@@ -428,7 +454,7 @@ for (const field of PROMPT_FIELDS) {
       let shown = "mine";
       const outside = (value: string, by: string | null = null) => {
         shown = value;
-        prompt(of(value, by));
+        prompt(of(value, by), undefined, { fields: [field], by });
       };
       const arrive = ({ write }: { write: SentWrite }) => {
         shown = write.texts[field] ?? "";
@@ -517,8 +543,7 @@ for (const field of PROMPT_FIELDS) {
       assert.deepEqual(lines(), ["+mine"]);
     });
 
-    // The writer of a negative prompt is not known by the write yet.
-    if (field === "text") test("words that just arrived are the user's once the user saves the same", (t) => {
+    test("words that just arrived are the user's once the user saves the same", (t) => {
       const { outside, save, lines } = setup(t);
       outside("written", BY);
       save("written");
@@ -533,6 +558,34 @@ for (const field of PROMPT_FIELDS) {
       outside("mine");
       outside("written 2");
       assert.deepEqual(lines(), ["-mine"]);
+    });
+
+    test("words of the user's stay the user's when a plugin writes the same over them", (t) => {
+      const { outside, lines } = setup(t);
+      outside("mine", BY);
+      nothing();
+      outside("drafted", BY);
+      assert.deepEqual(lines(), ["-mine"]);
+    });
+
+    test("words typed and not saved yet stay the user's when a plugin saves the same", (t) => {
+      const { outside, lines } = setup(t);
+      const end = showTypedFields("one", (_gap, of) => (of === field ? "typed" : undefined));
+      outside("typed", BY);
+      end();
+      outside("drafted", BY);
+      assert.deepEqual(lines(), ["-typed"]);
+    });
+
+    test("an older save that lands on the same words from outside makes them the user's", (t) => {
+      const { outside, arrive, save, lines } = setup(t);
+      const older = ownWrite({ [field]: "older" });
+      older.end("lost");
+      save("newer");
+      outside("older", BY);
+      arrive(older);
+      outside("written");
+      assert.deepEqual(new Set(lines()), new Set(["-older", "-newer"]));
     });
 
     test("a text from outside that equals a refused draft hides nothing", (t) => {

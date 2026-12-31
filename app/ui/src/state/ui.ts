@@ -21,11 +21,6 @@ export interface SettingsRequest {
 }
 /** How the Fill workspace compares a candidate with cuts A and B. */
 export type CompareMode = "side-by-side" | "flip" | "onion";
-/** A negative prompt drafted by a plugin in this opening: `project.json` stores no `by` for it. */
-export interface DraftedNegative {
-  value: string;
-  by: string;
-}
 /**
  * The Export panel's last render and where its video was saved. Kept here, not in the panel, so
  * progress, Cancel, "Save video as…" and "Show in folder" survive a trip to another workspace.
@@ -102,8 +97,6 @@ interface UiState {
   keptCandidates: ReadonlySet<string>;
   compareMode: CompareMode;
   draftMetadata: ReadonlyMap<string, DraftMeta>;
-  /** Negative prompts written by a prompt plugin in this opening, by gap key: `project.json` stores no `by` for them. */
-  draftedNegative: ReadonlyMap<string, DraftedNegative>;
   /** Drafted and replaced texts beside the prompt fields, by gap key, until dismissed or typed over; a new draft of the gap ends old drafts. */
   offeredDrafts: ReadonlyMap<string, GapOffers>;
   /** Dismissed replaced texts, newest first, which Undo brings back while their gap is on screen. */
@@ -149,8 +142,6 @@ interface UiState {
    */
   resetProjectState(): void;
   setDraftMeta(gap: string, meta: DraftMeta): void;
-  /** Records or clears the plugin that drafted a gap's negative prompt in this opening. */
-  setDraftedNegative(gap: string, entry: DraftedNegative | null): void;
   /** Changes what is offered beside one of the gap's prompt fields. */
   changeOffers(gap: string, field: PromptField, change: (offers: FieldOffers) => FieldOffers): void;
   /** Notes that the text of a line is about to be written into the field; dismissed texts keep their places. */
@@ -188,7 +179,6 @@ export const useUi = create<UiState>((set) => ({
   keptCandidates: new Set(),
   compareMode: "side-by-side",
   draftMetadata: new Map(),
-  draftedNegative: new Map(),
   offeredDrafts: new Map(),
   dismissedOffers: [],
   droppedInputs: [],
@@ -254,7 +244,6 @@ export const useUi = create<UiState>((set) => ({
       // Interim until stars are project data.
       keptCandidates: new Set(),
       draftMetadata: new Map(),
-      draftedNegative: new Map(),
       offeredDrafts: new Map(),
       dismissedOffers: [],
       droppedInputs: [],
@@ -263,15 +252,6 @@ export const useUi = create<UiState>((set) => ({
     };
   }),
   setDraftMeta: (gap, meta) => set((s) => ({ draftMetadata: new Map(s.draftMetadata).set(gap, meta) })),
-  setDraftedNegative: (gap, entry) => set((s) => {
-    const prev = s.draftedNegative.get(gap);
-    if (entry === null && !prev) return {};
-    if (entry !== null && prev && prev.value === entry.value && prev.by === entry.by) return {};
-    const next = new Map(s.draftedNegative);
-    if (entry) next.set(gap, entry);
-    else next.delete(gap);
-    return { draftedNegative: next };
-  }),
   changeOffers: (gap, field, change) => set((s) => ({ offeredDrafts: withOffers(s.offeredDrafts, gap, field, change) })),
   startOfferUse: (gap, field, use) => set((s) => ({
     offeredDrafts: withOffers(s.offeredDrafts, gap, field, (offers) => startUse(offers, use)),

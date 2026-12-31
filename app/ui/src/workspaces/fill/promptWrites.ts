@@ -72,6 +72,8 @@ export class PromptWrites {
   readonly #sent = new Map<string, OpenWrite>();
   /** By field and gap: the newest write that is in. */
   readonly #newestIn = new Map<string, number>();
+  /** By field and gap: who wrote the text that is in the project, and since which revision that holds. */
+  readonly #writers = new Map<string, { by: string | null; revision: number }>();
   #count = 0;
 
   /** The last write asked for in the gap's field that is not over yet. */
@@ -169,6 +171,20 @@ export class PromptWrites {
   /** The newest write to the gap's field that is on its way: it can still go in after what the project has now. */
   onItsWay(gap: string, field: PromptField): SentWrite | undefined {
     return [...this.#sent.values()].findLast((write) => write.state === "sent" && write.gap === gap && write.texts[field] !== undefined);
+  }
+
+  /** Notes who wrote the text that the gap's field has in version `revision`; null is the user or not known. */
+  noteWriter(gap: string, field: PromptField, by: string | null, revision: number): void {
+    this.#writers.set(keyOf(gap, field), { by, revision });
+  }
+
+  /**
+   * Who wrote the text of the gap's field in version `revision`: undefined when no write of it was seen in this opening,
+   * null for the user, or when it is not known, also because the text was written after that version.
+   */
+  writer(gap: string, field: PromptField, revision: number): string | null | undefined {
+    const noted = this.#writers.get(keyOf(gap, field));
+    return noted && (noted.revision <= revision ? noted.by : null);
   }
 
   /** A version of `revision` was looked at: no later one names a write from before it for the first time. */

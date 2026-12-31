@@ -9,10 +9,10 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { Scoped } from "../../core/projectScope.ts";
 import { LEAVE_TIMEOUT_MS } from "../../frame/leaving.ts";
-import { type ProjectView, useGapActions, useOpeningNow, useShownOpening } from "../../core/queries.ts";
+import { type ProjectView, useGapActions, useShownOpening } from "../../core/queries.ts";
 import { type FieldDraft, draftSaved, isUnsaved, stillToSave, typedValue } from "../../state/fieldDraft.ts";
 import { trackProjectEdit, useProjectDraft } from "../../state/projectDrafts.ts";
-import { type DraftedNegative, useUi } from "../../state/ui.ts";
+import { useUi } from "../../state/ui.ts";
 import {
   type AnsweredDraft, type DraftedTexts, PROMPT_FIELDS, type PromptField, type PromptTexts, type SortedDraft, afterTyping, hasTexts, sortAnswered, sortDraft,
 } from "./draftedTexts.ts";
@@ -105,7 +105,6 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
   const { setPrompt } = useGapActions();
   // A change names the opening rendered when the user acted.
   const opening = useShownOpening();
-  const openingNow = useOpeningNow();
   /** Typed texts by field and gap. A draft outlives its request (`fieldDraft.ts`), so typing during a save is kept. */
   const [drafts, setDrafts] = useState<Drafts>({});
   /**
@@ -138,18 +137,15 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
     const now = (field: PromptField) => typedValue(latest.current[keyOf(own, field)], drawn.current.version) ?? savedValue(own, field);
     return { text: now("text"), negative: now("negative") };
   };
-  /** Who wrote `value` in `field`: a plugin ref if it is an unchanged draft, or null for the user or when unknown. */
-  const writerOf = (target: GapPair, field: PromptField, value: string): string | null => {
-    if (isUnsaved(latest.current[keyOf(target, field)])) return null;
-    if (field === "text") {
-      const saved = (drawn.current.allGaps.find((gap) => gap.key === target.key) ?? target).gap?.prompt;
-      return saved?.text === value ? saved.by : null;
-    }
-    const recorded = useUi.getState().draftedNegative.get(target.key);
-    return recorded && recorded.value === value ? recorded.by : null;
-  };
   /** The writes of this opening, also those of an earlier visit to Fill: the core gets them in the order asked. */
   const writes = useMemo(() => promptWritesOf(opening), [opening]);
+  /** Who wrote the text that `field` shows: a plugin ref if it is an unchanged draft, or null for the user or when unknown. */
+  const writerOf = (target: GapPair, field: PromptField): string | null => {
+    if (isUnsaved(latest.current[keyOf(target, field)])) return null;
+    const noted = writes.writer(target.key, field, drawn.current.version.revision);
+    if (noted !== undefined || field === "negative") return noted ?? null;
+    return (drawn.current.allGaps.find((gap) => gap.key === target.key) ?? target).gap?.prompt.by ?? null;
+  };
   /** Names this visit to Fill: a write of another one does not show in these fields when it is over. */
   const visit = useRef(Symbol("visit")).current;
   /** The drafts being written: what the user typed on in the field before the answer is not offered again. */
@@ -177,7 +173,7 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
       let answer: Scoped;
       try {
         answer = await setPrompt.mutateAsync({
-          opening, after: target.after.id, before: target.before.id, writeId, ...picked, ...(picked.text !== undefined && { by }),
+          opening, after: target.after.id, before: target.before.id, writeId, ...picked, by,
         });
       } catch (reason) {
         if (wroteNothing(reason)) writes.refused(write);
@@ -241,8 +237,6 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
     let sorted: SortedDraft = { replace: {}, offer: drafted };
     let before = started;
     let failed: Error | undefined;
-    let prevDraftedNeg: DraftedNegative | undefined;
-    let nextDraftedNeg: DraftedNegative | null | undefined;
     const write: DraftWrite = { gap: target.key, texts: {}, typed: new Set(), seen: new Set() };
     draftWrites.current.add(write);
     const sent = send(target, drafted, by, (at, overtaken) => {
@@ -264,15 +258,7 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
       sorted = sortDraft(drafted, started, before);
       write.texts = sorted.replace;
       if (hasTexts(sorted.replace)) {
-        const writers = { text: writerOf(target, "text", before.text), negative: writerOf(target, "negative", before.negative) };
-        onWrite({ texts: before, by: writers, replace: sorted.replace });
-        // Recorded right before the write (after writerOf) so a lost answer still marks an unchanged draft, and never
-        // for another opening than the shown one.
-        if (sorted.replace.negative !== undefined && openingNow() === opening) {
-          prevDraftedNeg = useUi.getState().draftedNegative.get(target.key);
-          nextDraftedNeg = by ? { value: sorted.replace.negative, by } : null;
-          useUi.getState().setDraftedNegative(target.key, nextDraftedNeg);
-        }
+        onWrite({ texts: before, by: { text: writerOf(target, "text"), negative: writerOf(target, "negative") }, replace: sorted.replace });
       }
       return sorted.replace;
     });
@@ -282,18 +268,6 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
     } catch (reason) {
       // Without an answer it can still turn out to be in: until then the page notes what is typed since.
       if (wroteNothing(reason)) draftWrites.current.delete(write);
-      // A 4xx refusal wrote nothing: restore the prior negative-draft record unless something newer replaced it.
-      if (
-        nextDraftedNeg !== undefined
-        && openingNow() === opening
-        && wroteNothing(reason)
-      ) {
-        const current = useUi.getState().draftedNegative.get(target.key) ?? null;
-        const stillOurs = nextDraftedNeg === null
-          ? current === null
-          : current !== null && current.value === nextDraftedNeg.value && current.by === nextDraftedNeg.by;
-        if (stillOurs) useUi.getState().setDraftedNegative(target.key, prevDraftedNeg ?? null);
-      }
       // The other text, which was changed, is offered all the same. The reason can quote a path: it is shown, not logged.
       console.info("fill: a drafted prompt was not saved, or its answer was lost");
       failed = reason instanceof Error ? reason : new Error(String(reason));
@@ -311,7 +285,6 @@ export function usePromptFields(allGaps: readonly GapPair[], version: ProjectVie
       write.typed.add(field);
       if (drafted === shown || drafted === value) write.seen.add(field);
     }
-    if (field === "negative" && value !== shown) useUi.getState().setDraftedNegative(target.key, null);
     useUi.getState().changeOffers(target.key, field, (offers) => (offers.lines.length > 0 || offers.use ? afterTyping(offers, shown, value) : offers));
     change((prev) => ({ ...prev, [keyOf(target, field)]: { value } }));
   };

@@ -454,19 +454,6 @@ describe("a replaced text can be put back until it is written over or given up",
   test("a draft replacing user text uses startUse/endUse/Dismiss/Undo and handles refusal, lost answer and typing", () => {
     const ui = useUi.getState;
     ui().resetProjectState();
-    ui().setShownGap({ opening: "one", choice: null, gap: ["a", "b"] });
-
-    // Store tracks draftedNegative in memory per gap, cleared on reset or explicit clear.
-    ui().setDraftedNegative("a->b", null);
-    assert.equal(ui().draftedNegative.size, 0);
-    ui().setDraftedNegative("a->b", { value: "blurry", by: "prompt.template@1" });
-    ui().setDraftedNegative("a->b", { value: "blurry", by: "prompt.template@1" });
-    assert.deepEqual(ui().draftedNegative.get("a->b"), { value: "blurry", by: "prompt.template@1" });
-    ui().setDraftedNegative("a->b", null);
-    assert.equal(ui().draftedNegative.get("a->b"), undefined);
-    ui().setDraftedNegative("a->b", { value: "blurry", by: "prompt.template@1" });
-    ui().resetProjectState();
-    assert.equal(ui().draftedNegative.size, 0);
 
     // Full flow via startOfferUse + dismissOffer + undoDismissOffer.
     ui().setShownGap({ opening: "one", choice: null, gap: ["a", "b"] });

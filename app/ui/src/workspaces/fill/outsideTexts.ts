@@ -2,8 +2,8 @@
  * Texts of a gap that something else than this page saved (point 21): the assistant's `draft_gap_prompt` and
  * `set_gap_prompt`, or another client. They go through the core, so the page only sees the project change. The project
  * names the last write of each field: one that is not this page's own (`promptWrites.ts`) came from outside. Every
- * version the page gets is looked at, whatever is on screen, and a replaced text is offered with **Put back** by the rule and the functions of Fill's own drafts
- * (`draftedTexts.ts`).
+ * version the page gets is looked at, whatever is on screen, and a replaced text is offered with **Put back** by the rule
+ * and the functions of Fill's own drafts (`draftedTexts.ts`).
  */
 import type { QueryClient } from "@tanstack/react-query";
 import { type CoreKey, keys } from "../../core/coreLaunch.ts";
@@ -64,8 +64,8 @@ interface Seen {
 
 /** The last writes that a version names for the first time. */
 interface NewWrites {
-  /** The fields that were written, by anybody. */
-  fields: ReadonlySet<string>;
+  /** The fields that were written, by anybody, and who wrote each: a plugin, or null for the user or when not known. */
+  by: ReadonlyMap<string, string | null>;
   /** Those that a write of this page has now. */
   own: ReadonlyMap<string, NamedWrite>;
 }
@@ -74,68 +74,77 @@ const fieldKey = (gap: string, field: PromptField) => `${field} ${gap}`;
 
 /** Takes the writes that `now` names for the first time; one of this page's own is settled with that. */
 function takeNewWrites(now: ProjectView, seen: Seen): NewWrites {
-  const fields = new Set<string>();
+  const writers = new Map<string, string | null>();
   const own = new Map<string, NamedWrite>();
   const writes = promptWritesOf(now.opening);
-  for (const { after, before, field, writeId, revision } of now.promptWrites) {
+  for (const { after, before, field, writeId, by, revision } of now.promptWrites) {
     const gap = gapKey(after, before);
     const key = fieldKey(gap, field);
     if (revision <= (seen.writes.get(key) ?? 0)) continue;
     seen.writes.set(key, revision);
-    fields.add(key);
+    writers.set(key, by);
     const named = writeId === null ? undefined : writes.named(writeId, gap, field, { opening: now.opening, revision });
     if (named) own.set(key, named);
   }
-  return { fields, own };
+  return { by: writers, own };
 }
 
 /** Offers what a change from outside replaced in one gap. `imported`: the gap came with its cuts, so its text is no one's change. */
-function noteGap(opening: string, gap: string, was: SavedPrompt | undefined, now: SavedPrompt, seen: Seen, written: NewWrites, imported: boolean): void {
+function noteGap({ opening, revision }: ProjectView, gap: string, was: SavedPrompt | undefined, now: SavedPrompt, seen: Seen, written: NewWrites, imported: boolean): void {
   const ui = useUi.getState();
   const changed: PromptField[] = [];
   const kept: PromptField[] = [];
   const { outside } = seen;
+  const writes = promptWritesOf(opening);
   for (const field of PROMPT_FIELDS) {
     const key = fieldKey(gap, field);
     const value = now[field];
     const own = written.own.get(key);
+    // Whose the text before was, and whose this one is. The project keeps that itself only for the prompt.
+    const noted = writes.writer(gap, field, revision);
+    const savedBy = noted === undefined && field === "text" ? (was?.by ?? null) : (noted ?? null);
+    const by = written.by.get(key) ?? null;
     if (own && !own.late) {
       outside.delete(key);
+      writes.noteWriter(gap, field, by, revision);
       continue;
     }
     // A write of this page that this version shows to be in, but whose text here was replaced before the page saw it.
     const unseen = own ? undefined : [...written.own.values()].find(({ write }) => write.gap === gap && write.texts[field] !== undefined)?.write;
     const before = unseen?.texts[field] ?? was?.[field] ?? "";
     // A text on its way from here can still go in after the one that is there now.
-    const sent = promptWritesOf(opening).onItsWay(gap, field);
+    const sent = writes.onItsWay(gap, field);
     const onItsWay: HeldText | undefined = sent && { value: sent.texts[field] ?? "", by: sent.by };
     // The same words again: the text stays whose it was. Not when they went over one that was on its way.
-    if (before === value && !(written.fields.has(key) && onItsWay && onItsWay.value !== value)) continue;
+    if (before === value && !(written.by.has(key) && onItsWay && onItsWay.value !== value)) {
+      if (own) outside.delete(key);
+      if (written.by.has(key)) writes.noteWriter(gap, field, own || isPluginDraft(savedBy) ? by : savedBy, revision);
+      continue;
+    }
     const fromOutside = outside.has(key) && !unseen;
     outside.delete(key);
+    const typed = typedText(opening, gap, field);
+    if (written.by.has(key)) writes.noteWriter(gap, field, own || typed !== value ? by : null, revision);
     if (imported) continue;
     changed.push(field);
-    const typed = typedText(opening, gap, field);
     // While the field just shows the project, nothing is held.
     const held: HeldText | undefined = typed === undefined ? onItsWay : { value: typed, by: null };
     // What the user has typed is the user's, also when the same words come from elsewhere.
     const isUsers = own !== undefined || typed === value;
     if (!isUsers) outside.add(key);
-    const recorded = ui.draftedNegative.get(gap);
-    const savedBy = unseen ? unseen.by : field === "text" ? (was?.by ?? null) : recorded && recorded.value === before ? recorded.by : null;
     const replaced: OfferText = {
-      ...(held ?? { value: before, by: savedBy }),
+      ...(held ?? { value: before, by: unseen ? unseen.by : savedBy }),
       meta: field === "text" ? (ui.draftMetadata.get(gap) ?? {}) : {},
     };
-    const by = isPluginDraft(now.by) ? now.by : null;
-    const arrived: OfferText = { value, by, meta: {} };
+    const drafter = isPluginDraft(by) ? by : null;
+    const arrived: OfferText = { value, by: drafter, meta: {} };
     const write = Symbol("outside");
     if (keepReplaced(replaced, value) && (held || !fromOutside)) {
       ui.startOfferUse(gap, field, { used: { text: arrived, draft: arrived }, replaced, write });
       kept.push(field);
     }
     // A text of the user's that is still in the field stays there, and the new one is offered beside it, as Fill's own draft is.
-    const fresh = held && !held.by && held.value !== value ? draftLines({ [field]: value }, by, {})[field] : undefined;
+    const fresh = held && !held.by && held.value !== value ? draftLines({ [field]: value }, drafter, {})[field] : undefined;
     // While a text is held it can still go in, so the use stays open and the field tells.
     ui.changeOffers(gap, field, (offers) => {
       // Nothing is held: the field showed `before`, which settles a use that is still open from an earlier change.
@@ -144,11 +153,6 @@ function noteGap(opening: string, gap: string, was: SavedPrompt | undefined, now
       return isUsers ? next : withNewestDraft(next, arrived);
     });
     if (field === "text" && !held) ui.setDraftMeta(gap, {});
-    if (field === "negative") {
-      // Changed alone, it can also be a written text under an old draft's `by`: Fill's own drafts take its writer as unknown.
-      const sure = by !== null && (was?.text !== now.text || was.by !== now.by);
-      ui.setDraftedNegative(gap, sure ? { value, by } : null);
-    }
   }
   if (changed.length === 0) return;
   console.info(`fill: ${changed.join(" and ")} of a gap changed from outside the page or by a late save; ${kept.length > 0 ? `Put back is kept for ${kept.join(" and ")}` : "no text of the user was replaced"}`);
@@ -172,8 +176,12 @@ function noteOutsideTexts(was: ProjectView | null | undefined, now: ProjectView 
     for (const [gap, prompt] of promptsOf(now.project.gaps)) {
       const old = before.get(gap);
       // A write is looked at also when it changed no word.
-      const touched = old !== prompt || PROMPT_FIELDS.some((field) => written.fields.has(fieldKey(gap, field)));
-      if (touched) noteGap(now.opening, gap, old, prompt, seen, written, !old && !gapEnds(gap).every((end) => cuts.has(end)));
+      const touched = old !== prompt || PROMPT_FIELDS.some((field) => written.by.has(fieldKey(gap, field)));
+      if (touched) noteGap(now, gap, old, prompt, seen, written, !old && !gapEnds(gap).every((end) => cuts.has(end)));
+    }
+  } else {
+    for (const { after, before, field, by, revision } of now.promptWrites) {
+      promptWritesOf(now.opening).noteWriter(gapKey(after, before), field, by, revision);
     }
   }
   promptWritesOf(now.opening).shown(now.revision);
