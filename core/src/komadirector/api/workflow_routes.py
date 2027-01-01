@@ -402,7 +402,8 @@ def _trust_written(
         if state.trust.is_trusted(written.plugin_id, *after):
             return []
         log.info("workflow pack %s written but not trusted: it %s", outside(written.plugin_id), unconfirmed)
-        return [f"The pack {unconfirmed}; confirm it before it runs"]
+        undo = "" if unconfirmed == _CREATE_UNSEEN else ", or revert it"
+        return [f"The pack {unconfirmed}; confirm it before it runs{undo}: a later edit does not confirm it"]
     if written.after_workflow_hash and written.after_mapping_hash:
         try:
             state.trust.trust(written.plugin_id, written.after_workflow_hash, written.after_mapping_hash)

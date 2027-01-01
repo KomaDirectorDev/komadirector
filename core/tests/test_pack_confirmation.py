@@ -29,9 +29,10 @@ from komadirector.jobs import JobState
 from komadirector.project.errors import ProjectWriteError
 
 RECEIVED, BASE, NEW = "generate.received", "generate.base", "generate.mine"
-NOTE = "was not confirmed before this edit; confirm it before it runs"
-UNSEEN = "was edited without being shown on a card; confirm it before it runs"
-CREATED = "was created without being shown on a card; confirm it before it runs"
+LATER = ": a later edit does not confirm it"
+NOTE = "was not confirmed before this edit; confirm it before it runs, or revert it" + LATER
+UNSEEN = "was edited without being shown on a card; confirm it before it runs, or revert it" + LATER
+CREATED = "was created without being shown on a card; confirm it before it runs" + LATER
 
 
 class Base(Pack):

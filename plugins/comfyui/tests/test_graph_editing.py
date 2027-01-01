@@ -777,6 +777,7 @@ def test_diff_of_the_lineart_edit_reads_in_plain_language() -> None:
     mapping, _ = normalize_model_licence(mapping, workflow, base)
     diff = diff_packs(base, _pack(workflow, mapping), object_info=object_info())
     lines = diff.lines()
+    assert base.mapping.model_license is not None
     assert lines == [
         "Added node 16 (Canny): Canny — built-in ComfyUI node",
         "12 (Apply Optional ControlNet).image: 5 (Load Base or Cut A) output 0 → 16 (Canny) output 0",
@@ -784,12 +785,12 @@ def test_diff_of_the_lineart_edit_reads_in_plain_language() -> None:
         "16 (Canny).high_threshold = 0.8",
         "16 (Canny).low_threshold = 0.4",
         "Added setting 'canny_low_threshold' (Canny low threshold): number 0.01 to 0.99, default 0.4, "
-        "sets 16.low_threshold",
+        'sets 16.low_threshold; "Lower edge threshold for the line-art extractor."',
         'Setting \'controlnet_name\' default: "none" → "diffusers_xl_canny_full.safetensors"',
         "Setting 'controlnet_strength' default: 0.0 → 0.65",
         "Model 'controlnet' added: diffusers_xl_canny_full.safetensors (licence unknown)",
-        "Model licence: CreativeML OpenRAIL++-M (default SDXL Base 1.0; depends on selected checkpoint)"
-        " → unknown",
+        'Model licence: "CreativeML OpenRAIL++-M (default SDXL Base 1.0; depends on selected checkpoint)", '
+        f'url "{base.mapping.model_license.url}", notes "{base.mapping.model_license.notes}" → unknown',
     ]
     assert diff.summary() == (
         "1 node added, 1 connection added, 1 connection changed, 2 values added, 1 setting added, "
@@ -874,7 +875,7 @@ def test_diff_of_identical_packs_and_of_a_new_pack() -> None:
     new = diff_packs(None, _bundled("flf2v"), object_info=object_info())
     lines = new.lines()
     assert lines[0].startswith("New pack motion.comfyui-flf2v")
-    assert any(line.startswith("Model licence: none → Apache-2.0") for line in lines)
+    assert any(line.startswith('Model licence: none → "Apache-2.0') for line in lines)
     assert any("WanFirstLastFrameToVideo — NOT INSTALLED" in line for line in lines)
     assert new.changes_models
     blocked_wf, blocked_map = _raw("t2i")

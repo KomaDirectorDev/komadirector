@@ -4788,6 +4788,11 @@ export type components = {
         WorkflowSafetyReport: {
             /** Blockednodes */
             blockedNodes: components["schemas"]["WorkflowNodeSafety"][];
+            /**
+             * Contents
+             * @description Everything in the pack as plain-language lines, for the user who confirms it
+             */
+            contents: string[];
             /** Customnodes */
             customNodes: components["schemas"]["WorkflowNodeSafety"][];
             /**

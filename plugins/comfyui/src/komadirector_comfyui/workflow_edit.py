@@ -710,4 +710,5 @@ def check_plugin_safety(plugin: ComfyUIPlugin) -> WorkflowSafetyReport:
         models=cast(Any, models),
         model_licence=plugin.model_licence,
         summary="; ".join(parts),
+        contents=diff_packs(None, pack).lines(),
     )
