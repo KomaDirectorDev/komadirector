@@ -346,6 +346,17 @@ test("keyFrameHint says what is missing and what the frame does to the gap", () 
     keyFrameHint(view, pair, span, chosen, frame);
 
   assert.equal(hint(30, 12), "The gap is 30 frames long.");
+  // Each image needs a frame on its side of the key, and the key one too.
+  const tight = "The gap is 30 frames long now. It can get longer when one side of a key has more images than frames, as here.";
+  const second = "runs/r1/candidate_01.png";
+  assert.deepEqual([28, 29].map((frame) => hint(30, frame)), ["The gap is 30 frames long.", tight]);
+  assert.deepEqual([1, 29].map((frame) => hint(30, frame, second)), ["The gap is 30 frames long.", "The gap is 30 frames long."]);
+  view.project.gaps[0]!.chosen = [path, "runs/r1/candidate_02.png", second];
+  assert.deepEqual([1, 2].map((frame) => hint(30, frame, second)), [tight, "The gap is 30 frames long."]);
+  view.project.gaps[0]!.chosen = [path, second];
+  // In a split gap the images around it count as well.
+  assert.equal(hint(30, 12, path, { ...activeGapList(view)[0]!, depth: 1 }),
+    "The gap is 30 frames long now. It can get longer when one side of a key has more images than frames.");
   for (const frame of [0, 30, 1.5, Number.NaN]) assert.equal(hint(30, frame), "The gap is 30 frames long: type a frame from 1 to 29.");
   assert.equal(hint(1, 1), "The gap is 1 frame long, too short for a key.");
 
@@ -367,6 +378,10 @@ test("keyFrameHint says what is missing and what the frame does to the gap", () 
   view.project.gaps[0]!.transition = "fade";
   assert.equal(hint(undefined, 60), "The timeline plays a fade transition here; the key is kept but not played.");
   assert.match(hint(undefined, 0), /^Type the frame where the key starts, 1 or more\. The timeline plays a fade/);
+  // The saved length still limits the frame, but it is not what will play.
+  const fade = "The timeline plays a fade transition here; the key is kept but not played.";
+  assert.deepEqual([1, 29, 30].map((frame) => hint(30, frame)), [fade, fade, `Type a frame from 1 to 29. ${fade}`]);
+  assert.equal(hint(1, 1), `The gap is too short for a key. ${fade}`);
 });
 
 test("firstUnfilledGap finds the first gap with nothing chosen, else the first gap", () => {

@@ -140,7 +140,9 @@ export function isKeyFrame(frame: number, span: number | undefined): boolean {
 
 /**
  * The line beside Make key's frame field: what is missing, how long the gap is, or what the frame does to a gap
- * whose length is not known (the core then makes room for the key when it builds the timeline).
+ * whose length is not known (the core then makes room for the key when it builds the timeline). A known length is
+ * only promised where the core surely keeps it: in a gap between two cuts with enough frames for its images. Inside
+ * a split gap that also depends on the images around it, so the line says when the length can change.
  *
  * @param view - The project shown.
  * @param pair - The gap that the key splits.
@@ -155,14 +157,23 @@ export function keyFrameHint(
   path: string,
   frame: number,
 ): string {
-  if (span !== undefined) {
-    if (span < 2) return "The gap is 1 frame long, too short for a key.";
-    return `The gap is ${span} frames long${isKeyFrame(frame, span) ? "." : `: type a frame from 1 to ${span - 1}.`}`;
-  }
   const typed = isKeyFrame(frame, span);
-  const ask = typed ? "" : "Type the frame where the key starts, 1 or more. ";
+  const range = span === undefined ? "Type the frame where the key starts, 1 or more."
+    : span < 2 ? "The gap is too short for a key." : `Type a frame from 1 to ${span - 1}.`;
+  const ask = typed ? "" : `${range} `;
+  // First: whatever the saved timeline says, the gap plays only its transition once it is built again.
   const root = findRootAndPath(project.gaps, pair.after.id, pair.before.id)?.root;
   if (root?.transition) return `${ask}The timeline plays a ${root.transition} transition here; the key is kept but not played.`;
+  if (span !== undefined) {
+    const length = `The gap is ${span} ${span === 1 ? "frame" : "frames"} long`;
+    if (span < 2) return `${length}, too short for a key.`;
+    if (!typed) return `${length}: type a frame from 1 to ${span - 1}.`;
+    // The core gives up the saved length when images have no frame of their own; how long the gap is then, only it knows.
+    const chosen = pair.gap?.chosen ?? [];
+    const before = chosen.indexOf(path);
+    if (pair.depth === 0 && frame >= before && span - frame >= chosen.length - before) return `${length}.`;
+    return `${length} now. It can get longer when one side of a key has more images than frames${pair.depth === 0 ? ", as here" : ""}.`;
+  }
   if (!typed) {
     const how = project.timeline.length === 0
       ? " yet: open Timeline to set it."

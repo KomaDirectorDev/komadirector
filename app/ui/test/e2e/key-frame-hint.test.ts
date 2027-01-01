@@ -34,6 +34,13 @@ async function builtLength(env: Env, after: string, before: string): Promise<num
   return timeline.find((item) => item.ref === before)!.timeFrames - left.timeFrames - left.durationFrames;
 }
 
+/** Accepts the second candidate of the gap shown as well, so that two images share its frames. */
+async function acceptSecond(page: Page): Promise<void> {
+  await page.getByTestId("candidate-item").nth(1).click();
+  await page.getByTestId("candidate-accept").click();
+  await page.getByTestId("chosen-item").nth(1).waitFor();
+}
+
 for (const name of browserNames) {
   test(`Make key says what is missing and how long the gap gets (${name})`, { timeout: 90_000 }, async () => {
     const env = await startEnv();
@@ -87,6 +94,57 @@ for (const name of browserNames) {
         await button.click();
         await page.locator('[data-testid="key-marker"]').waitFor();
         assert.equal(await builtLength(env, "c002", "c003"), without + 60);
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await env.close();
+    }
+  });
+
+  test(`Make key promises no length that the next build does not keep (${name})`, { timeout: 90_000 }, async () => {
+    const env = await startEnv();
+    try {
+      await projectWithCuts(env, 3);
+      const browser = await BROWSERS[name]!.launch({ headless: true });
+      try {
+        const page = await openUi(browser, env);
+        current = page;
+        const field = page.getByLabel("Key frame");
+        const button = page.getByRole("button", { name: "Make key" });
+        const says = (text: string) => page.getByTestId("key-frame-hint").getByText(text, { exact: true }).waitFor({ timeout: 5_000 });
+
+        // Two images in the first gap: with the first one as a key on the last frame, no frame is left for the second.
+        await acceptCandidate(env, page, "c001->c002");
+        await acceptSecond(page);
+        const length = await builtLength(env, "c001", "c002");
+        await page.getByTestId("chosen-item").first().getByRole("button").first().click();
+        await field.fill(String(length - 2));
+        await says(`The gap is ${length} frames long.`);
+        await field.fill(String(length - 1));
+        await says(`The gap is ${length} frames long now. It can get longer when one side of a key has more images than frames, as here.`);
+
+        // A transition chosen after the build: the saved length only limits the frame.
+        const fade = "The timeline plays a fade transition here; the key is kept but not played.";
+        const transition = page.getByTestId("gap-transition-select");
+        await transition.selectOption("fade");
+        await says(fade);
+        await field.fill(String(length));
+        await says(`Type a frame from 1 to ${length - 1}. ${fade}`);
+        assert.equal(await button.isDisabled(), true);
+        await transition.selectOption("");
+        await says(`The gap is ${length} frames long: type a frame from 1 to ${length - 1}.`);
+
+        await field.fill(String(length - 1));
+        await button.click();
+        await page.locator('[data-testid="key-marker"]').waitFor();
+        const grown = await builtLength(env, "c001", "c002");
+        assert.ok(grown > length, `${grown} frames after ${length}`);
+
+        // With the transition the key is kept, and the built timeline has no frames between the cuts.
+        await transition.selectOption("fade");
+        await page.getByTestId("gap-transition-note").waitFor();
+        assert.equal(await builtLength(env, "c001", "c002"), 0);
       } finally {
         await browser.close();
       }
