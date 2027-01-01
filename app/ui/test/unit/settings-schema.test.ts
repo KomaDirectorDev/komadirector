@@ -6,6 +6,7 @@ import {
   normalizeSettingsSchema,
   pruneHiddenValues,
   reusedRunSettings,
+  shownSettings,
 } from "../../src/plugins/settingsSchema.ts";
 import { settingsValidator as validator } from "../../src/plugins/validator.ts";
 
@@ -264,6 +265,24 @@ test("reusedRunSettings takes no name of an environment variable from a saved ru
   // Nothing of the user's own: the setting is left out, and the plugin's default applies.
   assert.deepEqual(reusedRunSettings(saved, {}, normalized), { steps: 30 });
   assert.equal(saved.api_key_env, "SAVED_A");
+});
+
+test("shownSettings leaves out what the form does not show", () => {
+  const envVar = { type: "string", "x-komadirector": "env-var" };
+  const normalized = normalizeSettingsSchema(
+    {
+      type: "object",
+      properties: {
+        keyEnv: envVar,
+        gated_env: { ...envVar, "x-komadirector": { kind: "env-var", capability: "mask" } },
+        service: { type: "object", properties: { region: { type: "string" }, gated: { type: "string", "x-komadirector": { capability: "mask" } } } },
+      },
+    },
+    [],
+  );
+  const values = deepFreeze({ keyEnv: "A", key_env: "B", gated_env: "C", service: { region: "x", gated: "D" } });
+  assert.deepEqual(shownSettings(values, normalized), { keyEnv: "A", service: { region: "x" } });
+  assert.deepEqual(shownSettings(values, normalizeSettingsSchema({ type: "object" }, [])), {});
 });
 
 describe("reusedRunSettings keeps the whole setting, wherever its schema has the mark", () => {

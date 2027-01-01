@@ -34,6 +34,7 @@ from ..images import ImageService
 from ..jobs import FILLS_GAP, JobError, JobInfo, JobQueue, JobState, Publisher, ResultDiscarded
 from ..plugins import (
     REMOTE,
+    KeyNameStore,
     Plugin,
     PluginFacts,
     PluginIdentity,
@@ -369,6 +370,8 @@ class CoreState:
         self._pack_writes: dict[str, int] = {}
         """How often this core wrote the workflow pack of a plugin id, or may have (`count_pack_write`)."""
         self._trust: ProjectPluginTrustStore | None = None
+        self.key_names = KeyNameStore()
+        """The names of key variables the user saved on this machine, outside any project folder."""
         self.assistant = AssistantService(self.events.publish)
         """The assistant agent session; idle until the user starts an agent."""
         self.assistant.approval_world = self.approval_world

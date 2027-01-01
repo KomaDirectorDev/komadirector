@@ -414,6 +414,18 @@ export function reusedRunSettings(
   return pruneHiddenValues({ ...pick(saved, false), ...pick(current, true) }, normalized.hiddenFields);
 }
 
+/**
+ * What the settings form shows of `values`: no hidden fields, and no setting the schema does not list. Saving a
+ * step sends only this, so the user allows no name of an environment variable that they could not see.
+ */
+export function shownSettings(
+  values: Record<string, unknown>,
+  { schema, hiddenFields }: Pick<NormalizedSettingsSchema, "schema" | "hiddenFields">,
+): Record<string, unknown> {
+  const listed = Object.entries(values).filter(([key]) => Object.hasOwn(schema.properties ?? {}, key));
+  return pruneHiddenValues(Object.fromEntries(listed), hiddenFields);
+}
+
 /** Maps core/Pydantic validation issues into an RJSF `ErrorSchema` tree. */
 export function issuesToExtraErrors(issues: readonly SettingsIssue[]): ErrorSchema {
   const root: JsonObject = {};

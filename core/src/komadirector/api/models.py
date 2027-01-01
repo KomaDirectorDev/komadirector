@@ -942,6 +942,12 @@ class PreprocessStepInput(_Body):
     plugin_id: str = Field(min_length=1)
     settings: dict[str, Any] = Field(default_factory=dict)
     enabled: bool = True
+    settings_saved: bool = Field(
+        default=False,
+        description="The user saved this step's settings in the app. The names of environment variables in "
+        "them may then be used on this machine; without it a run uses only the plugin's defaults and names "
+        "saved before. Never set it for a change the user made elsewhere, such as a move of the step.",
+    )
 
 
 class PreprocessStepsRequest(_Body):

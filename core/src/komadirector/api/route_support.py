@@ -7,6 +7,7 @@ from collections.abc import Callable
 from typing import Annotated, Any, cast
 
 from fastapi import Depends, Header, Request
+from pydantic import BaseModel
 
 from .. import plugins as pl
 from ..assistant.grants import Effects
@@ -80,6 +81,35 @@ def require_confirmed(state: CoreState, entry: pl.Registered) -> None:
             f"{role_desc} and has not been confirmed on this machine yet. "
             f"Contents: {safety.summary}. "
             "It has to be confirmed in the app before it runs; starting the job again does not help."
+        )
+
+
+class KeyNameNotSavedError(JobError):
+    """A step's settings name an environment variable that the user of this machine did not choose."""
+
+
+def require_saved_key_names(state: CoreState, plugin: pl.Plugin, settings: BaseModel, step: str) -> None:
+    """Refuse settings from the project that name another environment variable than the plugin's default.
+
+    The name decides which secret the plugin reads and sends. It passes once the user has saved the step's
+    settings in the app on this machine (`KeyNameStore`).
+
+    Args:
+        state: Running core state.
+        plugin: The plugin that would run.
+        settings: The validated settings it would run with.
+        step: The step, for the message.
+
+    Raises:
+        KeyNameNotSavedError: Some name is neither the default nor saved on this machine.
+    """
+    missing = state.key_names.not_saved(plugin.id, pl.chosen_key_names(plugin, settings))
+    if missing:
+        log.info("step refused: %s names %d key variable(s) not saved here", plugin.id, len(missing))
+        raise KeyNameNotSavedError(
+            f"{step} did not run: its settings {', '.join(map(repr, missing))} name environment variables "
+            "that are not the plugin's defaults and were not chosen on this computer. Open the step's "
+            "settings, check the names, and choose Save settings to allow them."
         )
 
 

@@ -54,6 +54,7 @@ from .route_support import (
     note_effects,
     project_changed,
     require_confirmed,
+    require_saved_key_names,
 )
 from .state import (
     OPENING_NONE,
@@ -487,6 +488,14 @@ def create_router(state: CoreState, submission: JobSubmission) -> APIRouter:
         with state.guard() as op:
             owned_job(job_id, op)
             request = state.jobs.request(job_id)
+            entry = state.plugins.get_entry(request.plugin_id)
+            if entry is not None and pl.Role(entry.plugin.role) is pl.Role.PREPROCESS:
+                # Its settings came from the project, and it may be a step that was refused for them.
+                try:
+                    settings = pl.validate_settings(entry.plugin, request.settings)
+                except ValidationError as e:
+                    raise JobError(f"invalid settings for {request.plugin_id}: {e}") from None
+                require_saved_key_names(state, entry.plugin, settings, f"the step {request.plugin_id}")
         log.info("jobs: retry of %s requested", job_id)
 
         def same_project(op: store.OpenProject, role: pl.Role) -> pl.JobInput:

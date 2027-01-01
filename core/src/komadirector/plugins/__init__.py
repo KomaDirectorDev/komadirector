@@ -85,6 +85,7 @@ from .describe import (
     validate_settings,
     warn_unknown_schema_extensions,
 )
+from .key_names import KeyNameStore, chosen_key_names
 from .registry import (
     ENTRY_POINT_GROUP,
     PROJECT_ENTRY_POINT_GROUP,
@@ -198,6 +199,7 @@ __all__ = [
     "IntentStep",
     "Job",
     "JobInput",
+    "KeyNameStore",
     "KeyTiming",
     "LoadProblem",
     "ModelLicence",
@@ -252,6 +254,7 @@ __all__ = [
     "WorkflowValidationResult",
     "WorkflowWriteResult",
     "check_plugin",
+    "chosen_key_names",
     "close_entries",
     "default_settings",
     "discover",

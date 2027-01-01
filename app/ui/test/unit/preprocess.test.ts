@@ -11,6 +11,7 @@ import {
   removeStep,
   stepStatus,
   toggleStep,
+  saveStepSettings,
   updateStepSettings,
 } from "../../src/workspaces/arrange/preprocess.ts";
 
@@ -102,6 +103,19 @@ describe("arrange preprocess helpers", () => {
     const updated = updateStepSettings(steps, 1, { threshold: 200 });
     assert.deepEqual(updated[0]!.settings, {});
     assert.deepEqual(updated[1]!.settings, { threshold: 200 });
+  });
+
+  test("saveStepSettings marks only the step the user saved, and no other change marks one", () => {
+    const steps = [makeStep({ id: "s1", settings: { key_env: "A" } }), makeStep({ id: "s2" })];
+    assert.deepEqual(
+      saveStepSettings(steps, 1, { key_env: "B" }).map((s) => [s.id, s.settings, s.settingsSaved]),
+      [["s1", { key_env: "A" }, undefined], ["s2", { key_env: "B" }, true]],
+    );
+    const others = [
+      updateStepSettings(steps, 0, { key_env: "B" }), toggleStep(steps, 0, false), moveStep(steps, 0, 1), moveStep(steps, 0, 9),
+      removeStep(steps, 1), addStep(steps, "preprocess.b"),
+    ];
+    assert.deepEqual(others.flat().filter((s) => "settingsSaved" in s), []);
   });
 
   test("cutPreprocessJobs, isCutPreprocessRunning, and stepStatus reflect live jobs", () => {

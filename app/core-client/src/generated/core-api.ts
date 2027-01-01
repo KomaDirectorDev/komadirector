@@ -3658,6 +3658,12 @@ export type components = {
             settings?: {
                 [key: string]: unknown;
             };
+            /**
+             * Settingssaved
+             * @description The user saved this step's settings in the app. The names of environment variables in them may then be used on this machine; without it a run uses only the plugin's defaults and names saved before. Never set it for a change the user made elsewhere, such as a move of the step.
+             * @default false
+             */
+            settingsSaved?: boolean;
         };
         /** PreprocessStepsRequest */
         PreprocessStepsRequest: {
