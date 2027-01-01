@@ -7,6 +7,7 @@ Pure functions over ``Project``, ``Gap``, ``Key`` and ``TimelineItem``:
   until that key (a static hold item with ``ref = after``), so there are no blank frames and the
   key appears at its offset.
 - Chosen images that are not keys share their leaf gap's span evenly by default.
+- Every image gets at least one frame: a build moves a key that is too early for the images before it.
 """
 
 from __future__ import annotations
@@ -16,6 +17,14 @@ from dataclasses import dataclass
 from itertools import pairwise
 
 from .model import Gap, Key, Project, TimelineItem
+
+CANDIDATE_SECONDS = 0.5
+"""Automatic length of a chosen image inside a gap."""
+
+
+def image_frames(fps: int) -> int:
+    """Automatic length in frames of a chosen image inside a gap, at ``fps``."""
+    return max(1, round(CANDIDATE_SECONDS * fps))
 
 
 @dataclass(frozen=True)
@@ -247,6 +256,45 @@ def default_gap_span(
         return key.time_frames + max(default_frames, right_span)
     left_span = default_gap_span(left, keys, default_frames, extra_before=[*extra_before, *before_k])
     return left_span + max(default_frames, right_span)
+
+
+def fit_key_times(gap: Gap, keys: Mapping[str, Key], default_frames: int) -> dict[str, Key]:
+    """Place every key of ``gap`` so that each image before it can have a frame (rule 5).
+
+    A key whose offset is too small for the images before it gets the smallest offset that fits them, and
+    a key without an offset the automatic length of what comes before it. All other keys keep theirs; those
+    in a right child gap are relative to their parent's key, so they move with it. ``layout_timed_gap``
+    then never makes an item of 0 frames and never leaves out a child gap.
+
+    Args:
+        gap: Root gap to place the keys of.
+        keys: Every key, by id.
+        default_frames: Automatic length of one image.
+
+    Returns:
+        Every key, by id, with the new offsets.
+    """
+    fitted = dict(keys)
+
+    def fit(gap: Gap, extra_before: Sequence[str], extra_after: Sequence[str]) -> int:
+        """Place the keys below ``gap`` and return the fewest frames it can have."""
+        split = gap.split_children()
+        key = keys.get(split[0].before) if split is not None else None
+        if split is None or key is None:
+            count = len(extra_before) + len(gap.chosen) + len(extra_after) + (1 if gap.after in keys else 0)
+            return max(1, count)  # an empty leaf holds the cut before it
+        left, right = split
+        before_k, after_k = _split_chosen(gap, key)
+        before = [*extra_before, *before_k]
+        needed = fit(left, before, ())
+        offset = key.time_frames or default_gap_span(left, fitted, default_frames, extra_before=before)
+        offset = max(offset, needed)
+        if offset != key.time_frames:
+            fitted[key.id] = key.model_copy(update={"time_frames": offset})
+        return offset + fit(right, (), [*after_k, *extra_after])
+
+    fit(gap, (), ())
+    return fitted
 
 
 def layout_timed_gap(

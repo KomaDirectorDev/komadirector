@@ -49,7 +49,9 @@ Language: Python. Rust may be introduced later for performance-critical parts on
 
 ## Invariants
 - Paths in `project.json` are relative to the project folder. Original cut files are never modified (derived results go to `derived/`).
-- Saves write to a temporary file and then replace (atomic save). A plugin failure never corrupts the project.
+- Saves write to a temporary file and then replace (atomic save). `store.save` first checks the document as `open_project` does and refuses one that could not be opened again (`UnopenableProjectError`, 500): no operation should reach it, so a new one that does has a defect.
+- Every timeline image has at least one frame: a build places keys with `timing.fit_key_times` (`docs/plan.md` §7 rule 5), and `project/repair.py` gives the same answer for a project saved before that rule. Tests: `tests/test_zero_frames.py`; add a new operation on gaps, keys or the timeline to its `STEPS`.
+- A plugin failure never corrupts the project.
 - Every run records: plugin ID and version, settings, seed, input hashes, output paths, elapsed time, errors.
 - Secrets are never stored by the core. Job settings hold only environment variable names; the secrets the app manages live in the shell's encrypted OS-backed store and reach the core in memory only (`connections.py`, `PUT /runtime/env`).
 

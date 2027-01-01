@@ -40,6 +40,7 @@ from ..project.errors import (
     ProjectError,
     ProjectNotFoundError,
     ProjectWriteError,
+    UnopenableProjectError,
     UnsupportedVersionError,
 )
 from ..settings import SettingsError, config_dir
@@ -169,6 +170,7 @@ _STATUS: list[tuple[type[Exception], int]] = [
     (ApprovalOutdatedError, status.HTTP_409_CONFLICT),
     (CorruptProjectError, status.HTTP_422_UNPROCESSABLE_CONTENT),
     (ProjectWriteError, status.HTTP_500_INTERNAL_SERVER_ERROR),  # the disk, not the request
+    (UnopenableProjectError, status.HTTP_500_INTERNAL_SERVER_ERROR),  # a defect of the core, not the request
     (ImageError, status.HTTP_400_BAD_REQUEST),
     (SettingsError, status.HTTP_400_BAD_REQUEST),
     (ProjectError, status.HTTP_400_BAD_REQUEST),
