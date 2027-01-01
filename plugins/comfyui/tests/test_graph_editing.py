@@ -788,7 +788,7 @@ def test_diff_of_the_lineart_edit_reads_in_plain_language() -> None:
         'sets 16.low_threshold; "Lower edge threshold for the line-art extractor."',
         'Setting \'controlnet_name\' default: "none" → "diffusers_xl_canny_full.safetensors"',
         "Setting 'controlnet_strength' default: 0.0 → 0.65",
-        "Model 'controlnet' added: diffusers_xl_canny_full.safetensors (licence unknown)",
+        "Model 'controlnet' added: \"diffusers_xl_canny_full.safetensors\" (licence unknown)",
         'Model licence: "CreativeML OpenRAIL++-M (default SDXL Base 1.0; depends on selected checkpoint)", '
         f'url "{base.mapping.model_license.url}", notes "{base.mapping.model_license.notes}" → unknown',
     ]

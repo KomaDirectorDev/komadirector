@@ -266,3 +266,63 @@ def test_the_confirmation_dialog_gets_everything_in_the_pack() -> None:
     contents = plugin.check_workflow_safety().contents
     assert contents == diff_packs(None, plugin.pack).lines()
     assert any(json.dumps(LONG) in line for line in contents)
+
+
+BLANK = [
+    "\u3164",
+    "\u2800",
+    "\ufe0f",
+    "\U000e0101",
+    "\u115f",
+    "\uffa0",
+    "\u200b",
+    "\u202e",
+    "\u2068",
+    "\u2069",
+]
+
+
+@pytest.mark.parametrize("char", BLANK, ids=ascii)
+def test_a_character_that_shows_nothing_is_written_as_an_escape(char: str) -> None:
+    """In values, titles, names and file names alike."""
+    workflow, mapping = copy.deepcopy(WORKFLOW), copy.deepcopy(MAPPING)
+    workflow["2"]["inputs"]["text"] = f"a{char}b"
+    workflow["2"]["inputs"][f"in{char}put"] = 1
+    workflow["3"]["_meta"]["title"] = f"Save{char}it"
+    mapping["parameters"]["file"].update(default=f"a{char}", choices=[f"a{char}"], title=f"File{char}")
+    mapping["models"][0]["name"] = f"base{char}"
+    escape = json.dumps(char)[1:-1]
+    after = _pack(workflow, mapping)
+    for before in (None, _pack(WORKFLOW, MAPPING)):
+        text = "\n".join(diff_packs(before, after).lines())
+        assert char not in text and text.count(escape) >= 5
+
+
+def test_right_to_left_values_keep_their_place_in_the_line() -> None:
+    """Each is isolated (U+2068 ... U+2069), so that the one before the arrow is shown before it."""
+    old, new = "\u05d0\u05d0\u05d0", "\u05d1\u05d1\u05d1"
+    before, after = copy.deepcopy(WORKFLOW), copy.deepcopy(WORKFLOW)
+    before["2"]["inputs"]["text"], after["2"]["inputs"]["text"] = old, [old]
+    before["3"]["_meta"]["title"], after["3"]["_meta"]["title"] = old, new
+    before["3"]["inputs"]["options"], after["3"]["inputs"]["options"] = old, {old: new}
+    lines = diff_packs(_pack(before, MAPPING), _pack(after, MAPPING)).lines()
+
+    def shown(text: str) -> str:
+        return f"\u2068{text}\u2069"
+
+    a, b = shown(f'"{old}"'), shown(f'"{new}"')
+    assert f"Node 3 renamed from {shown(repr(old))} to {shown(repr(new))}" in lines
+    assert f"3 ({shown(new)}).options: {a} → {{{a}: {b}}}" in lines
+    assert any(line.startswith(f"2 (Sampler).text: {a} → ") for line in lines)
+
+
+def test_a_model_file_name_cannot_pass_for_the_rest_of_its_line() -> None:
+    mapping = copy.deepcopy(MAPPING)
+    evil = "good.safetensors (licence Apache-2.0); no other change"
+    mapping["parameters"]["file"].update(default=evil, choices=[evil])
+    lines = diff_packs(_pack(WORKFLOW, MAPPING), _pack(WORKFLOW, mapping)).lines()
+    assert f"Model 'base': \"a\" → {json.dumps(evil)} (licence unknown)" in lines
+    summary = (
+        ComfyUIPlugin(_pack(WORKFLOW, mapping), base_url="http://127.0.0.1:9").check_workflow_safety().summary
+    )
+    assert f"models: {json.dumps(evil)}" in summary

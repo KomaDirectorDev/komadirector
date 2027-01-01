@@ -28,7 +28,7 @@ from komadirector.plugins import (
 )
 
 from .catalog import fetch_object_info, search_nodes
-from .diff import diff_packs
+from .diff import diff_packs, fmt, fmt_name
 from .pack import MappingSpec, WorkflowPack, _parse_workflow_graph, _sha256_bytes
 from .safety import NodeSafety, NodeTier, _denial, classify_nodes
 from .store import (
@@ -689,12 +689,12 @@ def check_plugin_safety(plugin: ComfyUIPlugin) -> WorkflowSafetyReport:
 
     parts = [f"{len(pack.workflow)} nodes ({len(class_types)} classes)"]
     if blocked:
-        parts.append(f"BLOCKED nodes: {', '.join(n.class_type for n in blocked)}")
+        parts.append(f"BLOCKED nodes: {', '.join(fmt_name(n.class_type) for n in blocked)}")
     if custom:
         pkgs = sorted({n.package or n.class_type for n in custom})
-        parts.append(f"custom nodes: {', '.join(pkgs)}")
+        parts.append(f"custom nodes: {', '.join(fmt_name(p) for p in pkgs)}")
     if models:
-        parts.append(f"models: {', '.join(str(m['file']) for m in models if m['file'])}")
+        parts.append(f"models: {', '.join(fmt(m['file']) for m in models if m['file'])}")
     if not live_checked:
         parts.append("live server check skipped (server unreachable)")
 

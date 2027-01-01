@@ -8,13 +8,15 @@ lines in the same order.
 
 What the card showed is trusted afterwards, so the lines leave nothing out: two packs that differ in
 any field of the workflow or the mapping have different lines, no value is cut, and a name that could
-pass for another part of a line is quoted (``tests/test_diff_complete.py``).
+pass for another part of a line is quoted. Characters that show nothing are escaped, and right-to-left
+values are isolated, so that they cannot reorder the line (``tests/test_diff_complete.py``).
 """
 
 from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
@@ -43,24 +45,47 @@ _PLAIN_NAME = re.compile(r"\w(?:[\w +&#-]*[\w+&#-])?")
 _PACK_FIELDS = ("id", "version", "role", "name", "description", "capabilities", "resource", "uses_seed")
 
 
-def _fmt(value: Any) -> str:
-    """The whole value as JSON; also what tells two values apart (``1``, ``1.0`` and ``true`` differ)."""
-    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+_STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
+_ISOLATES = "\u2068\u2069"
+_BLANK = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
+)
+"""Printable for Python, but blank or invisible: fillers, joiners and variation selectors."""
 
 
-def _visible(text: str) -> str:
-    """``text`` with its control, direction and zero-width characters written as escapes."""
-    return "".join(c if c.isprintable() or c == "\u3000" else json.dumps(c)[1:-1] for c in text)
+def _visible(text: str, keep: str = "") -> str:
+    """``text`` with its control, direction, blank and zero-width characters written as escapes."""
+    return "".join(
+        c if (c.isprintable() and not _BLANK.match(c)) or c == "\u3000" or c in keep else json.dumps(c)[1:-1]
+        for c in text
+    )
 
 
-def _name(text: str) -> str:
+def _isolated(text: str) -> str:
+    """``text``, isolated when it holds right-to-left letters, which would reorder the line around it."""
+    if any(unicodedata.bidirectional(c) in ("R", "AL", "AN") for c in text):
+        return f"{_ISOLATES[0]}{text}{_ISOLATES[1]}"
+    return text
+
+
+def fmt(value: Any) -> str:
+    """The whole value as JSON, as a line shows it: ``1``, ``1.0`` and ``true`` differ."""
+    text = _visible(json.dumps(value, ensure_ascii=False, sort_keys=True))
+    return _STRING.sub(lambda m: _isolated(m[0]), text)
+
+
+def fmt_name(text: str) -> str:
     """A name as it is when it is plain words, else quoted: it cannot pass for the text around it."""
-    plain = _PLAIN_NAME.fullmatch(text) and text not in ("none", "unknown")
-    return text if plain else _fmt(text)
+    plain = _PLAIN_NAME.fullmatch(text) and text not in ("none", "unknown") and _visible(text) == text
+    return _isolated(text) if plain else fmt(text)
+
+
+def _quoted(name: str) -> str:
+    return _isolated(_visible(repr(name)))
 
 
 def _target(node: str, name: str) -> str:
-    return f"{_name(node)}.{_name(name)}"
+    return f"{fmt_name(node)}.{fmt_name(name)}"
 
 
 def _title(node: dict[str, Any]) -> str | None:
@@ -73,8 +98,8 @@ def _label(graph: WorkflowGraph, node_id: str) -> str:
     """``"5 (Load Base or Cut A)"``: the node ID with its title, or its class when untitled."""
     node = graph.get(node_id)
     if node is None:
-        return _name(node_id)
-    return f"{_name(node_id)} ({_name(_title(node) or str(node['class_type']))})"
+        return fmt_name(node_id)
+    return f"{fmt_name(node_id)} ({fmt_name(_title(node) or str(node['class_type']))})"
 
 
 def _other_fields(node: dict[str, Any]) -> dict[str, Any]:
@@ -155,7 +180,9 @@ class _Collector:
     def add(
         self, section: str, action: str, subject: str, text: str, before: Any = None, after: Any = None
     ) -> None:
-        self.by_section[section].append(DiffChange(section, action, subject, _visible(text), before, after))
+        self.by_section[section].append(
+            DiffChange(section, action, subject, _visible(text, _ISOLATES), before, after)
+        )
 
     def result(self) -> GraphDiff:
         return GraphDiff(tuple(c for s in SECTIONS for c in self.by_section[s]))
@@ -177,7 +204,7 @@ def _origin(class_type: str, object_info: ObjectInfo | None) -> str:
 def _source(graph: WorkflowGraph, value: Any) -> str:
     link = parse_link(value)
     if link is None:
-        return _fmt(value)
+        return fmt(value)
     return f"{_label(graph, link[0])} output {link[1]}"
 
 
@@ -189,12 +216,13 @@ def _diff_nodes(
         if old is None and new is not None:
             class_type = str(new["class_type"])
             title, other = _title(new), _other_fields(new)
+            titled = "" if title is None else f" ({fmt_name(title)})"
             out.add(
                 "node",
                 "added",
                 nid,
-                f"Added node {_name(nid)}{'' if title is None else f' ({_name(title)})'}: {_name(class_type)}"
-                f"{_origin(class_type, object_info)}" + (f"; other fields {_fmt(other)}" if other else ""),
+                f"Added node {fmt_name(nid)}{titled}: {fmt_name(class_type)}"
+                f"{_origin(class_type, object_info)}" + (f"; other fields {fmt(other)}" if other else ""),
                 after=class_type,
             )
             for name, value in sorted(new["inputs"].items()):
@@ -203,7 +231,7 @@ def _diff_nodes(
                         "connection",
                         "added",
                         f"{nid}.{name}",
-                        f"Connected {_source(after, value)} → {_label(after, nid)}.{_name(name)}",
+                        f"Connected {_source(after, value)} → {_label(after, nid)}.{fmt_name(name)}",
                         after=value,
                     )
                 else:
@@ -211,7 +239,7 @@ def _diff_nodes(
                         "value",
                         "added",
                         f"{nid}.{name}",
-                        f"{_label(after, nid)}.{_name(name)} = {_fmt(value)}",
+                        f"{_label(after, nid)}.{fmt_name(name)} = {fmt(value)}",
                         after=value,
                     )
             continue
@@ -231,29 +259,29 @@ def _diff_nodes(
                 "node",
                 "changed",
                 nid,
-                f"Node {_name(nid)} changed from {_name(old_type)} to {_name(new_type)}"
+                f"Node {fmt_name(nid)} changed from {fmt_name(old_type)} to {fmt_name(new_type)}"
                 f"{_origin(new_type, object_info)}",
                 before=old_type,
                 after=new_type,
             )
         old_title, new_title = _title(old), _title(new)
         if old_title != new_title:
-            was, now = ("no title" if t is None else repr(t) for t in (old_title, new_title))
+            was, now = ("no title" if t is None else _quoted(t) for t in (old_title, new_title))
             out.add(
                 "node",
                 "changed",
                 nid,
-                f"Node {_name(nid)} renamed from {was} to {now}",
+                f"Node {fmt_name(nid)} renamed from {was} to {now}",
                 before=old_title,
                 after=new_title,
             )
         old_other, new_other = _other_fields(old), _other_fields(new)
-        if _fmt(old_other) != _fmt(new_other):
+        if fmt(old_other) != fmt(new_other):
             out.add(
                 "node",
                 "changed",
                 nid,
-                f"Node {_name(nid)} other fields: {_fmt(old_other)} → {_fmt(new_other)}",
+                f"Node {fmt_name(nid)} other fields: {fmt(old_other)} → {fmt(new_other)}",
                 before=old_other,
                 after=new_other,
             )
@@ -267,20 +295,20 @@ def _diff_inputs(nid: str, before: WorkflowGraph, after: WorkflowGraph, out: _Co
         missing = object()
         old_val = old_inputs.get(name, missing)
         new_val = new_inputs.get(name, missing)
-        if old_val is not missing and new_val is not missing and _fmt(old_val) == _fmt(new_val):
+        if old_val is not missing and new_val is not missing and fmt(old_val) == fmt(new_val):
             continue
         subject = f"{nid}.{name}"
         old_link = old_val is not missing and is_link(old_val)
         new_link = new_val is not missing and is_link(new_val)
         if old_link or new_link:
             if old_val is missing:
-                text = f"Connected {_source(after, new_val)} → {label}.{_name(name)}"
+                text = f"Connected {_source(after, new_val)} → {label}.{fmt_name(name)}"
                 action = "added"
             elif new_val is missing:
-                text = f"Disconnected {label}.{_name(name)} (was {_source(before, old_val)})"
+                text = f"Disconnected {label}.{fmt_name(name)} (was {_source(before, old_val)})"
                 action = "removed"
             else:
-                text = f"{label}.{_name(name)}: {_source(before, old_val)} → {_source(after, new_val)}"
+                text = f"{label}.{fmt_name(name)}: {_source(before, old_val)} → {_source(after, new_val)}"
                 action = "changed"
             out.add(
                 "connection",
@@ -292,13 +320,19 @@ def _diff_inputs(nid: str, before: WorkflowGraph, after: WorkflowGraph, out: _Co
             )
             continue
         if old_val is missing:
-            out.add("value", "added", subject, f"{label}.{_name(name)} = {_fmt(new_val)}", after=new_val)
+            out.add(
+                "value",
+                "added",
+                subject,
+                f"{label}.{fmt_name(name)} = {fmt(new_val)}",
+                after=new_val,
+            )
         elif new_val is missing:
             out.add(
                 "value",
                 "removed",
                 subject,
-                f"{label}.{_name(name)} removed (was {_fmt(old_val)})",
+                f"{label}.{fmt_name(name)} removed (was {fmt(old_val)})",
                 before=old_val,
             )
         else:
@@ -306,7 +340,7 @@ def _diff_inputs(nid: str, before: WorkflowGraph, after: WorkflowGraph, out: _Co
                 "value",
                 "changed",
                 subject,
-                f"{label}.{_name(name)}: {_fmt(old_val)} → {_fmt(new_val)}",
+                f"{label}.{fmt_name(name)}: {fmt(old_val)} → {fmt(new_val)}",
                 before=old_val,
                 after=new_val,
             )
@@ -315,26 +349,26 @@ def _diff_inputs(nid: str, before: WorkflowGraph, after: WorkflowGraph, out: _Co
 def _describe_parameter(param: ParameterSpec) -> str:
     kind: str = param.type
     if param.minimum is not None and param.maximum is not None:
-        kind += f" {_fmt(param.minimum)} to {_fmt(param.maximum)}"
+        kind += f" {fmt(param.minimum)} to {fmt(param.maximum)}"
     elif param.minimum is not None:
-        kind += f" from {_fmt(param.minimum)}"
+        kind += f" from {fmt(param.minimum)}"
     elif param.maximum is not None:
-        kind += f" up to {_fmt(param.maximum)}"
+        kind += f" up to {fmt(param.maximum)}"
     if param.choices is not None:
-        kind += f" of {_fmt(param.choices)}"
+        kind += f" of {fmt(param.choices)}"
     if param.pattern is not None:
-        kind += f" matching {_fmt(param.pattern)}"
+        kind += f" matching {fmt(param.pattern)}"
     if param.requires_capability is not None:
-        kind += f", needs the capability {_fmt(param.requires_capability)}"
+        kind += f", needs the capability {fmt(param.requires_capability)}"
     targets = ", ".join(_target(t.node, t.input) for t in param.targets)
-    return f"{kind}, default {_fmt(param.default)}, sets {targets}; {_fmt(param.description)}"
+    return f"{kind}, default {fmt(param.default)}, sets {targets}; {fmt(param.description)}"
 
 
 def _describe_skip(bypass: dict[str, Any], graph: WorkflowGraph) -> str:
     """What a bypass does: the nodes it leaves out and every input it sets instead."""
-    parts = ["skip node(s) " + (", ".join(_name(n) for n in bypass["remove_nodes"]) or "none")]
+    parts = ["skip node(s) " + (", ".join(fmt_name(n) for n in bypass["remove_nodes"]) or "none")]
     parts += [
-        f"set {_label(graph, r['node'])}.{_name(r['input'])} = {_source(graph, r['value'])}"
+        f"set {_label(graph, r['node'])}.{fmt_name(r['input'])} = {_source(graph, r['value'])}"
         for r in bypass["rewire"]
     ]
     return "; ".join(parts)
@@ -342,7 +376,7 @@ def _describe_skip(bypass: dict[str, Any], graph: WorkflowGraph) -> str:
 
 def _describe_bypass(bypass: dict[str, Any], graph: WorkflowGraph) -> str:
     conditions = " or ".join(
-        f"{name} is {' / '.join(_fmt(v) for v in values) or 'none of its values'}"
+        f"{fmt_name(name)} is {' / '.join(fmt(v) for v in values) or 'none of its values'}"
         for name, values in sorted(bypass["when_param_in"].items())
     )
     return f"when {conditions}, {_describe_skip(bypass, graph)}"
@@ -355,7 +389,7 @@ def _describe_input(binding: dict[str, Any], graph: WorkflowGraph) -> str:
     if binding["fallback_source"] is not None:
         text += f"; else {binding['fallback_source']}"
     if binding["fallback_value"] is not None:
-        text += f"; else the value {_fmt(binding['fallback_value'])}"
+        text += f"; else the value {fmt(binding['fallback_value'])}"
     if binding["is_mask"]:
         text += "; is a mask"
     if binding["when_missing"] is not None:
@@ -364,13 +398,13 @@ def _describe_input(binding: dict[str, Any], graph: WorkflowGraph) -> str:
 
 
 def _describe_requirement(model: dict[str, Any]) -> str:
-    text = f"{model['name']!r} in {_target(model['node'], model['input'])}"
+    text = f"{_quoted(model['name'])} in {_target(model['node'], model['input'])}"
     if model["parameter"] is not None:
-        text += f", setting {model['parameter']!r}"
+        text += f", setting {_quoted(model['parameter'])}"
     if model["optional"]:
         text += ", optional"
     if model["license"] is not None:
-        text += f", licence {_fmt(model['license'])}"
+        text += f", licence {fmt(model['license'])}"
     return text
 
 
@@ -384,7 +418,7 @@ def _diff_list(
     out: _Collector,
 ) -> None:
     """Entries added to and removed from a list, and its order unless the new ones just follow the rest."""
-    old_keys, new_keys = [_fmt(e) for e in old], [_fmt(e) for e in new]
+    old_keys, new_keys = [fmt(e) for e in old], [fmt(e) for e in new]
     gone, come = Counter(old_keys) - Counter(new_keys), Counter(new_keys) - Counter(old_keys)
     removed, added = Counter(gone), Counter(come)
     kept: list[str] = []
@@ -416,13 +450,13 @@ def _setters(mapping: MappingSpec | None) -> dict[tuple[str, str], list[str]]:
         return found
     for name, param in mapping.parameters.items():
         for target in param.targets:
-            found.setdefault((target.node, target.input), []).append(f"setting {name!r}")
+            found.setdefault((target.node, target.input), []).append(f"setting {_quoted(name)}")
     for name, binding in mapping.inputs.items():
         for target in binding.targets:
-            found.setdefault((target.node, target.input), []).append(f"job input {name!r}")
+            found.setdefault((target.node, target.input), []).append(f"job input {_quoted(name)}")
     for name, binding in mapping.inputs.items():
         for action in binding.when_missing.rewire if binding.when_missing is not None else ():
-            found.setdefault((action.node, action.input), []).append(f"missing job input {name!r}")
+            found.setdefault((action.node, action.input), []).append(f"missing job input {_quoted(name)}")
     return found
 
 
@@ -437,21 +471,19 @@ def _diff_mapping(
         old_fields = before.model_dump(mode="json")
         new_fields = after.model_dump(mode="json")
         for key in _PACK_FIELDS:
-            if _fmt(old_fields[key]) != _fmt(new_fields[key]):
+            if fmt(old_fields[key]) != fmt(new_fields[key]):
                 out.add(
                     "pack",
                     "changed",
                     key,
-                    f"Pack {key}: {_fmt(old_fields[key])} → {_fmt(new_fields[key])}",
+                    f"Pack {key}: {fmt(old_fields[key])} → {fmt(new_fields[key])}",
                     before=old_fields[key],
                     after=new_fields[key],
                 )
     else:
         new_fields = after.model_dump(mode="json")
-        rest = ", ".join(
-            f"{key} {_fmt(new_fields[key])}" for key in _PACK_FIELDS if key not in ("id", "name")
-        )
-        out.add("pack", "added", after.id, f"New pack {after.id} ({_name(after.name)}), {rest}")
+        rest = ", ".join(f"{key} {fmt(new_fields[key])}" for key in _PACK_FIELDS if key not in ("id", "name"))
+        out.add("pack", "added", after.id, f"New pack {after.id} ({fmt_name(after.name)}), {rest}")
 
     old_params = before.parameters if before is not None else {}
     for name in sorted(set(old_params) | set(after.parameters)):
@@ -461,7 +493,7 @@ def _diff_mapping(
                 "setting",
                 "added",
                 name,
-                f"Added setting {name!r} ({_name(new_p.title)}): {_describe_parameter(new_p)}",
+                f"Added setting {_quoted(name)} ({fmt_name(new_p.title)}): {_describe_parameter(new_p)}",
                 after=new_p.model_dump(mode="json"),
             )
         elif new_p is None and old_p is not None:
@@ -469,18 +501,18 @@ def _diff_mapping(
                 "setting",
                 "removed",
                 name,
-                f"Removed setting {name!r} ({_name(old_p.title)})",
+                f"Removed setting {_quoted(name)} ({fmt_name(old_p.title)})",
                 before=old_p.model_dump(mode="json"),
             )
         elif old_p is not None and new_p is not None:
             old_d, new_d = old_p.model_dump(mode="json"), new_p.model_dump(mode="json")
             for key in sorted(set(old_d) | set(new_d)):
-                if _fmt(old_d.get(key)) != _fmt(new_d.get(key)):
+                if fmt(old_d.get(key)) != fmt(new_d.get(key)):
                     out.add(
                         "setting",
                         "changed",
                         f"{name}.{key}",
-                        f"Setting {name!r} {key}: {_fmt(old_d.get(key))} → {_fmt(new_d.get(key))}",
+                        f"Setting {_quoted(name)} {key}: {fmt(old_d.get(key))} → {fmt(new_d.get(key))}",
                         before=old_d.get(key),
                         after=new_d.get(key),
                     )
@@ -494,7 +526,7 @@ def _diff_mapping(
                 "input",
                 "added",
                 name,
-                f"Job input {name!r} ({new_b.source}) now feeds {described}",
+                f"Job input {_quoted(name)} ({new_b.source}) now feeds {described}",
                 after=new_b.model_dump(mode="json"),
             )
         elif new_b is None and old_b is not None:
@@ -502,18 +534,18 @@ def _diff_mapping(
                 "input",
                 "removed",
                 name,
-                f"Job input {name!r} ({old_b.source}) is no longer used",
+                f"Job input {_quoted(name)} ({old_b.source}) is no longer used",
                 before=old_b.model_dump(mode="json"),
             )
         elif old_b is not None and new_b is not None:
             old_d, new_d = old_b.model_dump(mode="json"), new_b.model_dump(mode="json")
             for key in sorted(set(old_d) | set(new_d)):
-                if _fmt(old_d.get(key)) != _fmt(new_d.get(key)):
+                if fmt(old_d.get(key)) != fmt(new_d.get(key)):
                     out.add(
                         "input",
                         "changed",
                         f"{name}.{key}",
-                        f"Job input {name!r} {key}: {_fmt(old_d.get(key))} → {_fmt(new_d.get(key))}",
+                        f"Job input {_quoted(name)} {key}: {fmt(old_d.get(key))} → {fmt(new_d.get(key))}",
                         before=old_d.get(key),
                         after=new_d.get(key),
                     )
@@ -545,15 +577,27 @@ def _diff_mapping(
         if old_f == new_f:
             continue
         if old_f is None:
-            out.add("model", "added", name, f"Model {name!r} added: {new_f} (licence unknown)", after=new_f)
+            out.add(
+                "model",
+                "added",
+                name,
+                f"Model {_quoted(name)} added: {fmt(new_f)} (licence unknown)",
+                after=new_f,
+            )
         elif new_f is None:
-            out.add("model", "removed", name, f"Model {name!r} no longer used (was {old_f})", before=old_f)
+            out.add(
+                "model",
+                "removed",
+                name,
+                f"Model {_quoted(name)} no longer used (was {fmt(old_f)})",
+                before=old_f,
+            )
         else:
             out.add(
                 "model",
                 "changed",
                 name,
-                f"Model {name!r}: {old_f} → {new_f} (licence unknown)",
+                f"Model {_quoted(name)}: {fmt(old_f)} → {fmt(new_f)} (licence unknown)",
                 before=old_f,
                 after=new_f,
             )
@@ -593,7 +637,7 @@ def _diff_mapping(
             "output",
             "changed",
             "outputs",
-            f"Outputs: {nodes} ({', '.join(_name(k) for k in after.outputs.media_keys)})",
+            f"Outputs: {nodes} ({', '.join(fmt_name(k) for k in after.outputs.media_keys)})",
             before=old_out,
             after=new_out,
         )
@@ -602,10 +646,10 @@ def _diff_mapping(
 def _licence_text(licence: dict[str, Any] | None) -> str:
     if licence is None:
         return "unknown"
-    text = _fmt(licence["name"])
+    text = fmt(licence["name"])
     for key, value in licence.items():
         if key not in ("name", "non_commercial") and value not in (None, ""):
-            text += f", {key} {_fmt(value)}"
+            text += f", {key} {fmt(value)}"
     if licence.get("non_commercial"):
         text += " (non-commercial)"
     return text

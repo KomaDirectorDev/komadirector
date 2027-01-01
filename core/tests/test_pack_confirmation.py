@@ -481,3 +481,15 @@ def test_a_request_of_the_agent_without_its_grant_is_not_the_users(room: Room) -
             assert state.seen_by_user() is seen
         finally:
             request_scope.reset(token)
+
+
+def test_a_confirmation_of_a_pack_that_changed_meanwhile_is_refused(room: Room) -> None:
+    """The dialog posts the hashes it showed: a pack edited since is not the one the user saw."""
+    view = room.desk.user("GET", f"/plugins/{RECEIVED}/trust")
+    shown = {k: view[k] for k in ("workflowHash", "mappingHash")}
+    room.desk.mode("auto")
+    room.edit()
+    r = room.desk.client.post(f"/plugins/{RECEIVED}/trust", json=shown)
+    assert r.status_code == 400 and "changed since inspection" in r.json()["error"]["message"]
+    assert not room.trusted() and room.records() == []
+    assert room.job() == "ProjectPluginUntrustedError" and room.ran == []
