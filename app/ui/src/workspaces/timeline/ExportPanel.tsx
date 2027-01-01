@@ -7,6 +7,7 @@ import { openingOf } from "../../core/projectScope.ts";
 import { inOpening, keys, type ProjectView, useJobActions, useJobs, usePlugins, useRenderRuns } from "../../core/queries.ts";
 import { canCancel, type JobList, jobDetail, upsert } from "../../jobs/model.ts";
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
+import { missingPluginText } from "../../plugins/model.ts";
 import { PluginUnavailable } from "../../plugins/PluginUnavailable.tsx";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
 import { getShell } from "../../shell/index.ts";
@@ -52,7 +53,8 @@ export function ExportPanel({
 }) {
   const client = useCoreClient();
   const queryClient = useQueryClient();
-  const plugins = usePlugins().data?.plugins ?? [];
+  const pluginsQuery = usePlugins();
+  const plugins = pluginsQuery.data?.plugins ?? [];
   const renderPlugins = plugins.filter((p) => p.role === "render");
   const [chosenId, setChosenId] = useState<string | null>(null);
   const defaultRender = useDefaultPlugin("render");
@@ -162,7 +164,7 @@ export function ExportPanel({
     <section className="timeline-export" aria-labelledby="timeline-export-title" data-testid="timeline-export">
       <h3 id="timeline-export-title">Export</h3>
       {renderPlugins.length === 0 ? (
-        <p className="muted">No render plugin is installed.</p>
+        <p className="muted">{missingPluginText(pluginsQuery, "No render plugin is installed.")}</p>
       ) : (
         <>
           <div className="timeline-export-fields">

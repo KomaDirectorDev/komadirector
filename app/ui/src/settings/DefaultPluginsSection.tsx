@@ -6,13 +6,16 @@
  */
 import { useState } from "react";
 import { usePlugins, useSettings, useSettingsWrite } from "../core/queries.ts";
+import { missingPluginText } from "../plugins/model.ts";
 import {
   DEFAULT_PLUGIN_ROLES, ROLE_LABELS, type Role, defaultPluginKey, defaultPluginStatus, isDefaultPluginId,
 } from "./model.ts";
 import { StatusBadge } from "./parts.tsx";
 
+/** The Default plugins section of the Settings dialog: one row per role, saved together. */
 export function DefaultPluginsSection() {
-  const plugins = usePlugins().data?.plugins ?? [];
+  const pluginsQuery = usePlugins();
+  const plugins = pluginsQuery.data?.plugins ?? [];
   const settings = useSettings().data;
   const write = useSettingsWrite();
   const [drafts, setDrafts] = useState<Partial<Record<Role, string | null>>>({});
@@ -57,7 +60,7 @@ export function DefaultPluginsSection() {
               ? `Auto${status.plugin ? ` (${status.plugin.id})` : ""}`
               : "Auto";
             return (
-              <tr key={role} data-testid={id} data-state={status.kind}>
+              <tr key={role} data-testid={id} data-state={pluginsQuery.data ? status.kind : "unknown"}>
                 <th scope="row"><label htmlFor={id}>{ROLE_LABELS[role]} <span className="muted">({role})</span></label></th>
                 <td>
                   <select id={id} value={value ?? ""} data-testid={`${id}-select`}
@@ -66,11 +69,13 @@ export function DefaultPluginsSection() {
                     {ofRole.map((p) => (
                       <option key={p.id} value={p.id}>{p.id}{p.unavailableReason === null ? "" : " (not available)"}</option>
                     ))}
-                    {value && !ofRole.some((p) => p.id === value) ? <option value={value}>{value} (not installed)</option> : null}
+                    {value && !ofRole.some((p) => p.id === value) ? <option value={value}>{value}{pluginsQuery.data ? " (not installed)" : ""}</option> : null}
                   </select>
                 </td>
                 <td>
-                  {status.kind === "unavailable" ? (
+                  {!pluginsQuery.data ? (
+                    <StatusBadge kind="none">{missingPluginText(pluginsQuery, "No plugin")}</StatusBadge>
+                  ) : status.kind === "unavailable" ? (
                     <span className="error" data-testid={`${id}-reason`}>
                       Not used: {status.reason}. Auto{status.fallback ? ` (${status.fallback.id})` : ""} is used instead.
                     </span>

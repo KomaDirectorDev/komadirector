@@ -26,6 +26,7 @@ import {
 } from "../core/queries.ts";
 import type { Schema } from "@komadirector/core-client";
 import { markDropZone } from "../frame/dropZone.ts";
+import { missingPluginText } from "../plugins/model.ts";
 import { type AssistantAgent, assistantAgents, selectedAgent } from "../settings/model.ts";
 import { useUi } from "../state/ui.ts";
 import {
@@ -261,10 +262,10 @@ export function AssistantDock({ width, onResize, onClose }: {
             else setSavedAgent(e.target.value);
           }}
         >
-          {agent ? null : <option value="">No agent</option>}
+          {agent ? null : <option value="">{missingPluginText(plugins, "No agent")}</option>}
           {agents.map((a) => (
             <option key={a.id} value={a.id} disabled={!a.ready}>
-              {a.ready ? a.label : `${a.label} — ${a.reason}`}
+              {a.ready ? a.label : `${a.label} — ${missingPluginText(plugins, a.reason)}`}
             </option>
           ))}
           <option value={MANAGE_AGENTS}>Manage agents…</option>

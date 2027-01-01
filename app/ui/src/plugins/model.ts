@@ -12,6 +12,18 @@ export type PluginState = "ready" | "offline";
  */
 export const pluginState = (plugin: Plugin): PluginState => (plugin.unavailableReason === null ? "ready" : "offline");
 
+/**
+ * What a place says when it has no plugin to offer. Only the list of plugins can tell that none is installed.
+ *
+ * @param list - The read of the list (`usePlugins`).
+ * @param none - The text for a list that is there and has no plugin for this place.
+ * @returns `none` once the list is there, else that it is still loading or could not be read.
+ */
+export function missingPluginText(list: { data: unknown; error: unknown }, none: string): string {
+  if (list.data !== undefined) return none;
+  return list.error ? "The list of plugins could not be read." : "Loading plugins…";
+}
+
 export interface PluginCounts {
   ready: number;
   offline: number;

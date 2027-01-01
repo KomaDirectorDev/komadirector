@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { countPlugins, type PluginsView } from "../../src/plugins/model.ts";
+import { countPlugins, missingPluginText, type PluginsView } from "../../src/plugins/model.ts";
 import { type Job, canCancel, canRetry, countJobs, drawerOrder, formatSeconds, isUnsaved, jobDetail, jobTitle, keptUnsavedText, removeJobs, scopeJobs, upsert } from "../../src/jobs/model.ts";
 
 function job(id: string, state: Job["state"], extra: Partial<Job> = {}): Job {
@@ -82,6 +82,15 @@ test("plugin counts", () => {
   const plugin = (id: string, unavailableReason: string | null) => ({ id, unavailableReason }) as PluginsView["plugins"][number];
   const view = { contractVersion: "1", knownCapabilities: [], plugins: [plugin("a", null), plugin("b", "connection refused"), plugin("c", null)], problems: [{ source: "folder", origin: "x", error: "boom" }] } as PluginsView;
   assert.deepEqual(countPlugins(view), { ready: 2, offline: 1, broken: 1 });
+});
+
+test("only a list of plugins that is there says that none is installed", () => {
+  const none = "No render plugin is installed.";
+  assert.equal(missingPluginText({ data: undefined, error: null }, none), "Loading plugins…");
+  assert.equal(missingPluginText({ data: undefined, error: new Error("refused") }, none), "The list of plugins could not be read.");
+  assert.equal(missingPluginText({ data: { plugins: [] }, error: null }, none), none);
+  // A later read that fails keeps the list that was read before.
+  assert.equal(missingPluginText({ data: { plugins: [] }, error: new Error("refused") }, none), none);
 });
 
 test("only jobs of the open project opening are listed", () => {

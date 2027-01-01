@@ -15,6 +15,8 @@ import {
   evaluationsByCandidate,
   formatScore,
   isClipCandidate,
+  isKeyFrame,
+  keyFrameHint,
   moveChosen,
   removeChosen,
   sortCandidates,
@@ -93,8 +95,7 @@ export function GapWorkbench({ pair, positions, project, prompts }: {
   const duration = positions.span;
   const frameText = frameByGap[pair.key] ?? (duration === undefined ? "" : String(Math.max(1, Math.floor(duration / 2))));
   const frame = Number(frameText);
-  const validFrame = frameText !== "" && Number.isSafeInteger(frame) && frame > 0 &&
-    (duration === undefined || frame < duration);
+  const validFrame = isKeyFrame(frame, duration);
 
   const isChosen = focusedPath !== null && chosen.includes(focusedPath);
   const isKept = focusedPath !== null && keptCandidates.has(focusedPath);
@@ -267,7 +268,7 @@ export function GapWorkbench({ pair, positions, project, prompts }: {
                 />
               </label>
             </div>
-            <div className="pane-frame single onion-wrap" data-testid="onion-frame">
+            <div className="pane-frame single" data-testid="onion-frame">
               <StageImage
                 source={onionBase === "a" ? cutASource : cutBSource}
                 cssWidth={640}
@@ -405,6 +406,7 @@ export function GapWorkbench({ pair, positions, project, prompts }: {
                   min={1}
                   max={duration !== undefined ? Math.max(1, duration - 1) : undefined}
                   value={frameText}
+                  aria-describedby="key-frame-hint"
                   onChange={(event) =>
                     setFrameByGap((prev) => ({ ...prev, [pair.key]: event.target.value }))}
                 />
@@ -415,6 +417,11 @@ export function GapWorkbench({ pair, positions, project, prompts }: {
             </div>
           ) : null}
         </div>
+        {canMakeKey ? (
+          <p id="key-frame-hint" className="muted meta-line key-frame-hint" role="status" data-testid="key-frame-hint">
+            {keyFrameHint(project, pair, duration, focusedPath, frame)}
+          </p>
+        ) : null}
         {chosen.length === 0 ? (
           <p className="muted empty-tray" data-testid="chosen-empty">
             No candidate chosen for this gap yet.

@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { type Cut, useJobs, usePlugins, useProjectActions, useShownOpening } from "../../core/queries.ts";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
-import type { Plugin } from "../../plugins/model.ts";
+import { missingPluginText, type Plugin } from "../../plugins/model.ts";
 import { normalizeSettingsSchema, pruneHiddenValues } from "../../plugins/settingsSchema.ts";
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
 import { preferredPlugin } from "../fill/model.ts";
@@ -185,7 +185,7 @@ export function PreprocessPanel({
           onChange={(e) => setSelectedPluginId(e.target.value)}
         >
           {preprocessPlugins.length === 0 ? (
-            <option value="">No preprocess plugins</option>
+            <option value="">{missingPluginText(pluginsQuery, "No preprocess plugins")}</option>
           ) : (
             preprocessPlugins.map((p) => (
               <option key={p.id} value={p.id}>

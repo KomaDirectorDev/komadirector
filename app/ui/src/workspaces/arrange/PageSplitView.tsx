@@ -14,7 +14,7 @@ import { flushSync } from "react-dom";
 import { useCoreClient } from "../../core/CoreContext.tsx";
 import { inOpening, type Page, type ProjectView, useJobs, usePlugins, useProjectActions, useProjectNow, useRereadProject, useValidatePluginSettings } from "../../core/queries.ts";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
-import type { Plugin } from "../../plugins/model.ts";
+import { missingPluginText, type Plugin } from "../../plugins/model.ts";
 import { normalizeSettingsSchema, pruneHiddenValues, type SettingsIssue } from "../../plugins/settingsSchema.ts";
 import { applyTracker, useProjectDraft } from "../../state/projectDrafts.ts";
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
@@ -842,7 +842,7 @@ export function PageSplitView({
         <hr className="split-sep" />
         <h3>Segmentation plugin</h3>
         {segmentPlugins.length === 0 ? (
-          <p className="muted">No segment plugin available.</p>
+          <p className="muted">{missingPluginText(pluginsQuery, "No segment plugin available.")}</p>
         ) : (
           <>
             <label className="field-label">
