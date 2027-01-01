@@ -28,10 +28,13 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .contract import Plugin, PluginContractError, Role, check_plugin
 from .describe import settings_schema, unknown_schema_extensions, warn_unknown_schema_extensions
+
+if TYPE_CHECKING:
+    from .runners import ExternalPlugin
 
 log = logging.getLogger(__name__)
 
@@ -291,15 +294,22 @@ class PluginRegistry:
             self.add_provided(provided, Source.ENTRY_POINT, origin)
 
     def load_folder(self, folder: Path) -> None:
-        """Load `*.py` modules and packages (folders with `__init__.py`) in `folder`."""
+        """Load the `*.py` modules, packages (folders with `__init__.py`) and manifests in `folder`.
+
+        A file or package that a manifest names as the target of a process plugin is loaded like any
+        other, with one warning in the log.
+        """
         folder = Path(folder)
         if not folder.is_dir():
             return
+        loaded: list[Path] = []  # the files and packages whose code ran here, also when it failed
+        declared: list[ExternalPlugin] = []
         for path in sorted(folder.iterdir()):
             if path.name.startswith((".", "_")):
                 continue
             if path.is_file() and path.name.endswith(MANIFEST_SUFFIX):
-                self._load_manifest(path)
+                if (proxy := self._load_manifest(path)) is not None:
+                    declared.append(proxy)
                 continue
             if path.is_file() and path.suffix == ".py":
                 target = path
@@ -308,6 +318,7 @@ class PluginRegistry:
             else:
                 continue
             origin = str(path)
+            loaded.append(path)
             try:
                 module = _import_file(path.stem if path.is_file() else path.name, target)
                 provided = getattr(module, "PLUGINS", None) or getattr(module, "plugins", None)
@@ -320,8 +331,10 @@ class PluginRegistry:
                     )
                 continue
             self.add_provided(provided, Source.FOLDER, origin)
+        _warn_of_targets_loaded_here(loaded, declared)
 
-    def _load_manifest(self, path: Path) -> None:
+    def _load_manifest(self, path: Path) -> ExternalPlugin | None:
+        """Register the plugin a manifest declares and return it; None when the manifest is broken."""
         from .runners import load_manifest  # imported here so plugin processes stay light
 
         try:
@@ -331,8 +344,9 @@ class PluginRegistry:
                 self._base_problems.append(
                     LoadProblem(Source.FOLDER, str(path), _error_text(), _error_kind())
                 )
-            return
+            return None
         self.add(proxy, Source.FOLDER, str(path))
+        return proxy
 
     # -------------------------------------------------------------- project-scoped live reload
 
@@ -530,6 +544,42 @@ def _log_problem(what: str, problem: LoadProblem) -> None:
     the message); the message itself (it may echo the rejected input) in diagnostic mode only."""
     log.warning("%s (%s %s): %s", what, problem.source, Path(problem.origin).name, problem.kind)
     log.warning("%s: %s", Path(problem.origin).name, problem.error, extra={"raw": True})
+
+
+def _warn_of_targets_loaded_here(loaded: Iterable[Path], declared: Iterable[ExternalPlugin]) -> None:
+    """Log one warning for each loaded file or package that is also the target of a process plugin.
+
+    Args:
+        loaded: The files and package folders whose code ran in the core.
+        declared: The plugins of the manifests in the same folder.
+    """
+    from .runners import ProcessPlugin  # imported here so plugin processes stay light
+
+    targets: list[tuple[str, Path]] = []
+    for plugin in declared:
+        if isinstance(plugin, ProcessPlugin):
+            try:
+                target = plugin.local_target()
+                if target is not None:
+                    targets.append((plugin.id, target.resolve()))
+            except (OSError, ValueError, RuntimeError) as e:  # a path the system refuses, a loop of links
+                log.warning("plugin %s: its target cannot be looked up (%s)", plugin.id, type(e).__name__)
+    for path in loaded:
+        ids = sorted({plugin_id for plugin_id, target in targets if _is_or_contains(path, target)})
+        if ids:
+            log.warning(
+                "plugin %s: the code of its target %s also runs in the core, where it can read every "
+                "credential the app manages; start the file or folder name with `_` or keep it outside the "
+                "plugins folder, and change `target` in the manifest to match",
+                ", ".join(ids),
+                path.name,
+            )
+
+
+def _is_or_contains(path: Path, target: Path) -> bool:
+    """Whether the file or package folder `path` is `target` (resolved) or holds it."""
+    resolved = path.resolve()
+    return target == resolved or resolved in target.parents
 
 
 def close_entries(entries: Iterable[Registered]) -> None:
