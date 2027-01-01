@@ -466,7 +466,7 @@ MUTATIONS = [
         "_base_confirmed(state, plugin, plugin_id, proposal.base)",
         "_base_confirmed(state, plugin, plugin_id, pl.WorkflowBase("
         "workflow_hash=proposal.workflow_hash, mapping_hash=proposal.mapping_hash))",
-        "an_edit_of_a_confirmed_pack",
+        "allowed_on_its_card_keeps",
         test_file=PC,
     ),
     Mutation(
