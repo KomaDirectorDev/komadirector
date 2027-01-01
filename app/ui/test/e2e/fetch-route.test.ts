@@ -2,10 +2,10 @@
 // The server here closes a kept connection just as the second request arrives on it, as the core can after 5 s without
 // one: `route.fetch()` fails, `fetchRoute` does not. It needs neither the app nor a core.
 import assert from "node:assert/strict";
-import { type AddressInfo, type Server, type Socket, createServer } from "node:net";
+import { type Server, type Socket, createServer } from "node:net";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page, Route } from "playwright-core";
-import { BROWSERS, browserNames, fetchRoute, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, browserNames, fetchRoute, listenForBrowser, unrouteAndWait } from "./harness.ts";
 
 const answer = (more: string) => `HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\ncontent-length: 2\r\n${more}\r\nok`;
 const BODY = "text of the message";
@@ -24,7 +24,7 @@ for (const name of browserNames) {
     const open = new Set<Socket>();
 
     before(async () => {
-      server = createServer((socket) => {
+      ({ server, origin } = await listenForBrowser(() => createServer((socket) => {
         connections += 1;
         open.add(socket);
         socket.on("close", () => open.delete(socket));
@@ -42,9 +42,7 @@ for (const name of browserNames) {
           else if (last) socket.end(answer("connection: close\r\n"));
           else socket.write(answer(""));
         });
-      });
-      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-      origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      })));
       browser = await BROWSERS[name]!.launch();
     });
     afterEach(async () => {
