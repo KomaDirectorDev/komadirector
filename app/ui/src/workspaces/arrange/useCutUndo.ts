@@ -1,32 +1,35 @@
 /** Runs Undo and Redo for the keys, the Edit menu and the removal notice. */
-import { useCallback, useEffect, useEffectEvent } from "react";
+import { useEffect, useEffectEvent } from "react";
 import { CoreError } from "@komadirector/core-client";
-import { type ProjectView, useCutSteps } from "../../core/queries.ts";
+import { type ProjectView, useCutChanges, useCutSteps } from "../../core/queries.ts";
 import { useUi } from "../../state/ui.ts";
-import { type EditCommand, disabledEditItems, doneText, editShortcut, isTextField, useCutUndoState } from "./cutUndo.ts";
+import { type EditCommand, disabledEditItems, doneText, editShortcut, isTextField, noticeOver, useCutUndoState } from "./cutUndo.ts";
 
 /**
- * Undoes or redoes the next step of the cuts of `project`: the one there is when all that was asked for before is over.
- * With `only`, that step or none. Settles when it is over; a step that cannot run says why in Arrange.
+ * Undoes or redoes the next step of the cuts of `project`, as it is shown. It does nothing without one, and while a
+ * removal, move, Undo or Redo is on its way: nothing waits, so nothing runs later than the user meant. A step that cannot
+ * run says why in Arrange.
  */
-export function useRunCutStep(project: ProjectView | null | undefined): (command: EditCommand, only?: string) => Promise<void> {
+export function useRunCutStep(project: ProjectView | null | undefined): (command: EditCommand) => void {
   const { mutateAsync } = useCutSteps();
-  return useCallback(async (command, only) => {
-    if (!project) return;
-    const { opening } = project;
+  const { isUnderWay } = useCutChanges();
+  return (command) => {
+    const step = project?.[command];
+    if (!step || isUnderWay(project)) {
+      console.info(`arrange: ${command} of the cuts not sent: ${step ? "another change of the cuts is on its way" : "there is no step"}`);
+      return;
+    }
+    const { opening, revision } = project;
     useCutUndoState.setState({ problem: null });
-    // Each call handles its own end: several presses can be on their way.
-    await mutateAsync({ command, opening, failed: useCutUndoState.getState().failed, only }).then(
-      (ran) => {
-        if (!ran) return;
-        useCutUndoState.setState({ done: { text: doneText(command, ran.step), back: command === "undo" ? ran.step.cuts : [] } });
-      },
+    // Not `mutate` with callbacks: they are not called when Arrange is left before the answer.
+    mutateAsync({ command, step: step.step, opening }).then(
+      () => useCutUndoState.setState({ done: { text: doneText(command, step), back: command === "undo" ? step.cuts : [] } }),
       (error: Error) => {
         console.info(`arrange: ${command} of the cuts did not run (${error instanceof CoreError ? error.type : "no answer"})`);
-        useCutUndoState.setState({ problem: { opening, revision: project.revision, text: error.message } });
+        useCutUndoState.setState({ problem: { opening, revision, text: error.message } });
       },
     );
-  }, [mutateAsync, project]);
+  };
 }
 
 /**
@@ -52,6 +55,13 @@ export function watchTextFocus(changed: (inText: boolean) => void): () => void {
  */
 export function useEditCommands(project: ProjectView | null | undefined, off: boolean) {
   const run = useRunCutStep(project);
+  const { underWay } = useCutChanges();
+  const removed = useCutUndoState((s) => s.removed);
+  // Here and not in Arrange: the cuts can change while another workspace is shown.
+  const over = !!project && noticeOver(project, removed);
+  useEffect(() => {
+    if (over) useCutUndoState.setState({ removed: null });
+  }, [over]);
   const page = useUi((s) => s.arrangePageId);
   const gridShown = useUi((s) => s.workspace) === "arrange" && !project?.project.pages.some((p) => p.id === page);
   const blocked = () => off || !gridShown || document.querySelector("dialog[open]") !== null;
@@ -60,8 +70,8 @@ export function useEditCommands(project: ProjectView | null | undefined, off: bo
     // A text field undoes its own text, and a part of the page with its own history has taken the key already.
     if (command === null || event.defaultPrevented || isTextField(document.activeElement) || blocked()) return;
     event.preventDefault();
-    // Also without a step now: the change or Undo on its way can bring one. Holding the key down takes back one step.
-    if (!event.repeat) void run(command);
+    // Holding the key down takes back one step.
+    if (!event.repeat) run(command);
   });
   useEffect(() => {
     const listener = (event: KeyboardEvent) => onKey(event);
@@ -71,7 +81,7 @@ export function useEditCommands(project: ProjectView | null | undefined, off: bo
   const onMenu = (command: EditCommand) => {
     // `execCommand` is the only way for a page to undo in a field what the browser itself would undo there.
     if (isTextField(document.activeElement)) document.execCommand(command);
-    else if (!blocked()) void run(command);
+    else if (!blocked()) run(command);
   };
-  return { onMenu, disabled: disabledEditItems({ inText: false, gridShown, project }) };
+  return { onMenu, disabled: disabledEditItems({ inText: false, gridShown, underWay, project }) };
 }

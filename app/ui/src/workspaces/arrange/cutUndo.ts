@@ -50,13 +50,15 @@ export interface EditSituation {
   inText: boolean;
   /** Arrange shows the Grid, not a page being split. */
   gridShown: boolean;
+  /** A removal, move, Undo or Redo of the cuts is on its way. */
+  underWay: boolean;
   project: CutSteps | null | undefined;
 }
 
-/** The Edit menu items to show disabled: on in a text field, and in the Grid when the next step can run. */
-export function disabledEditItems({ inText, gridShown, project }: EditSituation): ("edit.undo" | "edit.redo")[] {
+/** The Edit menu items to show disabled: on in a text field, and in the Grid when the next step can run now. */
+export function disabledEditItems({ inText, gridShown, underWay, project }: EditSituation): ("edit.undo" | "edit.redo")[] {
   if (inText) return [];
-  const can = (step: CutStep | null | undefined) => gridShown && !!step && step.blocked === null;
+  const can = (step: CutStep | null | undefined) => gridShown && !underWay && !!step && step.blocked === null;
   return [...(can(project?.undo) ? [] : ["edit.undo" as const]), ...(can(project?.redo) ? [] : ["edit.redo" as const])];
 }
 
@@ -79,28 +81,28 @@ export interface StepDone {
 }
 
 interface CutUndoState {
-  /** Removals whose notice the user dismissed, by step. */
-  dismissed: ReadonlySet<string>;
+  /** The removal just made here, which has the notice: its step, and the project's revision it made. */
+  removed: { step: string; revision: number } | null;
   /** Why the last Undo or Redo did not run; shown until the project changes. */
   problem: { opening: string; revision: number; text: string } | null;
   /** The last step that ran here. */
   done: StepDone | null;
-  /** Removals, moves, Undos and Redos that failed: an Undo or Redo asked for before the failure was known does nothing. */
-  failed: number;
-  dismiss(step: string): void;
 }
 
-/** The page's own part of Undo: what was dismissed, and how the last Undo or Redo ended. */
-export const useCutUndoState = create<CutUndoState>((set) => ({
-  dismissed: new Set(),
+/** The page's own part of Undo: which removal has the notice, and how the last Undo or Redo ended. */
+export const useCutUndoState = create<CutUndoState>(() => ({
+  removed: null,
   problem: null,
   done: null,
-  failed: 0,
-  dismiss: (step) => set((s) => ({ dismissed: new Set([...s.dismissed, step]) })),
 }));
 
-/** The removal that the notice offers to undo: the newest step, while it can run and was not dismissed. */
-export function removalToNotice(project: CutSteps, dismissed: ReadonlySet<string>): CutStep | null {
+/** The removal that the notice offers to undo: the one just made, while it is the newest step and can run. */
+export function removalToNotice(project: CutSteps, removed: CutUndoState["removed"]): CutStep | null {
   const step = project.undo;
-  return step && step.kind === "remove" && step.blocked === null && !dismissed.has(step.step) ? step : null;
+  return step && step.step === removed?.step && step.blocked === null ? step : null;
+}
+
+/** Whether the notice is over for good: `project` is not older than the removal, and something came after it. */
+export function noticeOver(project: CutSteps, removed: CutUndoState["removed"]): boolean {
+  return removed !== null && project.revision >= removed.revision && removalToNotice(project, removed) === null;
 }

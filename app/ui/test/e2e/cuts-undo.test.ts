@@ -141,17 +141,33 @@ for (const name of browserNames) {
       await count(4);
       states.push(await project());
       await cell(0).click();
+      // Held, so that the menu is seen off during the move: the new order is drawn before its answer.
+      const held = await hold("**/cuts/move");
       await page.keyboard.press("Alt+ArrowRight");
+      await held.sent;
+      await menuOff(["edit.undo", "edit.redo"]);
+      held.release();
       await shown(["c004", "c002", "c005", "c001"]);
       states.push(await project());
-      for (let i = 0; i < 3; i++) await page.keyboard.press("Control+z");
+      await menuOff(["edit.redo"]);
+      await page.keyboard.press("Control+z");
+      await shown(["c002", "c004", "c005", "c001"]);
+      await menuOff([]);
+      await page.keyboard.press("Control+z");
+      await shown(["c002", "c003", "c004", "c005", "c001"]);
+      await menuOff([]);
+      await page.keyboard.press("Control+z");
       await shown(["c001", "c002", "c003", "c004", "c005"]);
       await projectIs(states[0]!, "after three times Ctrl+Z");
+      await menuOff(["edit.undo"]);
       await page.keyboard.press("Control+z"); // nothing is left
       await page.keyboard.press("Control+y");
       await shown(["c002", "c003", "c004", "c005", "c001"]);
       await projectIs(states[1]!, "after Ctrl+Y");
+      await menuOff([]);
       await page.keyboard.press("Control+Shift+z");
+      await shown(["c002", "c004", "c005", "c001"]);
+      await menuOff([]);
       await page.keyboard.press("Control+Shift+z");
       await shown(["c004", "c002", "c005", "c001"]);
       await projectIs(states[3]!, "after Ctrl+Shift+Z twice");
@@ -236,37 +252,6 @@ for (const name of browserNames) {
       await count(4);
     });
 
-    test("an Undo asked for while a removal is on its way takes back that removal", async () => {
-      await cell(0).click();
-      await page.keyboard.press("Alt+End");
-      await shown(["c002", "c003", "c004", "c005", "c001"]);
-      const moved = await project();
-      const held = await hold("**/cuts/delete");
-      await cell(0).click();
-      await page.keyboard.press("Delete");
-      await held.sent;
-      await page.keyboard.press("Control+z");
-      held.release();
-      await page.getByTestId("cut-grid-status").filter({ hasText: "Undone: 1 cut is back." }).waitFor();
-      await projectIs(moved, "the move stays");
-    });
-
-    test("when that removal fails, the Undo does not take back the change before it", async () => {
-      await cell(0).click();
-      await page.keyboard.press("Alt+End");
-      await shown(["c002", "c003", "c004", "c005", "c001"]);
-      const moved = await project();
-      const held = await hold("**/cuts/delete");
-      await cell(0).click();
-      await page.keyboard.press("Delete");
-      await held.sent;
-      const notSent = page.waitForEvent("console", (message) => message.text().includes("undo of the cuts not sent"));
-      await page.keyboard.press("Control+z");
-      held.fail();
-      await notSent;
-      assert.deepEqual(await project(), moved);
-    });
-
     /** Counts what the page sends to the core for Undo and Redo from here on. */
     const sentSteps = () => {
       const sent: string[] = [];
@@ -276,48 +261,49 @@ for (const name of browserNames) {
       });
       return sent;
     };
-    /** Waits until the page says that it did not send a step. */
-    const notSent = (command: string) =>
+    /** Waits until the page says that it did nothing for a press. */
+    const ignored = (command: string) =>
       page.waitForEvent("console", { predicate: (message) => message.text().includes(`${command} of the cuts not sent`), timeout: 10_000 });
+    /** Asks for `command` with its key or in the menu, and waits until the page says that it did nothing. */
+    const pressInVain = async (command: "undo" | "redo", by: "key" | "menu" = "key") => {
+      const said = ignored(command);
+      await (by === "menu" ? clickMenu(`edit.${command}`) : page.keyboard.press(command === "undo" ? "Control+z" : "Control+y"));
+      await said;
+    };
+    /** Long enough for a press that waited to go out after the answer that is shown now. */
+    const settled = () => page.waitForTimeout(300);
 
-    test("the very first removal: an Undo pressed while it is on its way waits for it", async () => {
-      const start = await project();
+    test("while a removal is on its way, Undo does nothing, also later in another workspace", async () => {
+      await cell(0).click();
+      await page.keyboard.press("Alt+End");
+      await shown(["c002", "c003", "c004", "c005", "c001"]);
+      await menuOff(["edit.redo"]);
       const sent = sentSteps();
       const held = await hold("**/cuts/delete");
       await cell(0).click();
       await page.keyboard.press("Delete");
       await held.sent;
-      await page.keyboard.press("Control+z");
-      await page.waitForTimeout(200);
-      assert.deepEqual(sent, [], "the Undo waits");
+      await menuOff(["edit.undo", "edit.redo"]);
+      await pressInVain("undo");
+      await pressInVain("undo", "menu");
+      await page.getByTestId("workspace-fill").click();
+      await page.getByTestId("fill-workspace").waitFor();
       held.release();
-      await page.getByTestId("cut-grid-status").filter({ hasText: "Undone: 1 cut is back." }).waitFor({ timeout: 10_000 });
-      await projectIs(start, "after the Undo");
+      await page.getByTestId("workspace-arrange").click();
+      await count(4);
+      await menuOff(["edit.redo"]);
+      await settled();
+      assert.deepEqual(sent, []);
+      assert.equal((await project()).cuts.length, 4);
+      await page.keyboard.press("Control+z"); // a new press acts
+      await count(5);
       assert.deepEqual(sent, ["undo"]);
     });
 
-    test("a Redo pressed while the Undo before it is on its way waits for it", async () => {
-      await cell(0).click();
-      await page.keyboard.press("Delete");
-      await count(4);
-      const removed = await project();
-      const sent = sentSteps();
-      const held = await hold("**/cuts/undo");
-      await page.keyboard.press("Control+z");
-      await held.sent;
-      await page.keyboard.press("Control+y");
-      held.release();
-      await page.getByTestId("cut-grid-status").filter({ hasText: "Done again: 1 cut is removed." }).waitFor({ timeout: 10_000 });
-      await projectIs(removed, "after the Redo");
-      assert.deepEqual(sent, ["undo", "redo"]);
-    });
-
-    test("presses while an Undo is on its way are one step each, in their order", async () => {
-      const start = await project();
+    test("while an Undo is on its way, Undo and Redo do nothing, also later in another workspace", async () => {
       await cell(0).click();
       await page.keyboard.press("Alt+End");
       await shown(["c002", "c003", "c004", "c005", "c001"]);
-      const moved = await project();
       await cell(1).click();
       await page.keyboard.press("Delete");
       await count(4);
@@ -325,90 +311,194 @@ for (const name of browserNames) {
       const held = await hold("**/cuts/undo");
       await page.keyboard.press("Control+z");
       await held.sent;
-      await page.keyboard.press("Control+z");
-      await page.keyboard.press("Control+Shift+z");
+      for (const by of ["key", "menu"] as const) {
+        await pressInVain("redo", by);
+        await pressInVain("undo", by);
+      }
+      await page.getByTestId("workspace-fill").click();
+      await page.getByTestId("fill-workspace").waitFor();
       held.release();
-      await page.getByTestId("cut-grid-status").filter({ hasText: "Done again: the new order of the cuts." }).waitFor({ timeout: 10_000 });
-      await projectIs(moved, "after two times Undo and a Redo");
-      assert.deepEqual(sent, ["undo", "undo", "redo"]);
-      await page.keyboard.press("Control+z");
-      await projectIs(start, "and one more Undo");
+      await page.getByTestId("workspace-arrange").click();
+      await count(5); // the Undo that was sent is done
+      await settled();
+      assert.deepEqual(sent, ["undo"]);
+      await shown(["c002", "c003", "c004", "c005", "c001"]);
     });
 
-    test("when the request it waits for fails, an Undo or Redo does nothing", async () => {
+    test("a press that did nothing never takes back a change from outside", async () => {
+      const held = await hold("**/cuts/delete");
+      const sent = sentSteps();
+      await cell(0).click();
+      await page.keyboard.press("Delete");
+      await held.sent;
+      await pressInVain("undo");
+      const ids = ["c005", "c004", "c003", "c002", "c001"];
+      await call(env.client.api.PUT("/cuts/order", { body: { order: ids } }));
+      held.release();
+      await shown(ids.slice(0, 4));
+      await settled();
+      await shown(ids.slice(0, 4));
+      assert.deepEqual(sent, []);
+    });
+
+    test("after a removal or an Undo that failed, the next press acts on the step that is shown", async () => {
+      await cell(0).click();
+      await page.keyboard.press("Alt+End");
+      await shown(["c002", "c003", "c004", "c005", "c001"]);
+      const moved = await project();
       const sent = sentSteps();
       let held = await hold("**/cuts/delete");
       await cell(0).click();
       await page.keyboard.press("Delete");
       await held.sent;
-      let dropped = notSent("undo");
-      await page.keyboard.press("Control+z");
+      await pressInVain("undo");
       held.fail();
-      await dropped;
+      await menuOff(["edit.redo"]);
+      await settled();
       assert.deepEqual(sent, []);
+      assert.deepEqual(await project(), moved);
 
-      // With a step on both sides: neither a Redo nor a second Undo may act after an Undo that failed.
-      await page.keyboard.press("Alt+End");
-      await shown(["c002", "c003", "c004", "c005", "c001"]);
-      await cell(1).click();
-      await page.keyboard.press("Delete");
-      await count(4);
+      held = await hold("**/cuts/undo");
       await page.keyboard.press("Control+z");
-      await count(5);
-      await menuOff([]);
-      const now = await project();
-      for (const [key, command] of [["Control+y", "redo"], ["Control+z", "undo"]] as const) {
-        sent.length = 0;
-        held = await hold("**/cuts/undo");
-        await page.keyboard.press("Control+z");
-        await held.sent;
-        dropped = notSent(command);
-        await page.keyboard.press(key);
-        held.fail();
-        await dropped;
-        assert.deepEqual(sent, ["undo"], `${command} after the failed Undo`);
-        assert.deepEqual(await project(), now);
-      }
-      await page.keyboard.press("Control+y"); // a new press acts again
-      await count(4);
+      await held.sent;
+      await pressInVain("undo");
+      held.fail();
+      await problem("");
+      await menuOff(["edit.redo"]);
+      await settled();
+      assert.deepEqual(sent, ["undo"]);
+      await page.keyboard.press("Control+z");
+      await shown(["c001", "c002", "c003", "c004", "c005"]);
     });
 
-    test("the notice undoes its own removal only, however often its Undo is clicked", async () => {
-      await cell(0).click();
-      await page.keyboard.press("Alt+End");
-      await shown(["c002", "c003", "c004", "c005", "c001"]);
-      const moved = await project();
+    test("a press between the answer and its drawing never asks for a step that is over", async () => {
       await cell(0).click();
       await page.keyboard.press("Delete");
       await count(4);
+      await menuOff(["edit.redo"]);
+      const refused: number[] = [];
+      page.on("response", (response) => {
+        if (response.url().endsWith("/cuts/undo") && !response.ok()) refused.push(response.status());
+      });
+      await cell(0).click();
+      // Move the first cut to the end and press Ctrl+Z in every turn of the page until the order is back.
+      const presses = await page.evaluate(async () => {
+        const order = () => [...document.querySelectorAll("[data-testid=cut-cell]")]
+          .sort((a, b) => Number(a.getAttribute("data-index")) - Number(b.getAttribute("data-index")))
+          .map((el) => el.getAttribute("data-cut-id")).join();
+        const press = (init: KeyboardEventInit) =>
+          document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+        const turn = new MessageChannel();
+        const next = () => new Promise<void>((resolve) => {
+          turn.port1.onmessage = () => resolve();
+          turn.port2.postMessage(null);
+        });
+        const before = order();
+        const end = Date.now() + 10_000;
+        press({ key: "End", code: "End", altKey: true });
+        while (order() === before) {
+          if (Date.now() > end) throw new Error("the cut did not move");
+          await next();
+        }
+        let count = 0;
+        while (order() !== before) {
+          if (Date.now() > end) throw new Error("no press undid the move");
+          press({ key: "z", code: "KeyZ", ctrlKey: true });
+          count += 1;
+          await next();
+        }
+        return count;
+      });
+      assert.ok(presses > 1, "some presses came before the answer was drawn");
+      assert.deepEqual(refused, []);
+      assert.equal(await page.locator("p.error.banner").count(), 0);
+    });
+
+    test("two clicks on the notice's Undo are one step, and a failed one can be tried again", async () => {
+      await cell(0).click();
+      await page.keyboard.press("Delete");
+      await count(4);
+      const removedOne = await project();
+      await cell(0).click();
+      await page.keyboard.press("Delete");
+      await count(3);
       const button = page.getByTestId("removal-undo");
-      const sent = sentSteps();
-      let held = await hold("**/cuts/undo");
       // Twice before the page is drawn again, as a fast double click can.
-      await button.evaluate((el) => {
+      const twice = () => button.evaluate((el) => {
         (el as HTMLButtonElement).click();
         (el as HTMLButtonElement).click();
       });
+      const sent = sentSteps();
+      let held = await hold("**/cuts/undo");
+      await twice();
       await held.sent;
       assert.equal(await button.isDisabled(), true, "it is used");
-      // One that fails can be tried again.
       held.fail();
       await problem("");
       await page.waitForFunction(() => document.querySelector<HTMLButtonElement>("[data-testid=removal-undo]")?.disabled === false, undefined, { timeout: 10_000 });
       assert.deepEqual(sent, ["undo"]);
 
       held = await hold("**/cuts/undo");
-      const second = notSent("undo");
-      await button.evaluate((el) => {
-        (el as HTMLButtonElement).click();
-        (el as HTMLButtonElement).click();
-      });
+      await twice();
       await held.sent;
       held.release();
-      await second;
-      await notice().waitFor({ state: "detached" });
-      await projectIs(moved, "the move before the removal stays");
+      await count(4);
+      await settled();
+      await projectIs(removedOne, "the removal before it stays");
       assert.deepEqual(sent, ["undo", "undo"], "the failed one and the one that ran");
+    });
+
+    test("after the notice's Undo no notice of an older removal comes; the key still undoes that one", async () => {
+      const start = await project();
+      for (const left of [4, 3]) {
+        await cell(0).click();
+        await page.keyboard.press("Delete");
+        await count(left);
+      }
+      await page.getByTestId("removal-undo").click();
+      await count(4);
+      await settled();
+      assert.equal(await notice().count(), 0);
+      await page.keyboard.press("Control+z");
+      await count(5);
+      await projectIs(start, "after Ctrl+Z");
+      assert.equal(await notice().count(), 0);
+      await page.keyboard.press("Control+y");
+      await count(4);
+      await settled();
+      assert.equal(await notice().count(), 0, "a Redo is not a removal just made");
+    });
+
+    test("a change of the order or of the cuts ends the notice for good, also when it is taken back", async () => {
+      await cell(0).click();
+      await page.keyboard.press("Delete");
+      await count(4);
+      await notice().waitFor();
+      await page.getByTestId("workspace-fill").click();
+      await page.getByTestId("fill-workspace").waitFor();
+      await page.getByTestId("workspace-arrange").click();
+      await notice().waitFor(); // looking elsewhere changes nothing
+      await cell(0).click();
+      await page.keyboard.press("Alt+End");
+      await shown(["c003", "c004", "c005", "c002"]);
+      await notice().waitFor({ state: "detached" });
+      await menuOff(["edit.redo"]);
+      await page.keyboard.press("Control+z");
+      await shown(["c002", "c003", "c004", "c005"]);
+      await settled();
+      assert.equal(await notice().count(), 0, "after the Undo of the move");
+
+      await cell(0).click();
+      await page.keyboard.press("Delete");
+      await count(3);
+      await notice().waitFor();
+      const added = await call(env.client.api.POST("/cuts/import", { body: { files: [images[5]!] } }));
+      await count(4);
+      await notice().waitFor({ state: "detached" });
+      await call(env.client.api.POST("/cuts/import/undo", { body: { ids: added.cuts.map((cut) => cut.id), restoreBlank: false } }));
+      await menuOff(["edit.redo"]);
+      await settled();
+      assert.equal(await notice().count(), 0, "after the import was taken back");
     });
 
     test("an Edit command of the menu for another opening is not run, and says so", async () => {

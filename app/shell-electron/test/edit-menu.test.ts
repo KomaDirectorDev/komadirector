@@ -90,13 +90,18 @@ describe("the Edit menu's Undo and Redo", () => {
     await page.locator('[data-cut-id="c003"]').click();
     await page.keyboard.press("Delete");
     await shows("c002,c001", "the removal");
+    await off(["edit.redo"], "after the removal");
 
+    // A step asked for while another is on its way does nothing, so each waits until the menu offers it.
     await clickMenu(app, "edit.undo");
     await shows("c002,c003,c001", "Undo of the removal");
+    await off([], "with a step on both sides");
     await page.keyboard.press("Control+Z");
     await shows("c001,c002,c003", "Ctrl+Z of the move");
     await off(["edit.undo"], "with every step undone");
     await page.keyboard.press("Control+Y");
+    await shows("c002,c003,c001", "Ctrl+Y of the move");
+    await off([], "with a step on both sides again");
     await clickMenu(app, "edit.redo");
     await shows("c002,c001", "both steps again");
     await off(["edit.redo"], "with every step done again");

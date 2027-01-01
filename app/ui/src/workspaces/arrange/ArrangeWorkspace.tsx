@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { type Page, type ProjectView, useOpeningNow, useProjectActions, useSetting } from "../../core/queries.ts";
+import { type Page, type ProjectView, useCutChanges, useOpeningNow, useProjectActions, useSetting } from "../../core/queries.ts";
 import { getShell } from "../../shell/index.ts";
 import { useUi } from "../../state/ui.ts";
 import { activeGapList, firstUnfilledGap } from "../fill/model.ts";
@@ -74,15 +74,8 @@ export function ArrangeWorkspace({ project }: { project: ProjectView }) {
     selectedDone.current = undoDone;
     if (undoDone.back.length > 0) setSelection({ ids: new Set(undoDone.back), anchor: undoDone.back[0]! });
   }, [undoDone, order, setSelection]);
-  const removal = removalToNotice(project, useCutUndoState((s) => s.dismissed));
-  const dismissRemoval = useCutUndoState((s) => s.dismiss);
-  const [undoingRemoval, setUndoingRemoval] = useState<string | null>(null);
-  /** The Undo of the notice: of its own removal only, so a second click never takes back the change before it. */
-  const undoRemoval = async (step: string) => {
-    setUndoingRemoval(step);
-    await runCutStep("undo", step);
-    setUndoingRemoval((current) => (current === step ? null : current));
-  };
+  const removal = removalToNotice(project, useCutUndoState((s) => s.removed));
+  const { underWay } = useCutChanges();
   // The notice whose Undo is under way: only its own button waits, never a later project's.
   const [undoing, setUndoing] = useState<typeof notice>(null);
   // Undo an import: remove its cuts and bring back the blank cut it replaced. The core refuses it
@@ -234,10 +227,10 @@ export function ArrangeWorkspace({ project }: { project: ProjectView }) {
           <div className="banner" role="status" data-testid="removal-notice">
             <p>
               {removedText(removal)}{" "}
-              <button type="button" data-testid="removal-undo" disabled={undoingRemoval === removal.step} onClick={() => void undoRemoval(removal.step)}>
+              <button type="button" data-testid="removal-undo" disabled={underWay} onClick={() => runCutStep("undo")}>
                 Undo
               </button>{" "}
-              <button type="button" data-testid="removal-dismiss" onClick={() => dismissRemoval(removal.step)}>
+              <button type="button" data-testid="removal-dismiss" onClick={() => useCutUndoState.setState({ removed: null })}>
                 Dismiss
               </button>
             </p>

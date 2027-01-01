@@ -3,7 +3,7 @@
  * mutations write it and put the answer straight into the cache, and core events invalidate what changed.
  */
 import { type CoreClient, CoreError, type CoreEvent, PROJECT_WARNING_HEADER, type Schema, call, callWithResponse } from "@komadirector/core-client";
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { type AssistantStatus, newerStatus, uiAction } from "../assistant/model.ts";
 import { type Job, type JobList, removeJobs, scopeJobs, upsert } from "../jobs/model.ts";
@@ -786,44 +786,41 @@ export function inOpening(opening: string): { headers: Record<string, string> } 
   return { headers: openingHeader(opening) };
 }
 
-/** Removals, moves, Undo and Redo of the cuts run one after the other, each on what the one before it left. */
-const CUT_STEPS = { id: "cut-steps" };
-const cutChangeFailed = () => useCutUndoState.setState((s) => ({ failed: s.failed + 1 }));
+/** Marks the removals, moves, Undos and Redos of the cuts, so that `useCutChanges` sees them on their way. */
+const CUT_CHANGE = ["cut-change"];
 
 /**
- * Undo or Redo the next step of the cuts, once the changes, Undos and Redos asked for before it are over. Which step that
- * is shows only then. With `only` it runs that step and no other. It answers with the step and the project, or null when
- * it has nothing to do: another project is shown, there is no such step, or something asked for before it failed
- * (`failed`, the count when the user acted), so the next step is not the one the user meant.
+ * Whether a removal, move, Undo or Redo of the cuts is on its way: `underWay` as last drawn, and `isUnderWay` right now
+ * for a page that shows `project`. There a change is over only when its answer is drawn: before, the page still shows
+ * the step from before it.
  */
+export function useCutChanges(): { underWay: boolean; isUnderWay: (project: ProjectView) => boolean } {
+  const queryClient = useQueryClient();
+  const core = coreKey(useCoreClient());
+  const underWay = useIsMutating({ mutationKey: CUT_CHANGE }) > 0;
+  const isUnderWay = (project: ProjectView) => {
+    const now = queryClient.getQueryData<ProjectView | null>(keys.project(core));
+    return queryClient.isMutating({ mutationKey: CUT_CHANGE }) > 0 || now?.undo?.step !== project.undo?.step || now?.redo?.step !== project.redo?.step;
+  };
+  return { underWay, isUnderWay };
+}
+
+/** Undo or Redo `step`, the next one of the cuts that the user saw. The core refuses it when it is not the next any more. */
 export function useCutSteps() {
   const client = useCoreClient();
   const queryClient = useQueryClient();
   const core = coreKey(client);
-  const { started, done } = projectAnswers(queryClient, core);
+  const { started, doneProject } = projectAnswers(queryClient, core);
   return useMutation({
-    scope: CUT_STEPS,
-    mutationFn: async ({ command, opening, failed, only }: InOpening<{ command: EditCommand; failed: number; only?: string | undefined }>) => {
-      const now = queryClient.getQueryData<ProjectView | null>(keys.project(core));
-      const step = now?.opening === opening ? now[command] : null;
-      if (!step || (only !== undefined && step.step !== only) || useCutUndoState.getState().failed !== failed) {
-        console.info(`arrange: ${command} of the cuts not sent: the step it was asked for is not there`);
-        return null;
-      }
-      if (step.blocked !== null) throw new Error(step.blocked);
-      const body = { step: step.step };
-      const request = { body, ...inOpening(opening) };
-      return { step, project: await call(command === "undo" ? client.api.POST("/cuts/undo", request) : client.api.POST("/cuts/redo", request)) };
+    mutationKey: CUT_CHANGE,
+    mutationFn: ({ command, step, opening }: InOpening<{ command: EditCommand; step: string }>) => {
+      const request = { body: { step }, ...inOpening(opening) };
+      return call(command === "undo" ? client.api.POST("/cuts/undo", request) : client.api.POST("/cuts/redo", request));
     },
     onMutate: started,
-    onSuccess: (ran, vars, context) => {
-      if (ran) done(ran, vars, context);
-    },
+    onSuccess: doneProject,
     // Refused or not answered: the steps shown may be old.
-    onError: () => {
-      cutChangeFailed();
-      return queryClient.invalidateQueries({ queryKey: keys.project(core) });
-    },
+    onError: () => queryClient.invalidateQueries({ queryKey: keys.project(core) }),
   });
 }
 
@@ -947,7 +944,7 @@ export function useProjectActions() {
         ? queryClient.invalidateQueries({ queryKey: keys.project(core) }) : undefined,
     }),
     move: useMutation({
-      scope: CUT_STEPS,
+      mutationKey: CUT_CHANGE,
       mutationFn: ({ opening, ...body }: InOpening<{ ids: string[]; index: number }>) => call(client.api.POST("/cuts/move", { body, ...inOpening(opening) })),
       // Show the new order at once; the core's answer replaces it (or the refetch restores it on failure).
       onMutate: async ({ ids, index, opening }) => {
@@ -968,17 +965,16 @@ export function useProjectActions() {
         return request;
       },
       onSuccess: doneProject,
-      onError: () => {
-        cutChangeFailed();
-        void queryClient.invalidateQueries({ queryKey: keys.project(core) });
-      },
+      onError: () => void queryClient.invalidateQueries({ queryKey: keys.project(core) }),
     }),
     remove: useMutation({
-      scope: CUT_STEPS,
+      mutationKey: CUT_CHANGE,
       mutationFn: ({ ids, opening }: InOpening<{ ids: string[] }>) => call(client.api.POST("/cuts/delete", { body: { ids }, ...inOpening(opening) })),
       onMutate: started,
-      onSuccess: doneProject,
-      onError: cutChangeFailed,
+      onSuccess: (view, vars, context) => {
+        doneProject(view, vars, context);
+        if (view.undo) useCutUndoState.setState({ removed: { step: view.undo.step, revision: view.revision } });
+      },
     }),
     duplicate: useMutation({
       mutationFn: ({ ids, opening }: InOpening<{ ids: string[] }>) => call(client.api.POST("/cuts/duplicate", { body: { ids }, ...inOpening(opening) })),
