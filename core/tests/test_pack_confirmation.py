@@ -7,6 +7,7 @@ folders, reverts, files changed on disk, Save as) are in the ComfyUI plugin's `t
 from __future__ import annotations
 
 import concurrent.futures
+import copy
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -21,12 +22,14 @@ from test_workflow_editing import FakeWorkflowPlugin
 
 from komadirector import plugins as pl
 from komadirector.api import ApiConfig, create_app
-from komadirector.api.state import CoreState
+from komadirector.api.state import CoreState, ProjectScope, request_scope
+from komadirector.assistant.grants import create_workflow_body
 from komadirector.jobs import JobState
 from komadirector.project.errors import ProjectWriteError
 
 RECEIVED, BASE, NEW = "generate.received", "generate.base", "generate.mine"
 NOTE = "was not confirmed before this edit; confirm it before it runs"
+CREATED = "was created without being shown on a card; confirm it before it runs"
 
 
 class Base(Pack):
@@ -126,7 +129,7 @@ def test_an_approved_edit_does_not_confirm_a_received_pack(
     assert any(NOTE in line for line in written["diff"])  # the agent reads it
     record = room.desk.user("GET", "/assistant/records")["records"][-1]
     assert any(NOTE in line for line in record["workflowDiff"])
-    assert "edited but not trusted" in caplog.text
+    assert "written but not trusted: it was not confirmed" in caplog.text
 
     room.confirm()  # the dialog asks as usual, for the pack as it is now
     assert room.job() == "ran"
@@ -274,10 +277,121 @@ def test_a_pack_that_does_not_say_what_it_was_is_not_confirmed(
     assert not room.trusted()
 
 
-def test_a_new_pack_is_confirmed_as_before(room: Room) -> None:
-    """Create is unchanged: the whole pack is the approved proposal."""
-    mapping = {"id": NEW, "role": "generate", "parameters": {}}
-    new = room.staged(mapping=mapping, new_pack=True)
-    room.desk.call("create_workflow_pack", pack_id=NEW, role="generate", **new)
+def _create(room: Room, monkeypatch: pytest.MonkeyPatch, source: str = RECEIVED) -> dict[str, Any]:
+    """The assistant validates a new pack made from `source` and creates it; the tool's answer."""
+    real = FakeWorkflowPlugin.create_workflow_pack
+
+    def create(self: Any, folder: Any, pack_id: str, role: str, workflow: Any, *a: Any, **k: Any) -> Any:
+        written = real(self, folder, pack_id, role, workflow, *a, **k)
+        room.saved[pack_id] = workflow  # as a real store keeps it in the project folder
+        return written
+
+    monkeypatch.setattr(Pack, "create_workflow_pack", create)
+    mapping = copy.deepcopy(Pack(NEW, {}, [])._mapping)  # what the pack has once it is loaded
+    new = room.staged(source, mapping=mapping, new_pack=True)
+    answer = room.desk.call("create_workflow_pack", pack_id=NEW, role="generate", **new)
+    written: dict[str, Any] = json.loads(answer)
+    return written
+
+
+@pytest.mark.parametrize("source", [RECEIVED, BASE])
+@pytest.mark.parametrize("mode", ["auto", "always"])
+def test_a_new_pack_the_user_saw_on_no_card_is_not_confirmed(
+    room: Room, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, mode: str, source: str
+) -> None:
+    """Whatever it was made from: a copy of a received pack does not get past the question either."""
+    caplog.set_level("INFO", logger="komadirector")
+    room.desk.mode(mode)
+    written = _create(room, monkeypatch, source)
+    assert room.desk.service._entries[-1].status == "auto"
+    assert room.saved[NEW]["1"]["inputs"]["steps"] == 77  # written, and only not confirmed
+
+    assert room.records() == []
+    assert any(CREATED in line for line in written["diff"])
+    record = room.desk.user("GET", "/assistant/records")["records"][-1]
+    assert any(CREATED in line for line in record["workflowDiff"])
+    assert "written but not trusted: it was created without" in caplog.text
+    room.desk.mode("manual")
+    with room.desk.service._lock:
+        room.desk.service._always_tools = set()
+    room.reload()
+    assert not room.trusted(NEW) and room.job(NEW) == "ProjectPluginUntrustedError"
+    assert room.ran == []
+
+
+@pytest.mark.parametrize("always", [False, True])
+def test_a_new_pack_the_user_allowed_on_its_card_is_confirmed(
+    room: Room, monkeypatch: pytest.MonkeyPatch, always: bool
+) -> None:
+    """The card showed the whole pack. Its answer Always allow counts for this pack, not for later ones."""
+    user = room.desk.user
+
+    def allow(method: str, path: str, body: Any = None) -> Any:
+        if path.startswith("/assistant/approvals/"):
+            body = {**body, "always": always}
+        return user(method, path, body)
+
+    monkeypatch.setattr(room.desk, "user", allow)
+    written = _create(room, monkeypatch)
+    assert room.desk.service._entries[-1].status == ("always" if always else "allowed")
+    assert not any("confirm it" in line for line in written["diff"])
     assert [r["pluginId"] for r in room.records()] == [NEW]
     assert not room.trusted()  # the received pack that validated it
+    room.reload()
+    assert room.trusted(NEW) and room.job(NEW) == "ran"
+    assert ("create_workflow_pack" in room.desk.service._always_tools) is always
+
+
+def test_the_agent_cannot_say_that_the_user_saw_a_card(room: Room) -> None:
+    """No field of the approval or of the request reaches the decision: the call is refused, or nothing
+    is recorded."""
+    room.desk.mode("auto")
+    mapping = {"id": NEW, "role": "generate", "parameters": {}}
+    new = room.staged(mapping=mapping, new_pack=True)
+    args = {"pack_id": NEW, "role": "generate", "base_plugin_id": None, "provider_plugin_id": RECEIVED}
+    args |= {**new, "note": ""}
+    for name in ("on_card", "onCard", "confirmed"):
+        assert "grant" not in room.desk.approve("create_workflow_pack", {**args, name: True}).json()
+    grant = room.desk.approve("create_workflow_pack", args).json()["grant"]
+    body = create_workflow_body(args)
+    assert room.desk.send(grant, "POST", "/workflows", {**body, "onCard": True}).status_code == 403
+    assert room.desk.send(grant, "POST", "/workflows", body).status_code == 200
+    assert room.records() == []
+
+
+def test_a_new_pack_of_the_user_is_confirmed(room: Room) -> None:
+    """Made through the app's own route, while the assistant is in Auto."""
+    room.desk.mode("auto")
+    ops = [{"op": "set_input", "node_id": "1", "input": "steps", "value": 40}]
+    mapping = {"id": NEW, "role": "generate", "parameters": {}}
+    staged = room.desk.user(
+        "POST", f"/plugins/{BASE}/workflow/validate", {"ops": ops, "mapping": mapping, "newPack": True}
+    )
+    body = {k: staged[k] for k in ("proposalId", "workflowHash", "mappingHash")}
+    room.desk.user("POST", "/workflows", {**body, "packId": NEW, "role": "generate"})
+    assert [r["pluginId"] for r in room.records()] == [NEW]
+
+
+def test_an_edit_keeps_a_new_pack_unconfirmed(room: Room, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Create without a card, then an edit, with or without one: still nobody confirmed the pack."""
+    room.desk.mode("auto")
+    _create(room, monkeypatch, BASE)
+    room.reload()
+    for mode in ("auto", "manual"):
+        room.desk.mode(mode)
+        assert any(NOTE in line for line in room.edit(NEW, 80)["diff"])
+        assert not room.trusted(NEW)
+    room.confirm(NEW)
+    assert room.job(NEW) == "ran"
+
+
+def test_a_request_of_the_agent_without_its_grant_is_not_the_users(room: Room) -> None:
+    """Fails closed: no scope, or an assistant's request that holds no grant, is no user request."""
+    state = room.desk.state
+    assert not state.seen_by_user()
+    for scope, seen in ((ProjectScope(), True), (ProjectScope(assistant=True), False)):
+        token = request_scope.set(scope)
+        try:
+            assert state.seen_by_user() is seen
+        finally:
+            request_scope.reset(token)
