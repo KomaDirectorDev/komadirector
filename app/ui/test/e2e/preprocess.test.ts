@@ -129,11 +129,13 @@ for (const name of browserNames) {
       await page.getByTestId("trust-cancel-btn").click();
       await dialog.waitFor({ state: "detached" });
       assert.equal(await trusted(), false);
+      await page.getByTestId("preprocess-error").waitFor(); // still true: nobody confirmed it
 
       await page.getByTestId("preprocess-run").click();
       await page.getByTestId("trust-confirm-btn").click({ timeout: 15_000 });
       await dialog.waitFor({ state: "detached", timeout: 15_000 });
       assert.equal(await trusted(), true);
+      await page.getByTestId("preprocess-error").waitFor({ state: "detached", timeout: 10_000 }); // before the next run
       const answer = page.waitForResponse((r) => r.url().includes("/preprocess/run") && r.request().method() === "POST");
       await page.getByTestId("preprocess-run").click();
       assert.equal((await answer).status(), 200);

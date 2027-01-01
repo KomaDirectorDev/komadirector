@@ -18,6 +18,8 @@ import {
   updateStepSettings,
 } from "./preprocess.ts";
 
+const isUntrusted = (err: unknown): boolean => err instanceof CoreError && err.type === "ProjectPluginUntrustedError";
+
 function defaultSettingsOf(plugin: Plugin | undefined): Record<string, unknown> {
   if (!plugin) return {};
   const normalized = normalizeSettingsSchema(plugin.settingsSchema, plugin.capabilities);
@@ -57,6 +59,7 @@ export function PreprocessPanel({
   const [selectedPluginId, setSelectedPluginId] = useState<string>("");
   const defaultPreprocess = useDefaultPlugin("preprocess");
   const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
+  const [refusedPluginId, setRefusedPluginId] = useState<string | null>(null);
 
   const effectivePluginId =
     selectedPluginId && pluginById.has(selectedPluginId)
@@ -67,9 +70,13 @@ export function PreprocessPanel({
   const running = isCutPreprocessRunning(jobs, cut.id) || actions.runCutPreprocess.isPending;
   const steps = cut.preprocess;
   const enabledCount = steps.filter((s) => s.enabled).length;
+  const runError = actions.runCutPreprocess.error;
+  // The refusal of a pack the user has confirmed since is no longer true.
+  const confirmedSince =
+    isUntrusted(runError) && refusedPluginId !== null && pluginById.get(refusedPluginId)?.projectTrusted === true;
   const errorMessage =
     actions.setCutPreprocess.error?.message ??
-    actions.runCutPreprocess.error?.message ??
+    (confirmedSince ? undefined : runError?.message) ??
     latestCutPreprocessError(jobs, cut.id);
 
   const commitSteps = (nextSteps: ReturnType<typeof addStep>) => {
@@ -81,9 +88,10 @@ export function PreprocessPanel({
       { opening, cutId: cut.id, useCache: true },
       {
         onError: (err) => {
-          if (!(err instanceof CoreError) || err.type !== "ProjectPluginUntrustedError") return;
+          if (!isUntrusted(err)) return;
           // The core checks the steps in their order, so it refused the first one that is not confirmed.
           const refused = steps.find((s) => s.enabled && pluginById.get(s.pluginId)?.projectTrusted === false);
+          setRefusedPluginId(refused?.pluginId ?? null);
           if (refused && openingNow() === opening) openTrustDialog(refused.pluginId);
         },
       },
