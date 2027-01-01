@@ -31,7 +31,6 @@ for (const name of browserNames) {
   test(`no place calls a plugin missing before the list is there (${name})`, { timeout: 90_000 }, async () => {
     const env = await startEnv();
     try {
-      await projectWithCuts(env, 2);
       await call(env.client.api.PUT("/settings/values/{key}", { params: { path: { key: "plugins.default.render" } }, body: "render.gone" as never }));
       const browser = await BROWSERS[name]!.launch({ headless: true });
       try {
@@ -128,14 +127,16 @@ for (const name of browserNames) {
         ];
 
         /** Loads the page again with `answer` for the list of plugins. */
-        const load = async (answer: Parameters<Page["route"]>[1]) => {
+        const load = async (answer: Parameters<Page["route"]>[1], whileAway?: () => Promise<void>) => {
           const loadAgain = await leavePage(page);
+          await whileAway?.();
           await page.route("**/plugins", answer);
           await loadAgain();
           await page.getByTestId("project-name").filter({ hasText: "project-" }).waitFor();
         };
 
-        // The list is on its way.
+        // The list is on its way. The project is made only now: a page that has the real list classifies the gap Fill
+        // shows, the project keeps the class, and Fill then rightly misses no classifier.
         let release!: () => void;
         const held = new Promise<void>((resolve) => (release = resolve));
         const empty = JSON.stringify({ contractVersion: "1", knownCapabilities: [], plugins: [], problems: [] });
@@ -144,7 +145,7 @@ for (const name of browserNames) {
           await load(async (route) => {
             await held;
             await route.fulfill(fulfilEmpty);
-          });
+          }, () => projectWithCuts(env, 2));
           for (const { place, area, go, waits = [LOADING] } of places) {
             await go();
             const texts = await pluginTexts(page, area);

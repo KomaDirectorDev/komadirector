@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import logging
 import math
 import os
 import secrets
@@ -47,10 +48,11 @@ from .model import (
 )
 from .store import OpenProject
 
+log = logging.getLogger(__name__)
+
 WIDE_ASPECT = 1.35
 TALL_ASPECT = 0.65
 SMALL_AREA = 0.12
-CANDIDATE_SECONDS = 0.5
 CLIP_SECONDS = 2.0
 """Automatic length of a clip whose frame count or fps is unknown."""
 CLIP_FIT: ClipFit = "contain"
@@ -134,12 +136,24 @@ class _PlannedItem:
     timed_gap: bool = False
 
 
+def _placed_keys(project: Project) -> dict[str, Key]:
+    """Every key by id, placed as a build plays it: see `timing.fit_key_times`.
+
+    Only keys of gaps that play key-timed stills can move; the others are not shown.
+    """
+    keys = {key.id: key for key in project.keys}
+    for gap in project.active_gaps():
+        if gap.transition is None and gap.clip is None and timing.gap_has_timed_keys(gap, keys):
+            keys = timing.fit_key_times(gap, keys, timing.image_frames(project.settings.fps))
+    return keys
+
+
 def _auto_plan(op: OpenProject) -> list[_PlannedItem]:
     """What the automatic timeline shows, in order, with transitions and key-timed spans."""
     project = op.project
-    keys = {key.id: key for key in project.keys}
+    keys = _placed_keys(project)
     gaps = {gap.after: gap for gap in project.active_gaps()}
-    default_frames = max(1, round(CANDIDATE_SECONDS * project.settings.fps))
+    default_frames = timing.image_frames(project.settings.fps)
     plan: list[_PlannedItem] = []
     entering = "cut"
     for cut in project.cuts:
@@ -216,7 +230,7 @@ def _auto_item(op: OpenProject, ref: str, transition: str = "cut") -> TimelineIt
         motion, duration = _cut_preset(aspect, 1.0, fps)
     else:
         _image_aspect(op, ref, still=True)
-        motion, duration = "static", max(1, round(CANDIDATE_SECONDS * fps))
+        motion, duration = "static", timing.image_frames(fps)
     return TimelineItem(ref=ref, duration_frames=duration, motion=motion, transition=transition)
 
 
@@ -327,6 +341,8 @@ def build_timeline(op: OpenProject) -> TimelineBuild:
 
     Properties the author edited (FR-14) are kept for every item that is still on the rebuilt
     timeline, matched by its ref (and, for a ref that appears more than once, its occurrence).
+    A key that is too early for the images before it moves later, so that each has a frame; its new
+    offset is saved with the timeline (docs/plan.md §7, rule 5).
     Edited items that are not on it any more (an image no longer chosen, a gap filled by a
     transition) are reported in `dropped`.
     """
@@ -342,7 +358,13 @@ def build_timeline(op: OpenProject) -> TimelineBuild:
         else:
             timeline.append(item)
     dropped = [DroppedEdit(item.ref, list(item.edited)) for key, item in edited.items() if key not in keys]
-    return TimelineBuild(_save_timeline(op, timeline), dropped)
+    placed = _placed_keys(op.project)
+    saved_keys = [placed[key.id] for key in op.project.keys]
+    moved = sum(new != old for new, old in zip(saved_keys, op.project.keys, strict=True))
+    changed = _save_timeline(op, timeline, saved_keys)
+    if moved:
+        log.info("timeline build moved %d keys to make room for the images before them", moved)
+    return TimelineBuild(changed, dropped)
 
 
 def transition_gap(op: OpenProject, timeline: list[TimelineItem], index: int) -> tuple[str, str] | None:

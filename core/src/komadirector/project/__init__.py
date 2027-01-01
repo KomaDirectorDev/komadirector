@@ -6,6 +6,7 @@ from .errors import (
     ProjectError,
     ProjectNotFoundError,
     ProjectWriteError,
+    UnopenableProjectError,
     UnsupportedVersionError,
 )
 from .gaps import GapError
@@ -50,6 +51,7 @@ __all__ = [
     "RelPath",
     "Run",
     "TimelineItem",
+    "UnopenableProjectError",
     "UnsupportedVersionError",
     "create",
     "gaps",

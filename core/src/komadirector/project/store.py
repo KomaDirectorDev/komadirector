@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import secrets
 import sys
@@ -16,15 +17,24 @@ import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import ValidationError
 
 from ..fileio import replace_file
 from . import staging
-from .errors import CorruptProjectError, ProjectError, ProjectNotFoundError, ProjectWriteError
+from .errors import (
+    CorruptProjectError,
+    ProjectError,
+    ProjectNotFoundError,
+    ProjectWriteError,
+    UnopenableProjectError,
+)
 from .migrations import CURRENT_VERSION, migrate
 from .model import Project, ProjectSettings
+from .repair import repair_zero_frames
+
+log = logging.getLogger(__name__)
 
 PROJECT_FILE = "project.json"
 FOLDERS = ("cuts", "derived", "gaps", "pages", "runs", "cache/thumbs", "renders")
@@ -180,7 +190,8 @@ def open_project(folder: Path) -> OpenProject:
     Open leaves the folder as it was. A folder that is a private staging folder (a project being
     created or saved, `staging.is_staging`) is refused, so an Open never adopts a half-made project.
     Orphaned output keys are reported as warnings so that projects affected by an
-    earlier split can still be opened.
+    earlier split can still be opened. Images that an earlier version saved with 0 frames are repaired in
+    memory (`repair_zero_frames`); any other damage is refused.
     """
     folder = Path(folder)
     if staging.is_staging(folder):
@@ -199,7 +210,10 @@ def open_project(folder: Path) -> OpenProject:
     try:
         project = Project.model_validate(doc)
     except ValidationError as e:
-        raise CorruptProjectError(f"{path}: {e}") from e
+        repaired = repair_zero_frames(doc)
+        if repaired is None:
+            raise CorruptProjectError(f"{path}: {e}") from e
+        project = repaired
     for problem in project.key_tree_problems():
         print(f"KomaDirector: warning: {path}: {problem}", file=sys.stderr)
     return OpenProject(folder, project, saved_hash=_digest(raw), identity=folder_identity(folder))
@@ -220,18 +234,41 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _check_opens(doc: dict[str, Any]) -> None:
+    """Refuse to write a document that `open_project` refuses, so a save never costs the user the project."""
+    try:
+        Project.model_validate(migrate(doc))
+    except ValidationError as e:
+        problems = e.errors(include_url=False, include_context=False, include_input=False)
+        first = problems[0]
+        # Only the kind of the first problem: a place or message can quote the user's own names.
+        log.error(
+            "project not saved: it could not be opened again (%d problems, first: %s)",
+            len(problems),
+            first["type"],
+        )
+        where = ".".join(str(part) for part in first["loc"])
+        more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+        raise UnopenableProjectError(
+            "the change was not saved, because the project could not be opened again with it: "
+            f"{f'{where}: ' if where else ''}{first['msg']}{more}. The last saved project is unchanged."
+        ) from e
+
+
 def save(folder: Path, project: Project) -> str:
     """Write project.json atomically: a temporary file in the same folder, then replace.
 
-    An invalid key tree or a write failure leaves the previous project.json untouched. File system
-    errors are raised as ProjectWriteError so the API can report them. Returns the SHA-256 of the
-    written file.
+    An invalid key tree, a project that could not be opened again (UnopenableProjectError) or a write
+    failure leaves the previous project.json untouched. File system errors are raised as
+    ProjectWriteError so the API can report them. Returns the SHA-256 of the written file.
     """
     folder = Path(folder)
     problems = project.key_tree_problems()
     if problems:
         raise ProjectError(f"cannot save {folder / PROJECT_FILE}: {'; '.join(problems)}")
-    text = json.dumps(project.to_json_dict(), ensure_ascii=False, indent=2) + "\n"
+    doc = project.to_json_dict()
+    _check_opens(doc)
+    text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
     try:
         fd, tmp = tempfile.mkstemp(prefix=".project.", suffix=".tmp", dir=folder)
     except OSError as e:

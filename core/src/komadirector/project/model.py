@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import itertools
 import math
+from functools import lru_cache
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Annotated, Any, Literal
 
@@ -18,6 +19,7 @@ from pydantic.alias_generators import to_camel
 from ..plugins.contract import ClipFit, ClipRetime, GapClass, Intent
 
 
+@lru_cache(maxsize=16384)  # every save checks every path of the project again
 def check_relative(value: str) -> str:
     """Accept only a relative path that stays inside the project folder."""
     if not value:

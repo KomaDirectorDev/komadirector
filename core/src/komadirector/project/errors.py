@@ -41,6 +41,13 @@ class ProjectWriteError(ProjectError):
     """project.json could not be written (read-only folder, disk full, file locked)."""
 
 
+class UnopenableProjectError(ProjectError):
+    """A change would save a project that the core itself refuses to open (HTTP 500); nothing was written.
+
+    The last guard against a defect of the core, not an answer to bad input: no operation should reach it.
+    """
+
+
 class UnsupportedVersionError(ProjectError):
     """project.json was written by a newer program, or no migration path exists."""
 
