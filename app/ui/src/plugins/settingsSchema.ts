@@ -8,11 +8,20 @@ export interface SettingsIssue {
   type: string;
 }
 
+/** A plugin's settings schema as the form uses it, and which of its settings need special care. */
 export interface NormalizedSettingsSchema {
   schema: RJSFSchema;
   uiSchema: UiSchema;
   hiddenFields: string[];
+  /** Dotted paths of the single fields that hold the name of an environment variable. */
   envVarFields: string[];
+  /**
+   * The top-level settings that are or contain the name of an environment variable: also in a list, a map
+   * or a union, and where a reference cannot be followed.
+   */
+  envVarSettings: string[];
+  /** Whether a saved setting that is not one of the schema's may hold such a name. */
+  unlistedMayNameEnvVar: boolean;
 }
 
 interface NormalizeContext {
@@ -184,6 +193,42 @@ function isEnvVarField(prop: JsonObject): boolean {
   return ext === "env-var" || (isPlainObject(ext) && ext.kind === "env-var");
 }
 
+/** Keywords whose value is data, not a schema. */
+const DATA_KEYWORDS = new Set(["default", "enum", "const", "examples", "required", "x-komadirector"]);
+/** Keywords whose value is a map from names to schemas: the names mean nothing here. */
+const SCHEMA_MAPS = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"]);
+
+/**
+ * Whether a value under `schema` may be the name of an environment variable: some schema reachable from it
+ * has the mark, or cannot be followed (the core reads it in the same way, `env_var_settings`).
+ */
+function mayNameEnvVar(schema: unknown, root: JsonObject): boolean {
+  const seen = new Set<JsonObject>();
+  const open: unknown[] = [schema];
+  while (open.length > 0) {
+    const node = open.pop();
+    if (Array.isArray(node)) {
+      open.push(...(node as unknown[]));
+      continue;
+    }
+    if (!isPlainObject(node) || seen.has(node)) continue;
+    seen.add(node);
+    if (isEnvVarField(node) || "$dynamicRef" in node || "$recursiveRef" in node || (node !== root && "$id" in node)) return true;
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "$ref") {
+        const target = value === "#" ? root : typeof value === "string" ? resolveJsonPointer(root, value) : null;
+        if (target === null) return true;
+        open.push(target);
+      } else if (SCHEMA_MAPS.has(key)) {
+        if (isPlainObject(value)) open.push(...Object.values(value));
+      } else if (!DATA_KEYWORDS.has(key)) {
+        open.push(value);
+      }
+    }
+  }
+  return false;
+}
+
 function setNestedUiSchema(rootUi: UiSchema, path: readonly string[], entry: UiSchema): void {
   let cursor: Record<string, unknown> = rootUi;
   for (let i = 0; i < path.length - 1; i++) {
@@ -297,6 +342,12 @@ export function normalizeSettingsSchema(
     hiddenFields: [],
     envVarFields: [],
   };
+  // Before the form's own changes: they edit the schema in place and leave parts of it out.
+  const { properties } = unwrapNode(cloneObject(cloned), cloned, new Set()).node;
+  const envVarSettings = Object.entries(isPlainObject(properties) ? properties : {})
+    .filter(([, property]) => mayNameEnvVar(property, cloned))
+    .map(([name]) => name);
+  const unlistedMayNameEnvVar = mayNameEnvVar(cloned, cloned);
   const schema = normalizeSchemaNode(cloned, ctx, new Set(), []);
   delete schema.title;
   delete schema.description;
@@ -309,6 +360,8 @@ export function normalizeSettingsSchema(
     uiSchema: ctx.uiSchema,
     hiddenFields: ctx.hiddenFields,
     envVarFields: ctx.envVarFields,
+    envVarSettings,
+    unlistedMayNameEnvVar,
   };
 }
 
@@ -343,18 +396,22 @@ export function pruneHiddenValues(
  * The settings of a saved run for the settings form, without the names of environment variables.
  *
  * A run is saved in the project, which may come from someone else. The name decides which value is sent to
- * the plugin's service, so a setting that is or contains one keeps the user's `current` value.
+ * the plugin's service, so a setting that is or contains one keeps the user's `current` value. So does a
+ * setting that the schema does not list, when the plugin has such names: the form would not show it.
  */
 export function reusedRunSettings(
   saved: Record<string, unknown>,
   current: Record<string, unknown>,
-  { hiddenFields, envVarFields }: Pick<NormalizedSettingsSchema, "hiddenFields" | "envVarFields">,
+  normalized: Pick<NormalizedSettingsSchema, "schema" | "hiddenFields" | "envVarSettings" | "unlistedMayNameEnvVar">,
 ): Record<string, unknown> {
+  const listed = normalized.schema.properties ?? {};
   // Whole top-level settings: a name inside a list or a map has no path of its own in the saved values.
-  const own = new Set(envVarFields.map((field) => field.split(".", 1)[0]!));
+  const own = (key: string) =>
+    normalized.envVarSettings.includes(key) ||
+    (normalized.unlistedMayNameEnvVar && !Object.hasOwn(listed, key) && !normalized.hiddenFields.includes(key));
   const pick = (values: Record<string, unknown>, mine: boolean) =>
-    Object.fromEntries(Object.entries(values).filter(([key]) => own.has(key) === mine));
-  return pruneHiddenValues({ ...pick(saved, false), ...pick(current, true) }, hiddenFields);
+    Object.fromEntries(Object.entries(values).filter(([key]) => own(key) === mine));
+  return pruneHiddenValues({ ...pick(saved, false), ...pick(current, true) }, normalized.hiddenFields);
 }
 
 /** Maps core/Pydantic validation issues into an RJSF `ErrorSchema` tree. */
