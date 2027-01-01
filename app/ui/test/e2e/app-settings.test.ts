@@ -20,8 +20,13 @@ const KEY = "kd-test-key-6f1d2c9a";
 const COMFY_URL = "http://127.0.0.1:9";
 const COMFY_TOKEN = "env-token-for-tests";
 
+/** Lists GEMINI_API_KEY in its manifest's `secretEnv`, so its process receives the key. */
+const LISTED = "prompt.key-check";
+/** The same plugin without that list: its process never receives the key. */
+const UNLISTED = "prompt.key-check-unlisted";
+
 /** A process plugin whose job succeeds only when GEMINI_API_KEY reaches its environment. */
-const KEY_CHECK_PLUGIN = `
+const keyCheckPlugin = (id: string): string => `
 import os
 from pydantic import BaseModel
 from komadirector.plugins import DATA_PROMPT, Health, Result, Role
@@ -32,7 +37,7 @@ class KeyCheckSettings(BaseModel):
 
 
 class KeyCheckPlugin:
-    id = "prompt.key-check"
+    id = "${id}"
     version = "1.0.0"
     role = Role.PROMPT
     capabilities: frozenset[str] = frozenset()
@@ -60,10 +65,10 @@ async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, what:
   }
 }
 
-async function runKeyCheck(env: Env): Promise<string> {
+async function runKeyCheck(env: Env, pluginId: string): Promise<{ state: string; error: string | null }> {
   const cuts = (await call(env.client.api.GET("/project"))).project.cuts;
   const job = await call(env.client.api.POST("/jobs", {
-    body: { pluginId: "prompt.key-check", input: { cut_a: cuts[0]!.src, cut_b: cuts[1]!.src }, useCache: false },
+    body: { pluginId, input: { cut_a: cuts[0]!.src, cut_b: cuts[1]!.src }, useCache: false },
   }));
   const done = await until(
     () => call(env.client.api.GET("/jobs/{job_id}", { params: { path: { job_id: job.id } } })),
@@ -71,7 +76,7 @@ async function runKeyCheck(env: Env): Promise<string> {
     "the key-check job",
     60_000,
   );
-  return done.state;
+  return { state: done.state, error: done.error };
 }
 
 const connections = (env: Env) => call(env.client.api.GET("/connections"));
@@ -115,10 +120,15 @@ for (const name of browserNames) {
 
     before(async () => {
       pluginDir = await mkdtemp(path.join(tmpdir(), "komadirector-key-check-"));
-      const pluginFile = path.join(pluginDir, "key_check_plugin.py");
-      await writeFile(pluginFile, KEY_CHECK_PLUGIN, "utf-8");
+      const listedFile = path.join(pluginDir, "key_check_plugin.py");
+      const unlistedFile = path.join(pluginDir, "key_check_unlisted_plugin.py");
+      await writeFile(listedFile, keyCheckPlugin(LISTED), "utf-8");
+      await writeFile(unlistedFile, keyCheckPlugin(UNLISTED), "utf-8");
       env = await startEnv({
-        manifests: { "key-check": { id: "prompt.key-check", runner: "process", target: pluginFile } },
+        manifests: {
+          "key-check": { id: LISTED, runner: "process", target: listedFile, secretEnv: ["GEMINI_API_KEY"] },
+          "key-check-unlisted": { id: UNLISTED, runner: "process", target: unlistedFile },
+        },
         coreEnv: {
           // Hide this machine's variables; the ComfyUI URL and token come from the environment and win.
           GEMINI_API_KEY: "",
@@ -172,7 +182,7 @@ for (const name of browserNames) {
 
     test("Connections: the Gemini key is stored through the shell, never shown back, and a job uses it", async () => {
       // Without the key the plugin's job fails: no environment variable is set.
-      assert.equal(await runKeyCheck(env), "failed");
+      assert.equal((await runKeyCheck(env, LISTED)).state, "failed");
       assert.notEqual((await plugin(env, "prompt.gemini-steps"))?.unavailableReason ?? null, null);
 
       await openSettings(page, "connections");
@@ -205,7 +215,11 @@ for (const name of browserNames) {
       assert.match(await page.getByTestId("service-gemini-result").innerText(), /prompt\.gemini-steps/);
 
       // The next job runs with the key, and still no variable was set for the core.
-      assert.equal(await runKeyCheck(env), "succeeded");
+      assert.equal((await runKeyCheck(env, LISTED)).state, "succeeded");
+      // A plugin whose manifest does not list the key does not receive it.
+      const unlisted = await runKeyCheck(env, UNLISTED);
+      assert.equal(unlisted.state, "failed");
+      assert.match(unlisted.error ?? "", /GEMINI_API_KEY is not set/);
 
       // Nothing secret in the app's files, the project or the page log.
       const files = await filesUnder(path.join(env.work, "config"));

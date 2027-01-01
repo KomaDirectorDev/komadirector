@@ -11,12 +11,13 @@ for this module). The app's settings dialog sets them instead, in two parts:
   secret value; the API reports only whether one is set and where it comes from.
 
 Both are applied to the core's own environment, so every plugin (in-process, or a process plugin that
-copies the environment when it starts) reads them as before. A real environment variable that was set
+copies the environment when it starts) reads them there. A real environment variable that was set
 when the core started wins over both and is never changed: scripts and CI keep working, and the UI
 shows such a field as locked (`source: "env"`).
 
 The agent processes the core or a plugin starts (the assistant's agent, ACP prompt plugins) get the
-user's environment minus `SECRET_ENV`: the core's own tokens and every secret name here.
+user's environment minus `SECRET_ENV`: the core's own tokens and every secret name here. A process
+plugin gets the same, plus the secrets its manifest lists in `secretEnv` (`plugin_environment`).
 """
 
 from __future__ import annotations
@@ -29,10 +30,10 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict
@@ -91,6 +92,50 @@ def without_secrets(env: Mapping[str, str]) -> dict[str, str]:
     """`env` minus `SECRET_ENV` (compared case-insensitively, as Windows does)."""
     secret = {n.upper() for n in SECRET_ENV}
     return {k: v for k, v in env.items() if k.upper() not in secret}
+
+
+class PluginEnvironment(NamedTuple):
+    """What a process plugin takes over from the core's environment (`plugin_environment`)."""
+
+    env: dict[str, str]
+    """The variables it gets."""
+    passed: list[str]
+    """Names of the managed secrets that are set and among them."""
+    withheld: list[str]
+    """Names of the managed secrets that are set and left out."""
+
+
+def plugin_environment(
+    env: Mapping[str, str], listed: Iterable[str], *, case_insensitive: bool
+) -> PluginEnvironment:
+    """The part of `env` a process plugin gets: everything but the secrets it does not list.
+
+    A secret is known by its name, wherever its value comes from. The core's own tokens are never
+    passed, also when they are listed.
+
+    Args:
+        env: The core's environment.
+        listed: The names in the manifest's `secretEnv`.
+        case_insensitive: Match listed names without case (Windows).
+
+    Returns:
+        The variables, and the names of the secrets passed and withheld.
+    """
+
+    def key(name: str) -> str:
+        return name.upper() if case_insensitive else name
+
+    allowed = {key(n) for n in listed}
+    found = PluginEnvironment(without_secrets(env), [], [])
+    for name, value in env.items():
+        if name.upper() not in SECRET_NAMES or not value:
+            continue
+        if key(name) in allowed:
+            found.env[name] = value
+            found.passed.append(name)
+        else:
+            found.withheld.append(name)
+    return found
 
 
 class Connections(BaseModel):

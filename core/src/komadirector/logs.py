@@ -274,10 +274,12 @@ def register_manifest_env(
       it (`available`, its launch environment, so an inherited name counts). Any length: under 4
       characters a value is replaced only as a whole token. Other `env` values are ordinary and are
       not registered. A listed name that resolves to no value is registered itself, in case a value
-      was pasted where a name belongs.
+      was pasted where a name belongs; not a name the app itself knows (`SECRET_ENV`), so a message
+      can still say which key is not set.
     - A manifest **without** `secretEnv` (`secret_env` is None) keeps the earlier rule for
       compatibility: secret-shaped names as above, and every `env` value of `MANIFEST_VALUE_CHARS`
-      or more characters, as the manifest gives it.
+      or more characters, as the manifest gives it. So does one that lists only names the app itself
+      knows: they are there to let the plugin have them and say nothing about the other values.
 
     `case_insensitive` (Windows, where environment names ignore case) matches names without case.
     Returns how many values were registered (never the values or the names).
@@ -289,7 +291,7 @@ def register_manifest_env(
     launch = {key(k): v for k, v in available.items()}
     declared = list(dict.fromkeys(secret_env)) if secret_env is not None else []
     names = {key(n): n for n in [*declared, *(n for n in env if SECRET_NAME.search(n))]}
-    listed = {key(n) for n in declared}
+    listed = {key(n) for n in declared if n.upper() not in _secret_env_names()}
     count = 0
     for folded in names:
         value = launch.get(folded)
@@ -298,7 +300,7 @@ def register_manifest_env(
             count += 1
         elif folded in listed:
             register_secret(names[folded], scope=scope)
-    if secret_env is None:
+    if secret_env is None or (declared and not listed):
         for value in env.values():
             if len(value) >= MANIFEST_VALUE_CHARS:
                 register_secret(value, scope=scope)

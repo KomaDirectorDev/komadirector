@@ -11370,6 +11370,14 @@
             "title": "Loaded",
             "description": "For process plugins: whether its process is running"
           },
+          "credentials": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Credentials",
+            "description": "For process plugins: names (never values) of the credentials its manifest lists in `secretEnv` and its process therefore receives; a name that is no known variable is left out"
+          },
           "unavailableReason": {
             "anyOf": [
               {
@@ -11448,6 +11456,7 @@
           "runner",
           "resource",
           "loaded",
+          "credentials",
           "unavailableReason",
           "motionLimits",
           "modelLicence",

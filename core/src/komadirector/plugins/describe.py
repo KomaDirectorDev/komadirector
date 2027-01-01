@@ -80,8 +80,14 @@ def _resolve_local_ref(root: dict[str, Any], ref: Any) -> tuple[bool, dict[str, 
     return True, cur
 
 
+def _marks_env_var(node: Mapping[str, Any]) -> bool:
+    """Whether a schema object itself is marked as the name of an environment variable."""
+    ext = node.get(SCHEMA_EXTENSION)
+    return ext == "env-var" or (isinstance(ext, dict) and ext.get("kind") == "env-var")
+
+
 def _inspect_schema(schema: Any) -> tuple[bool, tuple[str, ...], bool]:
-    """Iteratively inspect a JSON Schema from schema positions, following local `$ref` pointers.
+    """Inspect a JSON Schema from schema positions, following local `$ref` pointers.
 
     Returns:
         Tuple of `(names_secret, unknown_x_keys, malformed_or_unresolved)`.
@@ -90,9 +96,19 @@ def _inspect_schema(schema: Any) -> tuple[bool, tuple[str, ...], bool]:
     """
     if not isinstance(schema, dict):
         return False, (), True
+    nodes, unresolved = _schema_nodes(schema)
+    unknown = {
+        key
+        for node in nodes
+        for key in node
+        if isinstance(key, str) and key.startswith("x-") and key not in KNOWN_SCHEMA_EXTENSIONS
+    }
+    return any(_marks_env_var(node) for node in nodes), tuple(sorted(unknown)), unresolved
 
-    names_secret = False
-    unknown: set[str] = set()
+
+def _schema_nodes(schema: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+    """Every schema object reachable from `schema`, and whether some `$ref` could not be resolved."""
+    nodes: list[dict[str, Any]] = []
     unresolved = False
     visited: set[int] = set()
     stack: list[dict[str, Any]] = [schema]
@@ -103,14 +119,7 @@ def _inspect_schema(schema: Any) -> tuple[bool, tuple[str, ...], bool]:
         if node_id in visited:
             continue
         visited.add(node_id)
-
-        ext = node.get(SCHEMA_EXTENSION)
-        if ext == "env-var" or (isinstance(ext, dict) and ext.get("kind") == "env-var"):
-            names_secret = True
-
-        for key in node:
-            if isinstance(key, str) and key.startswith("x-") and key not in KNOWN_SCHEMA_EXTENSIONS:
-                unknown.add(key)
+        nodes.append(node)
 
         if "$ref" in node:
             ok, target = _resolve_local_ref(schema, node["$ref"])
@@ -140,7 +149,30 @@ def _inspect_schema(schema: Any) -> tuple[bool, tuple[str, ...], bool]:
                     if isinstance(entry, dict):
                         stack.append(entry)
 
-    return names_secret, tuple(sorted(unknown)), unresolved
+    return nodes, unresolved
+
+
+def secret_env_defaults(schema: Any) -> tuple[str, ...]:
+    """The environment variables a settings schema's secret settings name by default.
+
+    Args:
+        schema: A plugin settings JSON Schema value.
+
+    Returns:
+        The sorted default names of the `EnvVarName` fields, optional ones included.
+    """
+    if not isinstance(schema, dict):
+        return ()
+    names: set[str] = set()
+    for node in _schema_nodes(schema)[0]:
+        default = node.get("default")
+        if not isinstance(default, str):
+            continue
+        options = node.get("anyOf")  # an optional field has its mark on one of the alternatives
+        forms = [node, *(o for o in options if isinstance(o, dict))] if isinstance(options, list) else [node]
+        if any(_marks_env_var(form) for form in forms):
+            names.add(default)
+    return tuple(sorted(names))
 
 
 def unknown_schema_extensions(schema: Any) -> tuple[str, ...]:
@@ -205,6 +237,8 @@ class PluginFacts:
     """The job pool in effect: a manifest's `resource`, else the plugin's own."""
     described: Mapping[str, Any]
     """What the plugin says of itself (`described_facts`); compared with the live plugin."""
+    secret_env: tuple[str, ...] = ()
+    """The credentials its manifest lists (`secretEnv`)."""
 
 
 def described_facts(description: Mapping[str, Any]) -> dict[str, Any]:
