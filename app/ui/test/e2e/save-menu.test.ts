@@ -38,7 +38,7 @@ for (const name of browserNames) {
     /** The buttons and what the shell was told to disable, once they match `disabled`. */
     const commandsAre = async (disabled: string[]) => {
       await page.waitForFunction(
-        (want) => (globalThis as unknown as WithDriver).__komaDirectorMockDriver.disabledMenu.join() === want,
+        (want) => (globalThis as unknown as WithDriver).__komaDirectorMockDriver.disabledMenu.filter((id) => !id.startsWith("edit.")).join() === want,
         disabled.join(),
         { timeout: 10_000 },
       );

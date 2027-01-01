@@ -14,15 +14,18 @@ from ..project import cuts as cut_ops
 from ..project import pages as page_ops
 from ..project import store, untitled
 from ..project import timeline as timeline_ops
+from ..project import undo as undo_ops
 from ..project.errors import (
     ProjectError,
 )
+from ..project.history import CutStep
 from ..project.model import (
     Gap,
 )
 from ..runs import RUNS_FOLDER
 from . import security
 from .models import (
+    CutStepView,
     JobView,
     ProjectView,
     PromptWriteView,
@@ -80,11 +83,12 @@ def project_view(op: store.OpenProject, *, has_conversation: bool = False) -> Pr
     Returns:
         Serialized `ProjectView` for the API response.
     """
+    work = page_ops.cut_work(op.project)
     return ProjectView(
         folder=str(op.folder),
         project=op.project,
         untitled=untitled.is_untitled(op.folder),
-        has_content=has_conversation or untitled.has_content(op.project, op.folder),
+        has_content=has_conversation or bool(op.history.undo) or untitled.has_content(op.project, op.folder),
         active_gaps=[(g.after, g.before) for g in op.project.active_gaps()],
         timeline_out_of_date=timeline_ops.out_of_date(op),
         cut_soft_limit=cut_ops.CUT_SOFT_LIMIT,
@@ -103,8 +107,19 @@ def project_view(op: store.OpenProject, *, has_conversation: bool = False) -> Pr
             )
             for (after, before, name), write in op.prompt_writes.items()
         ],
-        cut_work=page_ops.cut_work(op.project),
+        cut_work=work,
+        undo=_step_view(op.history.undo, undo_ops.undo_blocked(op)),
+        redo=_step_view(op.history.redo, undo_ops.redo_blocked(op, work)),
     )
+
+
+def _step_view(steps: tuple[CutStep, ...], blocked: str | None) -> CutStepView | None:
+    """The newest of `steps`, which is the one a request can name."""
+    if not steps:
+        return None
+    step = steps[-1]
+    cuts = [cut.id for cut in step.removed.cuts] if step.removed is not None else []
+    return CutStepView(step=step.id, kind=step.kind, cuts=cuts, blocked=blocked)
 
 
 def follow_save_as(state: CoreState, op: store.OpenProject, info: JobInfo) -> JobInfo:

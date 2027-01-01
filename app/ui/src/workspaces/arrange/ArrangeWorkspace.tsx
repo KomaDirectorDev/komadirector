@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { type Page, type ProjectView, useOpeningNow, useProjectActions, useSetting } from "../../core/queries.ts";
 import { getShell } from "../../shell/index.ts";
 import { useUi } from "../../state/ui.ts";
 import { activeGapList, firstUnfilledGap } from "../fill/model.ts";
 import { CutGrid } from "./CutGrid.tsx";
+import { removalToNotice, removedText, useCutUndoState } from "./cutUndo.ts";
 import { THUMB_SIZES, type ThumbSize, isThumbSize, prune } from "./grid.ts";
 import { IMAGE_EXTENSIONS } from "./importPaths.ts";
 import { canUndo, importedText, skippedText } from "./importNotice.ts";
@@ -12,6 +13,7 @@ import { PageSplitView } from "./PageSplitView.tsx";
 import { PreprocessPanel } from "./PreprocessPanel.tsx";
 import { dismissStepErrors, stepErrorsIn, useStepErrors } from "./stepErrors.ts";
 import { Thumb } from "./Thumb.tsx";
+import { useRunCutStep } from "./useCutUndo.ts";
 
 function findCutPage(pages: readonly Page[], cutId: string): { page: Page; splitIndex: number } | null {
   for (const page of pages) {
@@ -62,6 +64,18 @@ export function ArrangeWorkspace({ project }: { project: ProjectView }) {
   const dismissTooMany = useImportState((s) => s.dismissTooMany);
   const notice = useImportState((s) => s.notice);
   const dismissNotice = useImportState((s) => s.dismissNotice);
+  const runCutStep = useRunCutStep(project);
+  const undoProblem = useCutUndoState((s) => s.problem);
+  const undoDone = useCutUndoState((s) => s.done);
+  // Cuts that an Undo brought back are selected once they are drawn: before, `prune` would drop them again.
+  const selectedDone = useRef(undoDone);
+  useEffect(() => {
+    if (!undoDone || undoDone === selectedDone.current || !undoDone.back.every((id) => order.includes(id))) return;
+    selectedDone.current = undoDone;
+    if (undoDone.back.length > 0) setSelection({ ids: new Set(undoDone.back), anchor: undoDone.back[0]! });
+  }, [undoDone, order, setSelection]);
+  const removal = removalToNotice(project, useCutUndoState((s) => s.dismissed));
+  const dismissRemoval = useCutUndoState((s) => s.dismiss);
   // The notice whose Undo is under way: only its own button waits, never a later project's.
   const [undoing, setUndoing] = useState<typeof notice>(null);
   // Undo an import: remove its cuts and bring back the blank cut it replaced. The core refuses it
@@ -135,12 +149,13 @@ export function ArrangeWorkspace({ project }: { project: ProjectView }) {
   const selectedIds = order.filter((id) => selection.ids.has(id));
   const removeCuts = (ids: string[]) => {
     if (ids.length === 0) return;
-    const what = ids.length === 1 ? "this cut" : `these ${ids.length} cuts`;
-    // The source files stay; only the project forgets the cuts (with their gaps and timeline items).
-    if (window.confirm(`Remove ${what} from the project?`)) actions.remove.mutate({ ids, opening: project.opening });
+    // No question first: the notice offers Undo. The source files stay; only the project forgets the cuts (with their
+    // gaps and timeline items).
+    actions.remove.mutate({ ids, opening: project.opening });
   };
   const error =
-    importError ?? (actions.importPage.error ?? actions.move.error ?? actions.remove.error ?? actions.duplicate.error)?.message;
+    importError ?? (undoProblem?.opening === project.opening && undoProblem.revision === project.revision ? undoProblem.text : null)
+    ?? (actions.importPage.error ?? actions.move.error ?? actions.remove.error ?? actions.duplicate.error)?.message;
 
   return (
     <div className="arrange">
@@ -208,6 +223,19 @@ export function ArrangeWorkspace({ project }: { project: ProjectView }) {
             </button>
           </p>
         ) : null}
+        {removal ? (
+          <div className="banner" role="status" data-testid="removal-notice">
+            <p>
+              {removedText(removal)}{" "}
+              <button type="button" data-testid="removal-undo" onClick={() => runCutStep("undo")}>
+                Undo
+              </button>{" "}
+              <button type="button" data-testid="removal-dismiss" onClick={() => dismissRemoval(removal.step)}>
+                Dismiss
+              </button>
+            </p>
+          </div>
+        ) : null}
         {notice ? (
           <div className="banner" role="status" data-testid="import-notice">
             <p>
@@ -270,7 +298,7 @@ export function ArrangeWorkspace({ project }: { project: ProjectView }) {
             <p>No cuts yet. Import images, a folder, a zip or a storyboard, split a page, or drop files here.</p>
           </div>
         ) : (
-          <CutGrid cuts={cuts} size={size} onMove={(ids, index) => actions.move.mutate({ ids, index, opening: project.opening })} onDelete={removeCuts} />
+          <CutGrid cuts={cuts} size={size} onMove={(ids, index) => actions.move.mutate({ ids, index, opening: project.opening })} onDelete={removeCuts} done={undoDone} />
         )}
       </div>
       <aside className="side" data-testid="selected-panel">

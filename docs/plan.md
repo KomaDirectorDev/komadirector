@@ -29,7 +29,7 @@ See [`docs/requirements.md`](requirements.md) for detailed implementation mappin
 
 ### 2.1 Projects and cuts
 - **FR-1** Load multiple images (folder, files, drag and drop, zip) as cuts. `[Done]` `POST /cuts/import` imports readable images and reports `skipped` entries and `replacedBlank`; `POST /cuts/import/undo` provides a one-shot undo from the import notice guarded by `X-Project-Revision`.
-- **FR-2** Reorder cuts by dragging or keyboard; add, delete, and duplicate cuts. `[Done]`
+- **FR-2** Reorder cuts by dragging or keyboard; add, delete, and duplicate cuts. `[Done]` Removing cuts and changing their order can be undone and redone in the Grid until the project is closed or the app restarts; see [Undo and Redo of the cuts](design/cut-undo.md). Undo of duplicate, splits and preprocessing steps comes later.
 - **FR-3** Split an imported manga page automatically with a segmentation plugin and let the user adjust the polygons. `[Done — segment plugins, core pages/splits API, Arrange page-view split editor]`
 - **FR-4** Save and reopen projects with relative paths so projects still open after their folder is moved. `[Done]`
 - **FR-5** Import a storyboard JSON file (`storyboard.json`) and its `inbetween_plan.json`. `[Done — POST /cuts/import-storyboard]`

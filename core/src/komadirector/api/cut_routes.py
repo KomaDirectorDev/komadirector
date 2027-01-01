@@ -19,11 +19,13 @@ from ..jobs import JobError, JobInfo, JobState
 from ..project import cuts as cut_ops
 from ..project import preprocess as preprocess_ops
 from ..project import storyboard_import as sb_import
+from ..project import undo as undo_ops
 from ..project.errors import ProjectError
 from ..project.store import OpenProject
 from ..runs import RUNS_FOLDER
 from .models import (
     CutsResult,
+    CutStepRequest,
     IdsRequest,
     ImportRequest,
     ImportResult,
@@ -218,10 +220,43 @@ def create_router(state: CoreState) -> APIRouter:
     @router.post("/cuts/delete", dependencies=[Auth], tags=["cuts"])
     @state.operation("cuts.delete_cuts")
     def delete_cuts(body: IdsRequest) -> ProjectView:
+        """Remove cuts, which `POST /cuts/undo` takes back.
+
+        While an unfinished job makes something for a gap that would go, the answer is 409 `CutJobError`,
+        which names the job, and nothing is removed.
+        """
         with state.project() as op:
-            cut_ops.delete(op, body.ids)
+            cut_ops.delete(op, body.ids, state.gaps_being_filled())
             view = project_view(op)
         project_changed(state, "cuts.delete", opening=op.opening)
+        return view
+
+    @router.post("/cuts/undo", dependencies=[Auth], tags=["cuts"])
+    @state.operation("cuts.undo")
+    def undo_cuts(body: CutStepRequest) -> ProjectView:
+        """Take back the last removal or change of the order of the cuts; other later edits stay.
+
+        Answers 409 `UndoConflictError` with the reason, and changes nothing, when `step` is not the
+        last one or a later change is in the way.
+        """
+        with state.project() as op:
+            undo_ops.undo(op, body.step)
+            view = project_view(op)
+        project_changed(state, "cuts.undo", opening=op.opening)
+        return view
+
+    @router.post("/cuts/redo", dependencies=[Auth], tags=["cuts"])
+    @state.operation("cuts.redo")
+    def redo_cuts(body: CutStepRequest) -> ProjectView:
+        """Make the last undone change of the cuts again.
+
+        Answers 409 `UndoConflictError` when `step` is not the last undone one or newer work would be
+        lost, and 409 `CutJobError` as a removal does. Nothing is changed then.
+        """
+        with state.project() as op:
+            undo_ops.redo(op, body.step, state.gaps_being_filled())
+            view = project_view(op)
+        project_changed(state, "cuts.redo", opening=op.opening)
         return view
 
     @router.post("/cuts/duplicate", dependencies=[Auth], tags=["cuts"])

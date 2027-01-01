@@ -11,6 +11,7 @@ import { useUi } from "../state/ui.ts";
 import { useDiscardWarning } from "../frame/discardWarning.ts";
 import { ASSISTANT_MUTATION } from "../frame/saveCheck.ts";
 import { applySaveAsHello, applySaveAsProgress, shouldIgnoreSaveProgress } from "../frame/saveAsState.ts";
+import { type EditCommand, useCutUndoState } from "../workspaces/arrange/cutUndo.ts";
 import { useImportState } from "../workspaces/arrange/importState.ts";
 import { SPLITS_CONFLICT, SPLITS_CUTS_CONFLICT } from "../workspaces/arrange/splits.ts";
 import { stepsNotSaved, stepsSaved } from "../workspaces/arrange/stepErrors.ts";
@@ -748,8 +749,8 @@ export function useTimelineActions(folder: string) {
           : call(client.api.POST("/timeline/build", { body: { folder }, ...inOpening(opening) })),
       onMutate: started,
       // The answer also lists the edits the rebuild dropped (`droppedEdits`); the cache keeps the project.
-      onSuccess: ({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork }, vars, context) =>
-        doneProject({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork }, vars, context),
+      onSuccess: ({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork, undo, redo }, vars, context) =>
+        doneProject({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork, undo, redo }, vars, context),
     }),
     editItem: useMutation({
       mutationFn: ({ index, opening, ...body }: InOpening<{ index: number } & Omit<Schema<"TimelineItemEditRequest">, "folder">>) =>
@@ -783,6 +784,43 @@ export type InOpening<T> = T & { opening: string };
 /** The header options for a captured opening. */
 export function inOpening(opening: string): { headers: Record<string, string> } {
   return { headers: openingHeader(opening) };
+}
+
+/** Removals, moves, Undo and Redo of the cuts run one after the other, so an Undo means the change just asked for. */
+const CUT_STEPS = { id: "cut-steps" };
+const cutChangeFailed = () => useCutUndoState.setState((s) => ({ failed: s.failed + 1 }));
+
+/**
+ * Undo or Redo the next step of the cuts, once the changes asked for before it are in. It answers with the step and the
+ * project, or null when it has nothing to do any more: another project is shown, there is no step, or a change asked for
+ * before it failed (`failed`, the count when the user acted), so the next step is an older one than the user meant.
+ */
+export function useCutSteps() {
+  const client = useCoreClient();
+  const queryClient = useQueryClient();
+  const core = coreKey(client);
+  const { started, done } = projectAnswers(queryClient, core);
+  return useMutation({
+    scope: CUT_STEPS,
+    mutationFn: async ({ command, opening, failed }: InOpening<{ command: EditCommand; failed: number }>) => {
+      const now = queryClient.getQueryData<ProjectView | null>(keys.project(core));
+      const step = now?.opening === opening ? now[command] : null;
+      if (!step || useCutUndoState.getState().failed !== failed) {
+        console.info(`arrange: ${command} of the cuts not sent: the step it was asked for is not there`);
+        return null;
+      }
+      if (step.blocked !== null) throw new Error(step.blocked);
+      const body = { step: step.step };
+      const request = { body, ...inOpening(opening) };
+      return { step, project: await call(command === "undo" ? client.api.POST("/cuts/undo", request) : client.api.POST("/cuts/redo", request)) };
+    },
+    onMutate: started,
+    onSuccess: (ran, vars, context) => {
+      if (ran) done(ran, vars, context);
+    },
+    // Refused or not answered: the steps shown may be old.
+    onError: () => queryClient.invalidateQueries({ queryKey: keys.project(core) }),
+  });
 }
 
 /** Project and cut operations. Each answer carries the new project, which replaces the cached one. */
@@ -905,6 +943,7 @@ export function useProjectActions() {
         ? queryClient.invalidateQueries({ queryKey: keys.project(core) }) : undefined,
     }),
     move: useMutation({
+      scope: CUT_STEPS,
       mutationFn: ({ opening, ...body }: InOpening<{ ids: string[]; index: number }>) => call(client.api.POST("/cuts/move", { body, ...inOpening(opening) })),
       // Show the new order at once; the core's answer replaces it (or the refetch restores it on failure).
       onMutate: async ({ ids, index, opening }) => {
@@ -925,12 +964,17 @@ export function useProjectActions() {
         return request;
       },
       onSuccess: doneProject,
-      onError: () => void queryClient.invalidateQueries({ queryKey: keys.project(core) }),
+      onError: () => {
+        cutChangeFailed();
+        void queryClient.invalidateQueries({ queryKey: keys.project(core) });
+      },
     }),
     remove: useMutation({
+      scope: CUT_STEPS,
       mutationFn: ({ ids, opening }: InOpening<{ ids: string[] }>) => call(client.api.POST("/cuts/delete", { body: { ids }, ...inOpening(opening) })),
       onMutate: started,
       onSuccess: doneProject,
+      onError: cutChangeFailed,
     }),
     duplicate: useMutation({
       mutationFn: ({ ids, opening }: InOpening<{ ids: string[] }>) => call(client.api.POST("/cuts/duplicate", { body: { ids }, ...inOpening(opening) })),

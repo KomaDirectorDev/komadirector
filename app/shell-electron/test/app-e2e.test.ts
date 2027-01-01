@@ -171,9 +171,8 @@ describe("electron app E2E (UI + shell + core)", () => {
     await page.getByTestId("duplicate").click();
     await page.getByTestId("cut-count").filter({ hasText: "7 cuts" }).waitFor();
 
-    // Remove cut 0 with the Delete key after accepting window.confirm (7 -> 6).
+    // Remove cut 0 with the Delete key (7 -> 6).
     const beforeDelete = await cutOrder();
-    page.once("dialog", (d) => void d.accept());
     await cell(page, 0).click();
     await page.keyboard.press("Delete");
     await page.getByTestId("cut-count").filter({ hasText: "6 cuts" }).waitFor();
