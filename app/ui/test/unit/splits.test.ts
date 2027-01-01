@@ -7,6 +7,8 @@ import {
   type SentSplits,
   SPLITS_CONFLICT,
   SPLITS_CONFLICT_MESSAGE,
+  SPLITS_CUTS_CONFLICT,
+  SPLITS_JOB,
   applyEnded,
   applyErrorMessage,
   applyFailed,
@@ -258,5 +260,20 @@ describe("shownSplits: splits edited while the saved ones change", () => {
     assert.deepEqual(shownSplits(sent, null, "p1", "v2", others), { items: sent.items, savedChanged: true });
     const editedFurther: EditedSplits = { page: "p1", key: "v1", on: before, items: [...sent.items, at(20, null)] };
     assert.deepEqual(shownSplits(editedFurther, null, "p1", "v2", others), { items: editedFurther.items, savedChanged: true });
+  });
+
+  test("an Apply refused for a job, or for work or an order it does not know, says so and keeps the edits", () => {
+    const sent: SentSplits = { page: "p1", key: "v1", on: before, items: mine, answer: null };
+    for (const [type, message] of [
+      [SPLITS_JOB, "The splits were not applied because a job for a gap they remove has not finished. Wait for it or cancel it, then apply them again."],
+      [SPLITS_CUTS_CONFLICT, "The splits were not applied because work on a cut they remove, or the order of the cuts, changed first."],
+    ] as const) {
+      const refused = new CoreError(type, "the core's words", 409);
+      assert.equal(applyErrorMessage(refused), message);
+      const thrown = applyThrownError(refused);
+      assert.ok(thrown instanceof Error && !(thrown instanceof CoreError));
+      assert.deepEqual([thrown.message, thrown.cause], [message, refused]);
+      assert.equal(applyFailed(sent, refused), null);
+    }
   });
 });

@@ -42,11 +42,18 @@ def create_router(state: CoreState) -> APIRouter:
     @router.post("/pages/{page_id}/splits/from-run", dependencies=[Auth], tags=["pages"])
     @state.operation("pages.page_splits_from_run")
     def page_splits_from_run(page_id: str, body: PageSplitsFromRunRequest) -> PageSplitsResult:
+        """Write the splits a segmentation run found to its page.
+
+        Answers 409 `SplitsJobError` without writing anything while an unfinished job makes something
+        for a gap that would go away with a replaced cut.
+        """
         with state.project() as op:
             record = state.runs().get(body.run_id)
             if record is None:
                 raise JobNotFoundError(f"no run {body.run_id!r}")
-            page, cuts = page_ops.apply_segment_run(op, page_id, record, apply=body.apply)
+            page, cuts = page_ops.apply_segment_run(
+                op, page_id, record, apply=body.apply, filling=state.gaps_being_filled()
+            )
             view = project_view(op)
         project_changed(state, "pages.splits", opening=op.opening)
         return PageSplitsResult(page=page, cuts=cuts, project=view)
@@ -58,13 +65,25 @@ def create_router(state: CoreState) -> APIRouter:
 
         When `was` is provided and the page's saved splits differ from `was`, returns the existing
         cuts without writing if the page already holds the requested applied splits, or answers
-        409 `SplitsConflictError` without writing anything.
+        409 `SplitsConflictError` without writing anything. `cutsWas` does the same for the
+        preprocessing steps and the order of the cuts, and `workWas` for the other work on removed
+        cuts (409 `SplitsCutsConflictError`). While an
+        unfinished job makes something for a gap that would go away with a removed cut, the answer is
+        409 `SplitsJobError`.
         """
         with state.project() as op:
             before_rev = op.revision
             was = (
                 [PageSplit(polygon=s.polygon, cut_id=s.cut_id) for s in body.was]
                 if body.was is not None
+                else None
+            )
+            cuts_was = (
+                [
+                    page_ops.CutSeen(c.id, [(s.plugin_id, s.settings, s.enabled) for s in c.preprocess])
+                    for c in body.cuts_was
+                ]
+                if body.cuts_was is not None
                 else None
             )
             page, cuts = page_ops.apply_splits(
@@ -76,6 +95,9 @@ def create_router(state: CoreState) -> APIRouter:
                 run_id=body.run_id,
                 insert_index=body.insert_index,
                 was=was,
+                cuts_was=cuts_was,
+                work_was=body.work_was,
+                filling=state.gaps_being_filled(),
             )
             changed = op.revision != before_rev
             view = project_view(op)

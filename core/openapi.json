@@ -1926,6 +1926,7 @@
           "pages"
         ],
         "summary": "Page Splits From Run",
+        "description": "Write the splits a segmentation run found to its page.\n\nAnswers 409 `SplitsJobError` without writing anything while an unfinished job makes something\nfor a gap that would go away with a replaced cut.",
         "operationId": "page_splits_from_run_pages__page_id__splits_from_run_post",
         "parameters": [
           {
@@ -2008,7 +2009,7 @@
           "pages"
         ],
         "summary": "Set Page Splits",
-        "description": "Apply edited split polygons to a page, optionally checking `was` against its saved splits.\n\nWhen `was` is provided and the page's saved splits differ from `was`, returns the existing\ncuts without writing if the page already holds the requested applied splits, or answers\n409 `SplitsConflictError` without writing anything.",
+        "description": "Apply edited split polygons to a page, optionally checking `was` against its saved splits.\n\nWhen `was` is provided and the page's saved splits differ from `was`, returns the existing\ncuts without writing if the page already holds the requested applied splits, or answers\n409 `SplitsConflictError` without writing anything. `cutsWas` does the same for the\npreprocessing steps and the order of the cuts, and `workWas` for the other work on removed\ncuts (409 `SplitsCutsConflictError`). While an\nunfinished job makes something for a gap that would go away with a removed cut, the answer is\n409 `SplitsJobError`.",
         "operationId": "set_page_splits_pages__page_id__splits_put",
         "parameters": [
           {
@@ -8866,6 +8867,28 @@
         ],
         "title": "Cut"
       },
+      "CutRef": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "preprocess": {
+            "items": {
+              "$ref": "#/components/schemas/PreprocessStepInput"
+            },
+            "type": "array",
+            "title": "Preprocess"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "CutRef",
+        "description": "One cut as the client showed it, sent in `PageSplitsRequest.cutsWas`."
+      },
       "CutsResult": {
         "properties": {
           "cuts": {
@@ -9712,7 +9735,7 @@
               }
             ],
             "title": "By",
-            "description": "Who wrote `text`; null is the user. Used only with `text`"
+            "description": "Who wrote the given texts; null is the user. The project keeps it only for `text`, `promptWrites` for both"
           },
           "negative": {
             "anyOf": [
@@ -9725,6 +9748,21 @@
             ],
             "title": "Negative",
             "description": "The negative prompt"
+          },
+          "writeId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9-]+$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writeid",
+            "description": "A name the client makes up for this write; `promptWrites` returns it"
           }
         },
         "additionalProperties": false,
@@ -11154,6 +11192,36 @@
             ],
             "title": "Was",
             "description": "The page's saved splits this Apply was made from. When the page's saved splits differ from `was`, the core checks whether the page already holds the requested applied splits (a repeated Apply) and otherwise answers 409 `SplitsConflictError` without writing"
+          },
+          "cutsWas": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CutRef"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cutswas",
+            "description": "The project's cuts, in their order, that this Apply was made from. When it would remove a cut whose preprocessing steps are others now, or remove cuts or change their order while that order is another one now, the core answers 409 `SplitsCutsConflictError` without writing"
+          },
+          "workWas": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workwas",
+            "description": "The `cutWork` of the project this Apply was made from. When the work that would go away with a removed cut is another one now, the core answers 409 `SplitsCutsConflictError` without writing; work on cuts that stay does not matter"
           }
         },
         "additionalProperties": false,
@@ -11162,7 +11230,7 @@
           "polygons"
         ],
         "title": "PageSplitsRequest",
-        "description": "Edited split polygons to apply to a page, optionally naming the saved splits (`was`)."
+        "description": "Edited split polygons to apply to a page, optionally naming what they were made from."
       },
       "PageSplitsResult": {
         "properties": {
@@ -11770,6 +11838,22 @@
             "type": "string",
             "title": "Jobscope",
             "description": "The same value as `opening`, under its name for the job list. `GET /jobs` lists only jobs whose `jobScope` matches; a client drops job events of another opening"
+          },
+          "promptWrites": {
+            "items": {
+              "$ref": "#/components/schemas/PromptWriteView"
+            },
+            "type": "array",
+            "title": "Promptwrites",
+            "description": "The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it"
+          },
+          "cutWork": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Cutwork",
+            "description": "By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied"
           }
         },
         "additionalProperties": false,
@@ -11785,7 +11869,9 @@
           "opening",
           "session",
           "revision",
-          "jobScope"
+          "jobScope",
+          "promptWrites",
+          "cutWork"
         ],
         "title": "ProjectView",
         "description": "The open project as the API returns it, with its opening and revision."
@@ -11823,6 +11909,67 @@
         ],
         "title": "Prompt",
         "description": "The texts a gap is generated from, written by the user or drafted by a prompt plugin."
+      },
+      "PromptWriteView": {
+        "properties": {
+          "after": {
+            "type": "string",
+            "title": "After"
+          },
+          "before": {
+            "type": "string",
+            "title": "Before"
+          },
+          "field": {
+            "type": "string",
+            "enum": [
+              "text",
+              "negative"
+            ],
+            "title": "Field"
+          },
+          "writeId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Writeid",
+            "description": "The `writeId` of the request that wrote it; null: it gave none"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By",
+            "description": "Who wrote it, as the request said: a plugin, or null for the user or when not known"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision",
+            "description": "The project revision this write made"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "after",
+          "before",
+          "field",
+          "writeId",
+          "by",
+          "revision"
+        ],
+        "title": "PromptWriteView",
+        "description": "The last write of one prompt field of a gap in this opening."
       },
       "QueueView": {
         "properties": {
@@ -12320,6 +12467,22 @@
             "title": "Jobscope",
             "description": "The same value as `opening`, under its name for the job list. `GET /jobs` lists only jobs whose `jobScope` matches; a client drops job events of another opening"
           },
+          "promptWrites": {
+            "items": {
+              "$ref": "#/components/schemas/PromptWriteView"
+            },
+            "type": "array",
+            "title": "Promptwrites",
+            "description": "The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it"
+          },
+          "cutWork": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Cutwork",
+            "description": "By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied"
+          },
           "warning": {
             "anyOf": [
               {
@@ -12353,6 +12516,8 @@
           "session",
           "revision",
           "jobScope",
+          "promptWrites",
+          "cutWork",
           "warning",
           "unsavedResults"
         ],
@@ -12814,6 +12979,22 @@
             "title": "Jobscope",
             "description": "The same value as `opening`, under its name for the job list. `GET /jobs` lists only jobs whose `jobScope` matches; a client drops job events of another opening"
           },
+          "promptWrites": {
+            "items": {
+              "$ref": "#/components/schemas/PromptWriteView"
+            },
+            "type": "array",
+            "title": "Promptwrites",
+            "description": "The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it"
+          },
+          "cutWork": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Cutwork",
+            "description": "By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied"
+          },
           "droppedEdits": {
             "items": {
               "$ref": "#/components/schemas/DroppedTimelineEdit"
@@ -12837,6 +13018,8 @@
           "session",
           "revision",
           "jobScope",
+          "promptWrites",
+          "cutWork",
           "droppedEdits"
         ],
         "title": "TimelineBuildView"
@@ -13337,6 +13520,22 @@
             "title": "Jobscope",
             "description": "The same value as `opening`, under its name for the job list. `GET /jobs` lists only jobs whose `jobScope` matches; a client drops job events of another opening"
           },
+          "promptWrites": {
+            "items": {
+              "$ref": "#/components/schemas/PromptWriteView"
+            },
+            "type": "array",
+            "title": "Promptwrites",
+            "description": "The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it"
+          },
+          "cutWork": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Cutwork",
+            "description": "By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied"
+          },
           "warning": {
             "anyOf": [
               {
@@ -13364,6 +13563,8 @@
           "session",
           "revision",
           "jobScope",
+          "promptWrites",
+          "cutWork",
           "warning"
         ],
         "title": "UntitledCreateView",

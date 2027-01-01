@@ -10,24 +10,25 @@ import { PluginUnavailable } from "../../plugins/PluginUnavailable.tsx";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
 import type { Plugin } from "../../plugins/model.ts";
 import { normalizeSettingsSchema, pruneHiddenValues, type SettingsIssue } from "../../plugins/settingsSchema.ts";
+import { LEAVE_TIMEOUT_MS } from "../../frame/leaving.ts";
 import { useUi } from "../../state/ui.ts";
 import { applyTracker, usePluginWork, useProjectDraft } from "../../state/projectDrafts.ts";
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
 import { ClipPanel } from "./ClipPanel.tsx";
 import { DraftOffer } from "./DraftOffer.tsx";
-import { type DraftMeta, type FieldOffer, type OfferText, PROMPT_FIELDS, type PromptField, afterNewDraft, dismissedIn, draftLines, endUse, keepReplaced } from "./draftedTexts.ts";
+import { type DraftMeta, type DraftedTexts, type FieldOffer, type OfferText, PROMPT_FIELDS, type PromptField, afterNewDraft, dismissedIn, draftLines, endUse, hasTexts, keepReplaced } from "./draftedTexts.ts";
 import { goneIntents, goneSuggestions } from "./droppedInputs.ts";
 import { reportDropped } from "./useDroppedWithGap.ts";
 import { IntentCard } from "./IntentCard.tsx";
 import {
-  type IntentEdit, type IntentEdits, askedFields, fieldsToSave, intentNotSaved, intentRefused, intentRequest, intentSaved, intentSent, keepField, liveIntent,
+  type IntentEdit, type IntentEdits, askedFields, fieldsToSave, intentClicked, intentNotSaved, intentQueued, intentRefused, intentReleased, intentRequest, intentSaved, intentSent, intentTurn, keepField, liveIntent,
   savedFieldText, shownIntent, takeSavedField, typeIntent, unsavedFields, withEdit,
 } from "./intentEdits.ts";
 import { type IntentClick, intentOrderOf } from "./intentOrder.ts";
-import type { PromptFields } from "./promptFields.ts";
+import { type PromptFields, wroteNothing } from "./promptFields.ts";
 import { type GapSuggestions, type SuggestionsByGap, suggestionsFor, useStepSuggestions } from "./stepSuggestions.ts";
 import {
-  GAP_CLASSES, GAP_CLASS_HINTS, GAP_CLASS_LABELS, GAP_TRANSITIONS, type GapClass, type GapPair, type ProjectView,
+  GAP_CLASSES, GAP_CLASS_HINTS, GAP_CLASS_LABELS, GAP_TRANSITIONS, type GapClass, type GapPair, type IntentDraft, type ProjectView,
   activeGapList, candidatesToEvaluate, enginePlugins, gapClassifier, gapEnds, gapPositions, gapRecord, gapTag, generationInput, preferredPlugin, proposedSteps, readIntent,
   routedEngine, splitPluginRef, stagingCandidates, suggestRoute, waitForJobResult, writeIntent,
 } from "./model.ts";
@@ -93,14 +94,12 @@ export function FillInspector({
   const projectNow = useProjectNow();
 
   const mountedRef = useRef(true);
-  const activeFolderRef = useRef(projectFolder);
-  const draftAbortRef = useRef<AbortController | null>(null);
+  /** Ends the waits for drafts, one per gap, when Fill or this opening of the project is left. Save as keeps both. */
+  const draftAborts = useRef(new Set<AbortController>());
   useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      draftAbortRef.current?.abort();
-      draftAbortRef.current = null;
     };
   }, []);
 
@@ -124,9 +123,22 @@ export function FillInspector({
   const [count, setCount] = useState<number>(4);
   const [seedText, setSeedText] = useState<string>("");
   const [actionError, setActionError] = useState<string | null>(null);
+  /** What a draft or a Put back of a gap said, by gap: it can end while another gap is on screen, and shows at its own only. */
+  const [gapErrors, setGapErrors] = useState<Readonly<Record<string, string>>>({});
+  const sayAt = (key: string, message: string) => setGapErrors((now) => ({ ...now, [key]: message }));
+  /** Ends what the gap says; with `only`, just that message. */
+  const unsayAt = (key: string, only?: string) =>
+    setGapErrors((now) => (now[key] === undefined || (only !== undefined && now[key] !== only) ? now : Object.fromEntries(Object.entries(now).filter(([other]) => other !== key))));
+  const clearErrors = () => {
+    setActionError(null);
+    unsayAt(pair.key);
+  };
   const [advanced, setAdvanced] = useState(false);
   const [typedIntents, setTypedIntents] = useState<IntentEdits>({});
-  /** The last intent request per gap: the next one waits for it, so the core gets them in the order asked. */
+  /**
+   * The last intent request per gap that this screen sent, for its own changes: whether they are being saved, and by which
+   * request. Which request waits for which is `intentOrder`'s: that also knows the ones of an earlier visit to Fill.
+   */
   const intentRequests = useRef(new Map<string, { values: string; done: Promise<void> }>());
   /** Counts the intent requests that are over: `intentRequests` alone draws nothing. */
   const [intentsOver, setIntentsOver] = useState(0);
@@ -176,10 +188,10 @@ export function FillInspector({
   const savedPrompt = pair.gap?.prompt.text ?? "";
   const savedBy = pair.gap?.prompt.by ?? null;
 
-  const [draftingTarget, setDraftingTarget] = useState<{ folder: string; key: string } | null>(null);
+  /** The gaps of this opening whose prompt is being drafted, by key. */
+  const [draftingGaps, setDraftingGaps] = useState<ReadonlySet<string>>(new Set());
   // A prompt being drafted is a running job, not something typed: only the updater asks about it.
-  // A Save as ends the drafting with the folder it was for.
-  usePluginWork(draftingTarget !== null && draftingTarget.folder === projectFolder ? gapEnds(draftingTarget.key) : []);
+  usePluginWork([...draftingGaps].flatMap(gapEnds));
   // An intent whose gap is gone has nothing to be saved to: the user is told and gets its text to copy. One being
   // saved waits for the end of that.
   useEffect(() => {
@@ -257,12 +269,14 @@ export function FillInspector({
   const negativeFieldRef = useRef<HTMLInputElement | null>(null);
 
   useLayoutEffect(() => {
-    activeFolderRef.current = projectFolder;
+    const aborts = draftAborts.current;
     return () => {
-      draftAbortRef.current?.abort();
-      draftAbortRef.current = null;
+      for (const controller of aborts) controller.abort();
+      aborts.clear();
+      setDraftingGaps(new Set());
+      setGapErrors({});
     };
-  }, [projectFolder]);
+  }, [opening]);
 
   const promptPlugin = useMemo(() => {
     const chosen = promptPlugins.find((p) => p.id === selectedPromptId);
@@ -298,7 +312,7 @@ export function FillInspector({
   }, [genPlugin, workflowRevertOptions, revertTargetByPlugin]);
   const handleRevertWorkflow = () => {
     if (!genPlugin || workflowRevertOptions.length === 0) return;
-    setActionError(null);
+    clearErrors();
     const revisionId = selectedRevertValue === "" ? null : selectedRevertValue;
     revertWorkflow.mutate(
       { opening, pluginId: genPlugin.id, revisionId },
@@ -398,7 +412,7 @@ export function FillInspector({
   }, [classifier, gapClass, pair, projectFolder, viewSettled]);
 
   const setClass = (value: GapClass | "") => {
-    setActionError(null);
+    clearErrors();
     if (value === "") classifyTried.current.delete(classifyMarker);
     gapActions.setGapClass.mutate(
       { opening, after: pair.after.id, before: pair.before.id, gapClass: value === "" ? null : value },
@@ -406,7 +420,7 @@ export function FillInspector({
     );
   };
   const setTransition = (value: string) => {
-    setActionError(null);
+    clearErrors();
     const transition = GAP_TRANSITIONS.find((t) => t === value) ?? null;
     gapActions.setTransition.mutate(
       { opening, after: pair.after.id, before: pair.before.id, transition },
@@ -469,22 +483,49 @@ export function FillInspector({
   const intentInput = (target: GapPair) =>
     writeIntent(intentDrafts[target.key] ?? readIntent(target.gap), gapPositions(project, target));
 
+  /** What the user changed in the gap's intent and has not saved, as it was drawn at the click. */
+  const changesOf = (target: GapPair) => {
+    const edit = unsavedFields(intentEdits[target.key] ?? {});
+    return { edit, asked: Object.fromEntries(Object.entries(edit).map(([field, { value }]) => [field, value])) as Partial<IntentDraft> };
+  };
+
+  /**
+   * Marks the changes of `targets` as about to be saved by the action of `click`, which has to wait first. From then on
+   * they are unapplied, whatever the user makes of them. Returns what ends that; to be called however the action ends,
+   * because one that is refused, fails or finds another project saves nothing.
+   */
+  const holdIntents = (targets: readonly GapPair[], click: IntentClick) => {
+    const held = targets.filter((target) => Object.keys(changesOf(target).edit).length > 0);
+    for (const target of held) {
+      changeIntent(target.key, (current) => intentClicked(current, readIntent(newestOf(target).now.gap), changesOf(target).asked, click.number));
+    }
+    if (held.length > 0) console.info(`fill: the intents of ${held.length} gap(s) stay unapplied until the action saves them or ends`);
+    return () => {
+      if (held.length > 0) flushSync(() => held.forEach(({ key }) => changeIntent(key, (current) => intentReleased(current, click.number))));
+    };
+  };
+
   /**
    * Saves the changed fields of the gap's intent as they were when the user asked, at `click`. Unless the user saved a
-   * newer intent since: a batch comes to its later gaps after a while, Generate and Evaluate wait for the prompt first,
-   * and none of them may write the old one over it. So they take `click` when they start, before any wait. What
-   * was edited since and not saved is not applied for the user: it stays a change, also when it is put back to what was
-   * saved. A field that something else saved
-   * meanwhile is not written either; it waits for the user's choice.
+   * newer intent since, or one whose answer is missing: a batch comes to its later gaps after a while, Generate and
+   * Evaluate wait for the prompt first, and none of them may write the old one over it. So they take `click` when they
+   * start, before any wait. What was edited since and not saved is not applied for the user: it stays a change, also when
+   * it is put back to what was saved, from the moment the save is asked for until it is answered. A field that something
+   * else saved meanwhile is not written either; it waits for the user's choice.
    */
   const saveIntent = async (target: GapPair, click: IntentClick): Promise<void> => {
-    const edit = unsavedFields(intentEdits[target.key] ?? {});
+    const { edit, asked } = changesOf(target);
     if (Object.keys(edit).length === 0) return;
     // Save intent and a batch can ask for the same changes: the second joins the first request.
     const values = JSON.stringify(Object.entries(edit).map(([field, { value }]) => [field, value]));
     const last = intentRequests.current.get(target.key);
-    if (last?.values === values) return last.done;
-    const done = intentSaves.track(sendIntent(target, edit, click, last?.done));
+    if (last?.values === values) {
+      const joined = () => flushSync(() => changeIntent(target.key, (current) => intentReleased(current, click.number)));
+      return last.done.finally(joined);
+    }
+    // Marked before any wait: until the save is answered, what it changes is unapplied, whatever the user makes of it.
+    changeIntent(target.key, (current) => intentQueued(current, readIntent(newestOf(target).now.gap), asked, click.number));
+    const done = intentSaves.track(intentOrder.inTurn(target.key, click, LEAVE_TIMEOUT_MS, () => sendIntent(target, edit, click)));
     const entry = { values, done };
     intentRequests.current.set(target.key, entry);
     const forget = () => {
@@ -495,24 +536,26 @@ export function FillInspector({
     await done;
   };
 
-  const sendIntent = async (target: GapPair, edit: IntentEdit, click: IntentClick, before: Promise<void> | undefined) => {
-    if (before) {
-      console.info("fill: an intent waits for the gap's previous one");
-      await before.catch(() => undefined); // its failure is reported to its own caller
-    }
+  const sendIntent = async (target: GapPair, edit: IntentEdit, click: IntentClick) => {
     const wroteSince = intentOrder.wroteSince(target.key, click);
+    /** Nothing goes out: a field that is no change without this save is none again, before whoever waits looks. */
+    const notSent = () => flushSync(() => changeIntent(target.key, (current) => intentTurn(current, click.number)));
     for (let attempt = 1; ; attempt += 1) {
-      // Asked before every attempt: a save from another visit to Fill does not wait for this one, nor this one for it.
+      // Asked before every attempt: a request that was not answered in time is not waited for any longer.
       if (intentOrder.newerSaved(target.key, click)) {
         console.info("fill: a newer intent of the gap was saved meanwhile; the older one is not written");
-        return;
+        return notSent();
+      }
+      if (intentOrder.newerUnanswered(target.key, click)) {
+        console.info("fill: a newer intent of the gap has no answer and may be saved; the older one is not written");
+        return notSent();
       }
       const { now, nowPositions } = newestOf(target);
       const savedNow = readIntent(now.gap);
       const { values, left } = fieldsToSave(edit, savedNow, wroteSince, nowPositions);
       if (left.length > 0) console.info(`fill: ${left.length} intent field(s) changed elsewhere are not written; the user chooses`);
-      if (Object.keys(values).length === 0) return;
-      changeIntent(target.key, (current) => intentSent(current, savedNow, values));
+      if (Object.keys(values).length === 0) return notSent();
+      changeIntent(target.key, (current) => intentSent(intentTurn(current, click.number), savedNow, values));
       try {
         await gapActions.setIntent.mutateAsync({
           opening, after: target.after.id, before: target.before.id, ...intentRequest(now.gap, values, nowPositions),
@@ -532,7 +575,7 @@ export function FillInspector({
       }
       intentOrder.saved(target.key, click, values);
       // Drawn at once: leaving looks for drafts as soon as this resolves. What was edited on is not saved yet, and stays.
-      flushSync(() => changeIntent(target.key, (current) => intentSaved(current, values)));
+      flushSync(() => changeIntent(target.key, (current) => intentSaved(current, values, click.number)));
       return;
     }
   };
@@ -561,14 +604,12 @@ export function FillInspector({
     const targetAfter = pair.after.id;
     const targetBefore = pair.before.id;
     const targetKey = pair.key;
-    const startedFolder = projectFolder;
     // The draft may replace only these: what is typed or saved while the job runs stays.
     const started = prompts.textsNow(pair);
-    draftAbortRef.current?.abort();
     const controller = new AbortController();
-    draftAbortRef.current = controller;
-    setActionError(null);
-    setDraftingTarget({ folder: startedFolder, key: targetKey });
+    draftAborts.current.add(controller);
+    clearErrors();
+    setDraftingGaps((now) => new Set(now).add(targetKey));
     try {
       const submitted = await gapActions.submitJob.mutateAsync({
         opening,
@@ -583,11 +624,9 @@ export function FillInspector({
         useCache: true,
       });
       const finished = await waitForPrompt(submitted.id, controller.signal);
-      if (!mountedRef.current || activeFolderRef.current !== startedFolder || controller.signal.aborted) {
-        return;
-      }
+      if (controller.signal.aborted) return;
       if (finished.state !== "succeeded") {
-        setActionError(finished.error ?? `Prompt job ${finished.state}`);
+        sayAt(targetKey, finished.error ?? `Prompt job ${finished.state}`);
         return;
       }
 
@@ -595,10 +634,16 @@ export function FillInspector({
       const negative = typeof data.negative_prompt === "string" ? data.negative_prompt : "";
       const hasNegative = negative.trim() !== "";
       if (!hasNegative) console.info("fill: the draft has no negative prompt; the gap keeps the one it has");
-      const drafted = {
-        text: typeof data.prompt === "string" ? data.prompt : "",
-        ...(hasNegative && { negative }),
-      };
+      const text = typeof data.prompt === "string" ? data.prompt : "";
+      const hasText = text.trim() !== "";
+      if (!hasText) {
+        // An empty draft is no draft: it must not clear the user's prompt, nor end what is offered beside it.
+        console.info(`fill: the draft has no prompt${hasNegative ? "" : " and no negative prompt"}; the gap keeps the one it has`);
+        sayAt(targetKey, hasNegative ? "The draft has no prompt. Yours stays as it is." : "The draft is empty. Your texts stay as they are.");
+        if (!hasNegative) return;
+      }
+      const drafted: DraftedTexts = { ...(hasText && { text }), ...(hasNegative && { negative }) };
+      const draftedFields = PROMPT_FIELDS.filter((field) => field === "negative" || hasText);
       const meta: DraftMeta = {
         ...(typeof data.category === "string" ? { category: data.category } : {}),
         ...(typeof data.style === "string" ? { style: data.style } : {}),
@@ -608,55 +653,62 @@ export function FillInspector({
       const by = `${finished.pluginId}@${finished.pluginVersion}`;
       const write = Symbol("draft");
       const startedUses = new Set<PromptField>();
-      const { replace, offer, typedOn, failed } = await prompts.saveDrafted(pair, drafted, by, started, (before) => {
-        if (openingNow() !== opening) return;
-        for (const field of PROMPT_FIELDS) {
-          const next = before.replace[field];
-          if (next === undefined) continue;
-          const replaced: OfferText = {
-            value: before.texts[field],
-            by: before.by[field],
-            meta: field === "text" ? (useUi.getState().draftMetadata.get(targetKey) ?? {}) : {},
-          };
-          if (!keepReplaced(replaced, next)) continue;
-          const draft: OfferText = { value: next, by, meta };
-          startOfferUse(targetKey, field, { used: { text: draft, draft }, replaced, write });
-          startedUses.add(field);
-        }
-        if (startedUses.size > 0) console.info(`fill: the draft replaces ${[...startedUses].join(" and ")}; Put back is offered`);
+      let written: DraftedTexts = {};
+      let shownError: string | undefined;
+      /** An old draft beside each of `fields` goes; the new one is offered where it is in `fresh`. */
+      const endOldDrafts = (fields: readonly PromptField[], fresh: DraftedTexts) => {
+        const lines = draftLines(fresh, by, meta);
+        for (const field of fields) changeOffers(targetKey, field, (now) => afterNewDraft(now, lines[field]));
+      };
+      const { offer, failed } = await prompts.saveDrafted(pair, drafted, by, started, {
+        onWrite: (before) => {
+          written = before.replace;
+          if (openingNow() !== opening) return;
+          for (const field of PROMPT_FIELDS) {
+            const next = before.replace[field];
+            if (next === undefined) continue;
+            const replaced: OfferText = {
+              value: before.texts[field],
+              by: before.by[field],
+              meta: field === "text" ? (useUi.getState().draftMetadata.get(targetKey) ?? {}) : {},
+            };
+            if (!keepReplaced(replaced, next)) continue;
+            const draft: OfferText = { value: next, by, meta };
+            startOfferUse(targetKey, field, { used: { text: draft, draft }, replaced, write });
+            startedUses.add(field);
+          }
+          if (startedUses.size > 0) console.info(`fill: the draft replaces ${[...startedUses].join(" and ")}; Put back is offered`);
+        },
+        onIn: ({ replace, offer: typedOver, typedOn }) => {
+          if (openingNow() !== opening) return;
+          for (const field of startedUses) changeOffers(targetKey, field, (now) => endUse(now, write, true, prompts.textsNow(pair)[field]));
+          // The texts that were not written are offered below, once.
+          endOldDrafts(draftedFields.filter((field) => written[field] !== undefined || drafted[field] === undefined), typedOver);
+          if (replace.text !== undefined || typedOn.includes("text")) setDraftMeta(targetKey, meta);
+          if (shownError !== undefined) unsayAt(targetKey, shownError);
+        },
       });
 
-      const refused = failed instanceof CoreError && failed.status >= 400 && failed.status < 500;
-      if (openingNow() === opening && (!failed || refused)) {
-        for (const field of startedUses) {
-          changeOffers(targetKey, field, (now) => endUse(now, write, !failed, prompts.textsNow(pair)[field]));
-        }
+      if (openingNow() === opening && wroteNothing(failed)) {
+        for (const field of startedUses) changeOffers(targetKey, field, (now) => endUse(now, write, false, prompts.textsNow(pair)[field]));
       }
 
-      if (!mountedRef.current || activeFolderRef.current !== startedFolder || controller.signal.aborted) {
-        return;
+      if (controller.signal.aborted) return;
+      // Without a write there was no answer either: then every old draft ends here.
+      endOldDrafts(draftedFields.filter((field) => offer[field] || (!failed && offer[field] !== undefined) || !hasTexts(written)), offer);
+      if (failed) {
+        shownError = failed.message;
+        sayAt(targetKey, failed.message);
       }
-      const fresh = draftLines(offer, by, meta);
-      for (const field of PROMPT_FIELDS) {
-        // A text whose save failed keeps what is offered beside it.
-        if (!failed || fresh[field]) changeOffers(targetKey, field, (now) => afterNewDraft(now, fresh[field]));
-      }
-      if (failed) setActionError(failed.message);
-      if (replace.text !== undefined || typedOn.includes("text")) setDraftMeta(targetKey, meta);
     } catch (err) {
       if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
         return;
       }
-      if (mountedRef.current && activeFolderRef.current === startedFolder) {
-        setActionError(err instanceof Error ? err.message : String(err));
-      }
+      sayAt(targetKey, err instanceof Error ? err.message : String(err));
     } finally {
-      if (draftAbortRef.current === controller) {
-        draftAbortRef.current = null;
-      }
-      if (mountedRef.current && activeFolderRef.current === startedFolder) {
-        setDraftingTarget((cur) => (cur && cur.folder === startedFolder && cur.key === targetKey ? null : cur));
-      }
+      draftAborts.current.delete(controller);
+      // Once it is aborted, the gaps being drafted are those of another opening.
+      if (!controller.signal.aborted) setDraftingGaps((now) => new Set([...now].filter((key) => key !== targetKey)));
     }
   };
 
@@ -669,23 +721,34 @@ export function FillInspector({
     const { value, by, meta } = used.text;
     const { key } = pair;
     const write = Symbol(field);
-    setActionError(null);
-    const { replace, typedOn, failed } = await prompts.saveDrafted(pair, { [field]: value }, by, prompts.textsNow(pair), (before) => {
-      // A second press finds the text in the field already: it replaces nothing.
-      if (openingNow() !== opening || before.texts[field] === value) return;
-      const replaced = {
-        value: before.texts[field],
-        by: before.by[field],
-        meta: field === "text" ? (useUi.getState().draftMetadata.get(key) ?? {}) : {},
-      };
-      startOfferUse(key, field, { used, replaced, write });
+    clearErrors();
+    let shownError: string | undefined;
+    const { failed } = await prompts.saveDrafted(pair, { [field]: value }, by, prompts.textsNow(pair), {
+      pressed: true,
+      onWrite: (before) => {
+        // A second press finds the text in the field already: it replaces nothing.
+        if (openingNow() !== opening || before.texts[field] === value) return;
+        const replaced = {
+          value: before.texts[field],
+          by: before.by[field],
+          meta: field === "text" ? (useUi.getState().draftMetadata.get(key) ?? {}) : {},
+        };
+        startOfferUse(key, field, { used, replaced, write });
+      },
+      onIn: ({ replace, typedOn }) => {
+        if (openingNow() !== opening) return;
+        changeOffers(key, field, (now) => endUse(now, write, true, prompts.textsNow(pair)[field]));
+        if (field === "text" && (replace.text !== undefined || typedOn.includes("text"))) setDraftMeta(key, meta);
+        if (shownError !== undefined) unsayAt(key, shownError);
+      },
     });
-    // Only an answer that refuses says that nothing was written. Without one the use stays open, and the field tells.
-    const refused = failed instanceof CoreError && failed.status >= 400 && failed.status < 500;
-    if (!failed || refused) changeOffers(key, field, (now) => endUse(now, write, !failed, prompts.textsNow(pair)[field]));
     if (openingNow() !== opening) return;
-    if (failed) setActionError(failed.message);
-    if (field === "text" && (replace.text !== undefined || typedOn.includes("text"))) setDraftMeta(key, meta);
+    // Without an answer the use stays open, and the field tells until a version of the project names the write.
+    if (wroteNothing(failed)) changeOffers(key, field, (now) => endUse(now, write, false, prompts.textsNow(pair)[field]));
+    if (failed) {
+      shownError = failed.message;
+      sayAt(key, failed.message);
+    }
   };
   const offerLines = (field: PromptField, shown: string) => (
     <DraftOffer
@@ -740,8 +803,9 @@ export function FillInspector({
 
   const handleGenerate = async (stage: "preview" | "final" = "final") => {
     if (!genPlugin) return;
-    setActionError(null);
+    clearErrors();
     const click = intentOrder.click();
+    const release = holdIntents([pair], click);
     try {
       const seed = parseSeed();
       const validated = await validateAndPruneGen();
@@ -767,6 +831,8 @@ export function FillInspector({
         openTrustDialog(genPlugin.id);
       }
       setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      release();
     }
   };
 
@@ -777,8 +843,9 @@ export function FillInspector({
 
   const handleBatchGenerate = async () => {
     if (!genPlugin || selectedPairs.length === 0) return;
-    setActionError(null);
+    clearErrors();
     const click = intentOrder.click();
+    const release = holdIntents(selectedPairs, click);
     try {
       const seed = parseSeed();
       const validated = await validateAndPruneGen();
@@ -811,6 +878,8 @@ export function FillInspector({
         openTrustDialog(genPlugin.id);
       }
       setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      release();
     }
   };
 
@@ -821,8 +890,9 @@ export function FillInspector({
   /** One evaluate job per candidate; the core lists their verdicts per gap from the run records. */
   const handleEvaluate = async () => {
     if (!evalPlugin || evalTargets.paths.length === 0) return;
-    setActionError(null);
+    clearErrors();
     const click = intentOrder.click();
+    const release = holdIntents([pair], click);
     try {
       const hidden = normalizeSettingsSchema(evalPlugin.settingsSchema, evalPlugin.capabilities).hiddenFields;
       const pruned = pruneHiddenValues(currentEvalSettings, hidden) as Record<string, Schema<"JsonValue">>;
@@ -862,6 +932,8 @@ export function FillInspector({
       }
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      release();
     }
   };
 
@@ -882,18 +954,18 @@ export function FillInspector({
   };
 
   const runsNewestFirst = useMemo(() => [...(pair.gap?.runs ?? [])].reverse(), [pair.gap]);
-  const drafting = draftingTarget !== null && draftingTarget.folder === projectFolder && draftingTarget.key === pair.key;
+  const drafting = draftingGaps.has(pair.key);
   const submitting = gapActions.submitJob.isPending || gapActions.setIntent.isPending || validateSettings.isPending;
 
   const refusals = prompts.refusals(pair);
 
   return (
     <aside className="fill-inspector" aria-label="Gap inspector" data-testid="fill-inspector">
-      {actionError ? (
-        <p className="error banner" data-testid="inspector-error">
-          {actionError}
+      {[gapErrors[pair.key], actionError].map((message, place) => (message ? (
+        <p key={place} className="error banner" data-testid="inspector-error">
+          {message}
         </p>
-      ) : null}
+      ) : null))}
 
       <div className="inspector-block block-head fill-view-heading">
         <strong>{advanced ? "Advanced" : "Intent"}</strong>
@@ -916,7 +988,7 @@ export function FillInspector({
             if (field === "description") suggestions.keep(pair.key, savedIntent.description);
           }}
           onSave={() => {
-            setActionError(null);
+            clearErrors();
             void saveIntent(pair, intentOrder.click()).catch((error: unknown) => setActionError(error instanceof Error ? error.message : String(error)));
           }}
           suggestions={suggestionsFor(suggestions.all, pair.key, intentDraft.description)}

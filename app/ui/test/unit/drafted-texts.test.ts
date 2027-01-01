@@ -72,6 +72,26 @@ describe("what is offered beside a prompt field", () => {
     assert.deepEqual(draftLines({ text: "" }, "prompt.test@1", meta), {});
   });
 
+  test("a draft that Put back replaces is another text, also when it is not the one that replaced the user's (#84)", () => {
+    const second = { value: "drafted 2", by: "prompt.other@1", meta: {} };
+    const line = afterUse({ text: mine, draft }, second);
+    assert.deepEqual(line, { text: second, draft: second });
+    assert.equal(offersDraft(line!), true);
+    assert.deepEqual(afterNewDraft({ lines: [line!] }, undefined).lines, [], "the next draft ends it");
+  });
+
+  test("only Put back or Dismiss of its own line ends a line of the user's, not the same words from elsewhere (#84)", () => {
+    const line = { text: mine, draft };
+    const other = { text: { value: "other", by: null, meta: {} }, draft };
+    const same = { value: "typed", by: "prompt.other@1", meta: {} };
+    const write = Symbol("use");
+    const after = (use: Pick<PendingUse, "used" | "replaced">, shown: string) => endUse(startUse({ lines: [other, line] }, { ...use, write }), write, true, shown).lines;
+    assert.deepEqual(after({ used: other, replaced: same }, "other"), [line], "the same words were in the field");
+    assert.deepEqual(after({ used: { text: same, draft: same }, replaced: { value: "x", by: null, meta: {} } }, "typed").filter(({ text }) => text.value === "typed"), [line], "a draft had the same words");
+    assert.deepEqual(afterNewDraft({ lines: [line] }, { text: same, draft: same }).lines, [line], "a draft beside it has the same words");
+    assert.deepEqual(afterTyping({ lines: [line] }, "typed", "typed over").lines, [line], "they were typed over");
+  });
+
   test("a used draft offers the replaced text with its writer, and putting that back offers the draft again", () => {
     const replaced = afterUse(offer, mine);
     assert.deepEqual(replaced, { text: mine, draft });
@@ -454,19 +474,6 @@ describe("a replaced text can be put back until it is written over or given up",
   test("a draft replacing user text uses startUse/endUse/Dismiss/Undo and handles refusal, lost answer and typing", () => {
     const ui = useUi.getState;
     ui().resetProjectState();
-    ui().setShownGap({ opening: "one", choice: null, gap: ["a", "b"] });
-
-    // Store tracks draftedNegative in memory per gap, cleared on reset or explicit clear.
-    ui().setDraftedNegative("a->b", null);
-    assert.equal(ui().draftedNegative.size, 0);
-    ui().setDraftedNegative("a->b", { value: "blurry", by: "prompt.template@1" });
-    ui().setDraftedNegative("a->b", { value: "blurry", by: "prompt.template@1" });
-    assert.deepEqual(ui().draftedNegative.get("a->b"), { value: "blurry", by: "prompt.template@1" });
-    ui().setDraftedNegative("a->b", null);
-    assert.equal(ui().draftedNegative.get("a->b"), undefined);
-    ui().setDraftedNegative("a->b", { value: "blurry", by: "prompt.template@1" });
-    ui().resetProjectState();
-    assert.equal(ui().draftedNegative.size, 0);
 
     // Full flow via startOfferUse + dismissOffer + undoDismissOffer.
     ui().setShownGap({ opening: "one", choice: null, gap: ["a", "b"] });

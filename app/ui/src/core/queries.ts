@@ -12,7 +12,8 @@ import { useDiscardWarning } from "../frame/discardWarning.ts";
 import { ASSISTANT_MUTATION } from "../frame/saveCheck.ts";
 import { applySaveAsHello, applySaveAsProgress, shouldIgnoreSaveProgress } from "../frame/saveAsState.ts";
 import { useImportState } from "../workspaces/arrange/importState.ts";
-import { SPLITS_CONFLICT } from "../workspaces/arrange/splits.ts";
+import { SPLITS_CONFLICT, SPLITS_CUTS_CONFLICT } from "../workspaces/arrange/splits.ts";
+import { stepsNotSaved, stepsSaved } from "../workspaces/arrange/stepErrors.ts";
 import { type GapClass, type GapTransition, activeGapList } from "../workspaces/fill/model.ts";
 import { moveRememberedDestination } from "../workspaces/timeline/export.ts";
 import { uiLog } from "../shell/log.ts";
@@ -747,8 +748,8 @@ export function useTimelineActions(folder: string) {
           : call(client.api.POST("/timeline/build", { body: { folder }, ...inOpening(opening) })),
       onMutate: started,
       // The answer also lists the edits the rebuild dropped (`droppedEdits`); the cache keeps the project.
-      onSuccess: ({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope }, vars, context) =>
-        doneProject({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope }, vars, context),
+      onSuccess: ({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork }, vars, context) =>
+        doneProject({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork }, vars, context),
     }),
     editItem: useMutation({
       mutationFn: ({ index, opening, ...body }: InOpening<{ index: number } & Omit<Schema<"TimelineItemEditRequest">, "folder">>) =>
@@ -899,8 +900,8 @@ export function useProjectActions() {
         call(client.api.PUT("/pages/{page_id}/splits", { params: { path: { page_id: pageId } }, body, ...inOpening(opening) })),
       onMutate: started,
       onSuccess: done,
-      // Read again before the caller hears of it, so the page shows the newer saved splits and asks.
-      onError: (error) => error instanceof CoreError && error.type === SPLITS_CONFLICT
+      // Read again before the caller hears of it, so the page shows the newer splits, steps and order and asks.
+      onError: (error) => error instanceof CoreError && (error.type === SPLITS_CONFLICT || error.type === SPLITS_CUTS_CONFLICT)
         ? queryClient.invalidateQueries({ queryKey: keys.project(core) }) : undefined,
     }),
     move: useMutation({
@@ -940,7 +941,11 @@ export function useProjectActions() {
       mutationFn: ({ cutId, steps, opening }: InOpening<{ cutId: string; steps: PreprocessStepInput[] }>) =>
         call(client.api.PUT("/cuts/{cut_id}/preprocess", { params: { path: { cut_id: cutId } }, body: { steps }, ...inOpening(opening) })),
       onMutate: started,
-      onSuccess: doneProject,
+      onSuccess: (view, vars, context) => {
+        stepsSaved(vars.opening, vars.cutId);
+        doneProject(view, vars, context);
+      },
+      onError: (error, { opening, cutId }) => stepsNotSaved(opening, cutId, error),
     }),
     runCutPreprocess: useMutation({
       mutationFn: ({ cutId, useCache = true, opening }: InOpening<{ cutId: string; useCache?: boolean }>) =>

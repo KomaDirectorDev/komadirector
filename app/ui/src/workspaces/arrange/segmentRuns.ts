@@ -11,10 +11,19 @@ import { hasDraftAbout } from "../../state/projectDrafts.ts";
 import { taggedGapEnds } from "../fill/model.ts";
 import { type AttachedProject, type WorkKind, attachedTo } from "./attachedWork.ts";
 import { isCutPreprocessRunning } from "./preprocess.ts";
+import { SPLITS_JOB } from "./splits.ts";
 
-/** What the page says when new work on its cuts, `found`, keeps the result out. */
+/** How `notApplied` names a job under way. */
+const UNFINISHED_JOB = "a job that has not finished";
+
+/**
+ * What the page says when new work on its cuts, `found`, keeps the result out. A job under way would keep the next result
+ * out too, and one that a paused queue holds never ends by itself, so that comes first.
+ */
 export const notApplied = (found: readonly string[]): string =>
-  `Not applied: work was added to cuts of this page while the segmentation ran (${found.join(", ")}). Run it again to replace them.`;
+  `Not applied: work was added to cuts of this page while the segmentation ran (${found.join(", ")}). ${found.includes(UNFINISHED_JOB)
+    ? "Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again to replace them."
+    : "Run it again to replace them."}`;
 
 /** What the page says when the result could not be compared with the newest project: nothing tells of new work then. */
 export const KEPT_CHANGING =
@@ -121,7 +130,7 @@ export const useSegmentRuns = create<SegmentRuns>((set, get) => ({
         const { places } = attachedToPage(pageId, now);
         const found = [
           ...gainedWork(pageId, before, now),
-          ...(makesFor(places, jobs) ? ["a job that has not finished"] : []),
+          ...(makesFor(places, jobs) ? [UNFINISHED_JOB] : []),
           ...(hasDraftAbout(places) ? ["input that is not saved"] : []),
         ];
         if (found.length > 0) {
@@ -131,6 +140,10 @@ export const useSegmentRuns = create<SegmentRuns>((set, get) => ({
           await steps.apply(finished.id, now.revision);
           return end({}, "is applied");
         } catch (error) {
+          // A job started since the jobs were asked for: the core saw it before it wrote anything.
+          if (error instanceof CoreError && error.type === SPLITS_JOB) {
+            return end({ error: notApplied([UNFINISHED_JOB]) }, `is refused by the core: ${UNFINISHED_JOB} fills a gap it removes`);
+          }
           if (!(error instanceof CoreError && error.type === "ProjectChangedError")) throw error;
         }
         await steps.reread();

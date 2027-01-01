@@ -11,6 +11,7 @@ from fastapi import Depends, Header, Request
 from ..assistant.grants import Effects
 from ..jobs import JobInfo
 from ..project import cuts as cut_ops
+from ..project import pages as page_ops
 from ..project import store, untitled
 from ..project import timeline as timeline_ops
 from ..project.errors import (
@@ -24,6 +25,7 @@ from . import security
 from .models import (
     JobView,
     ProjectView,
+    PromptWriteView,
 )
 from .state import (
     CoreState,
@@ -90,6 +92,18 @@ def project_view(op: store.OpenProject, *, has_conversation: bool = False) -> Pr
         session=op.opening,
         revision=op.revision,
         job_scope=op.opening,
+        prompt_writes=[
+            PromptWriteView(
+                after=after,
+                before=before,
+                field=name,
+                write_id=write.write_id,
+                by=write.by,
+                revision=write.revision,
+            )
+            for (after, before, name), write in op.prompt_writes.items()
+        ],
+        cut_work=page_ops.cut_work(op.project),
     )
 
 

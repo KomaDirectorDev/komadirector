@@ -16,6 +16,7 @@ from .. import plugins as pl
 from ..assistant.grants import Effects
 from ..jobs import (
     DATA_UNDELIVERED,
+    FILLS_GAP,
     ClearedJobs,
     JobError,
     JobInfo,
@@ -294,7 +295,7 @@ class JobSubmission:
                         and stage == "final"  # a preview is a candidate only when the author keeps it
                         and info.state is JobState.SUCCEEDED
                         and rec.outputs
-                        and info.role in (pl.Role.GENERATE, pl.Role.MOTION, pl.Role.UPSCALE)
+                        and info.role in FILLS_GAP
                     ):
                         project = current_op.project
                         known = {c.id for c in project.cuts} | {k.id for k in project.keys}

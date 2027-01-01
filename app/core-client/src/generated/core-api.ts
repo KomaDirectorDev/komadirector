@@ -1112,7 +1112,11 @@ export type paths = {
          *
          *     When `was` is provided and the page's saved splits differ from `was`, returns the existing
          *     cuts without writing if the page already holds the requested applied splits, or answers
-         *     409 `SplitsConflictError` without writing anything.
+         *     409 `SplitsConflictError` without writing anything. `cutsWas` does the same for the
+         *     preprocessing steps and the order of the cuts, and `workWas` for the other work on removed
+         *     cuts (409 `SplitsCutsConflictError`). While an
+         *     unfinished job makes something for a gap that would go away with a removed cut, the answer is
+         *     409 `SplitsJobError`.
          */
         put: operations["set_page_splits_pages__page_id__splits_put"];
         post?: never;
@@ -1131,7 +1135,13 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Page Splits From Run */
+        /**
+         * Page Splits From Run
+         * @description Write the splits a segmentation run found to its page.
+         *
+         *     Answers 409 `SplitsJobError` without writing anything while an unfinished job makes something
+         *     for a gap that would go away with a replaced cut.
+         */
         post: operations["page_splits_from_run_pages__page_id__splits_from_run_post"];
         delete?: never;
         options?: never;
@@ -2588,6 +2598,16 @@ export type components = {
             /** Src */
             src: string;
         };
+        /**
+         * CutRef
+         * @description One cut as the client showed it, sent in `PageSplitsRequest.cutsWas`.
+         */
+        CutRef: {
+            /** Id */
+            id: string;
+            /** Preprocess */
+            preprocess?: components["schemas"]["PreprocessStepInput"][];
+        };
         /** CutsResult */
         CutsResult: {
             /** Cuts */
@@ -2843,7 +2863,7 @@ export type components = {
         GapPromptRequest: {
             /**
              * By
-             * @description Who wrote `text`; null is the user. Used only with `text`
+             * @description Who wrote the given texts; null is the user. The project keeps it only for `text`, `promptWrites` for both
              */
             by?: string | null;
             /**
@@ -2853,6 +2873,11 @@ export type components = {
             negative?: string | null;
             /** Text */
             text?: string | null;
+            /**
+             * Writeid
+             * @description A name the client makes up for this write; `promptWrites` returns it
+             */
+            writeId?: string | null;
         };
         /**
          * GapRoute
@@ -3424,11 +3449,16 @@ export type components = {
         };
         /**
          * PageSplitsRequest
-         * @description Edited split polygons to apply to a page, optionally naming the saved splits (`was`).
+         * @description Edited split polygons to apply to a page, optionally naming what they were made from.
          */
         PageSplitsRequest: {
             /** Cutids */
             cutIds?: (string | null)[] | null;
+            /**
+             * Cutswas
+             * @description The project's cuts, in their order, that this Apply was made from. When it would remove a cut whose preprocessing steps are others now, or remove cuts or change their order while that order is another one now, the core answers 409 `SplitsCutsConflictError` without writing
+             */
+            cutsWas?: components["schemas"]["CutRef"][] | null;
             /** Insertindex */
             insertIndex?: number | null;
             /** Plugin */
@@ -3442,6 +3472,13 @@ export type components = {
              * @description The page's saved splits this Apply was made from. When the page's saved splits differ from `was`, the core checks whether the page already holds the requested applied splits (a repeated Apply) and otherwise answers 409 `SplitsConflictError` without writing
              */
             was?: components["schemas"]["PageSplitRef"][] | null;
+            /**
+             * Workwas
+             * @description The `cutWork` of the project this Apply was made from. When the work that would go away with a removed cut is another one now, the core answers 409 `SplitsCutsConflictError` without writing; work on cuts that stay does not matter
+             */
+            workWas?: {
+                [key: string]: string;
+            } | null;
         };
         /** PageSplitsResult */
         PageSplitsResult: {
@@ -3690,6 +3727,13 @@ export type components = {
              * @description Cuts per project above which the UI warns after an import: a soft limit, adding cuts is never refused
              */
             cutSoftLimit: number;
+            /**
+             * Cutwork
+             * @description By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied
+             */
+            cutWork: {
+                [key: string]: string;
+            };
             /** Folder */
             folder: string;
             /**
@@ -3708,6 +3752,11 @@ export type components = {
              */
             opening: string;
             project: components["schemas"]["Project"];
+            /**
+             * Promptwrites
+             * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
+             */
+            promptWrites: components["schemas"]["PromptWriteView"][];
             /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)
@@ -3746,6 +3795,36 @@ export type components = {
              * @default
              */
             text: string;
+        };
+        /**
+         * PromptWriteView
+         * @description The last write of one prompt field of a gap in this opening.
+         */
+        PromptWriteView: {
+            /** After */
+            after: string;
+            /** Before */
+            before: string;
+            /**
+             * By
+             * @description Who wrote it, as the request said: a plugin, or null for the user or when not known
+             */
+            by: string | null;
+            /**
+             * Field
+             * @enum {string}
+             */
+            field: "text" | "negative";
+            /**
+             * Revision
+             * @description The project revision this write made
+             */
+            revision: number;
+            /**
+             * Writeid
+             * @description The `writeId` of the request that wrote it; null: it gave none
+             */
+            writeId: string | null;
         };
         /** QueueView */
         QueueView: {
@@ -3925,6 +4004,13 @@ export type components = {
              * @description Cuts per project above which the UI warns after an import: a soft limit, adding cuts is never refused
              */
             cutSoftLimit: number;
+            /**
+             * Cutwork
+             * @description By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied
+             */
+            cutWork: {
+                [key: string]: string;
+            };
             /** Folder */
             folder: string;
             /**
@@ -3943,6 +4029,11 @@ export type components = {
              */
             opening: string;
             project: components["schemas"]["Project"];
+            /**
+             * Promptwrites
+             * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
+             */
+            promptWrites: components["schemas"]["PromptWriteView"][];
             /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)
@@ -4154,6 +4245,13 @@ export type components = {
              */
             cutSoftLimit: number;
             /**
+             * Cutwork
+             * @description By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied
+             */
+            cutWork: {
+                [key: string]: string;
+            };
+            /**
              * Droppededits
              * @description Items with author edits (FR-14) that the rebuild removed: they are no longer shown
              */
@@ -4176,6 +4274,11 @@ export type components = {
              */
             opening: string;
             project: components["schemas"]["Project"];
+            /**
+             * Promptwrites
+             * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
+             */
+            promptWrites: components["schemas"]["PromptWriteView"][];
             /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)
@@ -4390,6 +4493,13 @@ export type components = {
              * @description Cuts per project above which the UI warns after an import: a soft limit, adding cuts is never refused
              */
             cutSoftLimit: number;
+            /**
+             * Cutwork
+             * @description By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied
+             */
+            cutWork: {
+                [key: string]: string;
+            };
             /** Folder */
             folder: string;
             /**
@@ -4408,6 +4518,11 @@ export type components = {
              */
             opening: string;
             project: components["schemas"]["Project"];
+            /**
+             * Promptwrites
+             * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
+             */
+            promptWrites: components["schemas"]["PromptWriteView"][];
             /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)

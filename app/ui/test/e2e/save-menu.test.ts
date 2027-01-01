@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Locator, Page, Request } from "playwright-core";
-import { BROWSERS, type Env, browserNames, fetchRoute, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleGapClassification, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 type Driver = { stubSaveDialog(path: string | null): void; clickMenu(command: string): void; readonly disabledMenu: readonly string[] };
 type WithDriver = { __komaDirectorMockDriver: Driver };
@@ -125,7 +125,7 @@ for (const name of browserNames) {
       await page.waitForFunction((name) => document.querySelector("[data-testid=project-name]")?.textContent !== name, before);
       await page.getByTestId("workspace-fill").click();
       await page.getByTestId("fill-workspace").waitFor();
-      await settleGapClassification(env);
+      await settleShownGap(env, page);
       if (!(await prompt().isVisible())) await page.getByTestId("fill-advanced-toggle").click();
       await prompt().waitFor();
     };
@@ -357,7 +357,7 @@ for (const name of browserNames) {
       await prompt().fill("typed again");
       assert.equal(await refused.count(), 0, "a saved refusal does not come back");
       await prompt().blur();
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
       await openFill(); // the next tests start from a project with one gap
     });
 
@@ -458,7 +458,7 @@ for (const name of browserNames) {
       const saved = (await call(env.client.api.GET("/project"))).project.gaps.map((g) => g.prompt).find((p) => p.text !== "");
       assert.deepEqual(saved, { text: "new text", by: null, negative: "new negative" }, "the old texts are not written again");
       assert.deepEqual([await prompt().inputValue(), await negative.inputValue()], ["new text", "new negative"]);
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
     });
 
     for (const { saveNew, typed } of [{ saveNew: true, typed: "new intent" }, { saveNew: false, typed: "new intent" }, { saveNew: false, typed: "" }]) test(typed === ""
@@ -521,7 +521,7 @@ for (const name of browserNames) {
         assert.deepEqual(await intents(), applied);
         await saveIntent.and(page.locator(":disabled")).waitFor();
       }
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
     });
 
     test("saved project: a batch still running after Fill was left writes no older intent over one saved since", async () => {
@@ -573,8 +573,227 @@ for (const name of browserNames) {
         await unrouteAndWait(page, release);
       }
       assert.deepEqual(await intents(), [["", "pan left"]]);
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
     });
+
+    const isIntentPut = (request: Request) => request.method() === "PUT" && request.url().endsWith("/intent");
+    /** Whether an older save of an intent is held back (it waits or is given up) or sent once it has come to its turn. Ask before that. */
+    const olderSaveTurn = () => Promise.race([
+      page.waitForEvent("console", { predicate: (message) => /^fill: (an intent waits|a newer intent)/.test(message.text()), timeout: 15_000 }).then(() => "held back"),
+      page.waitForRequest(isIntentPut, { timeout: 15_000 }).then(() => "sent"),
+    ]);
+
+    /**
+     * What a batch, Generate or Evaluate started before Fill was left does with the intent given up then, while a newer
+     * save of the same gap has no answer. `answer`: `late` and `lost` ones were saved by the core, a `missing` one too, but
+     * the job must not wait for it; a `held` save reaches the core only later, and is of the same field.
+     */
+    for (const { by, answer } of [
+      { by: "batch", answer: "late" }, { by: "batch", answer: "lost" }, { by: "batch", answer: "held" },
+      { by: "batch", answer: "missing" },
+      { by: "generate", answer: "late" }, { by: "evaluate", answer: "late" },
+    ] as const) test(`saved project: ${by} started before Fill was left writes no older intent while the answer to a newer save is ${answer}`, async () => {
+      await openFill(3);
+      const card = page.getByTestId("intent-card");
+      const description = card.locator("textarea").first();
+      const toggle = () => page.getByTestId("fill-advanced-toggle").click();
+      const gaps = page.getByTestId("gap-select");
+      const at = by === "batch" ? 1 : 0;
+      const pluginId = by === "evaluate" ? "evaluate.fake-similarity" : "generate.fake-blend";
+      const starts = (request: Request) => request.method() === "POST" && new URL(request.url()).pathname.endsWith("/jobs") &&
+        (request.postDataJSON() as { pluginId: string }).pluginId === pluginId;
+      if (by === "evaluate") {
+        const [cutA, cutB] = (await call(env.client.api.GET("/project"))).project.cuts;
+        await call(env.client.api.POST("/jobs", { body: {
+          pluginId: "generate.fake-blend", input: { cut_a: cutA!.src, cut_b: cutB!.src, count: 1 }, gap: [cutA!.id, cutB!.id], seed: 3,
+        } }));
+        await page.getByTestId("candidate-item").first().waitFor({ timeout: 15_000 });
+        await page.getByTestId("evaluate-plugin-select").selectOption(pluginId);
+      } else await page.getByTestId("generate-plugin-select").selectOption(pluginId);
+      if (by === "batch") for (const n of [0, 1]) await page.getByTestId("gap-batch-check").nth(n).check();
+      await gaps.nth(at).click();
+      await toggle();
+      await description.fill("old intent");
+      await toggle();
+      // The batch waits for the first gap's job, the others for the check of their settings.
+      const step = by === "batch" ? starts : (request: Request) => request.method() === "POST" && request.url().endsWith("/validate");
+      const gate = () => {
+        let open!: () => void;
+        const opened = new Promise<void>((resolve) => (open = resolve));
+        return { open, opened };
+      };
+      const [goOn, reached, newerAnswer] = [gate(), gate(), gate()];
+      const jobs: (string | undefined)[] = [];
+      let puts = 0;
+      const onRequest = (request: Request) => {
+        if (isIntentPut(request)) puts += 1;
+        if (starts(request)) jobs.push((request.postDataJSON() as { input: { intent?: { description: string } | null } }).input.intent?.description);
+      };
+      page.on("request", onRequest);
+      let held = false;
+      await page.route(by === "batch" ? "**/jobs" : "**/validate", async (route) => {
+        if (step(route.request()) && !held) {
+          held = true;
+          await goOn.opened;
+        }
+        await route.continue();
+      });
+      try {
+        const asked = page.waitForRequest(step, { timeout: 10_000 });
+        await page.getByTestId(by === "batch" ? "batch-generate-btn" : `${by}-btn`).click();
+        await asked;
+        await page.getByTestId("workspace-arrange").click();
+        await says("failed", "Not applied yet, so not saved: the intent (Save intent)");
+        await page.waitForTimeout(1_100); // from then on the same again counts
+        await page.getByTestId("workspace-arrange").click();
+        await page.getByTestId("cut-count").waitFor();
+        await page.getByTestId("workspace-fill").click();
+        await gaps.nth(at).click();
+        await page.route("**/gaps/*/*/intent", async (route) => {
+          const response = answer === "held" ? undefined : await fetchRoute(route).finally(reached.open);
+          reached.open();
+          if (answer === "lost") return route.abort();
+          await newerAnswer.opened;
+          await (response ? route.fulfill({ response }) : route.continue());
+        }, { times: 1 });
+        assert.equal(await description.inputValue(), "", "the old intent was given up");
+        if (answer === "held") await description.fill("new intent");
+        await card.getByLabel("Camera", { exact: true }).fill("pan left");
+        const put = page.waitForRequest(isIntentPut, { timeout: 10_000 });
+        await page.getByRole("button", { name: "Save intent" }).click();
+        await put;
+        await reached.opened;
+        if (answer === "lost") await page.getByTestId("inspector-error").waitFor();
+        const turn = olderSaveTurn();
+        goOn.open();
+        // Here and not only by what is saved: the core refuses the older one if the newer one happens to reach it first.
+        assert.equal(await turn, "held back", "the older intent does not go out beside the newer one");
+        if (answer !== "missing") newerAnswer.open();
+        const sent = by === "batch" ? 2 : 1;
+        for (let i = 0; i < 100 && jobs.length < sent; i += 1) await page.waitForTimeout(100);
+        assert.equal(jobs.length, sent, "the job is submitted");
+        newerAnswer.open();
+      } finally {
+        page.off("request", onRequest);
+        await unrouteAndWait(page, [goOn.open, reached.open, newerAnswer.open]);
+      }
+      assert.equal(puts, 1, "only the newer intent is sent");
+      assert.equal(jobs.at(-1), "old intent", "the job has the intent of the click");
+      const intended = answer === "held" ? "new intent" : "";
+      const saved = (await call(env.client.api.GET("/project"))).project.gaps.flatMap(({ intent }) =>
+        intent && (intent.description || intent.camera) ? [[intent.description, intent.camera]] : []);
+      assert.deepEqual(saved, [[intended, "pan left"]]);
+      assert.equal(await description.inputValue(), intended);
+      assert.equal(await page.getByTestId("saved-intent-changed").count(), 0, "nothing is asked");
+      await card.locator("button:disabled").filter({ hasText: "Save intent" }).waitFor();
+      await settleShownGap(env, page); // no job is left for the next test
+    });
+
+    /**
+     * A save of an intent that waits for an older one of its gap, and whose change the user takes back meanwhile: the save
+     * will still write it, so the empty field is an unapplied change, which is named and stays.
+     */
+    const ARRANGE = () => page.getByTestId("workspace-arrange").click();
+    for (const { what, field = "camera", then = ARRANGE, twice = false, otherGap = false, said = "failed", untitled = false } of [
+      { what: "the camera, then Arrange" },
+      { what: "the description, then Arrange", field: "description" },
+      { what: "the camera, saved twice, then Arrange", twice: true },
+      { what: "the camera, then another gap and Arrange", otherGap: true },
+      { what: "the camera, then New", then: () => clickMenu("project.new") },
+      { what: "the camera, then Close", then: () => clickMenu("project.close") },
+      { what: "the camera, then Save", then: () => page.keyboard.press("Control+s"), said: "info" },
+      { what: "the camera, then Save as", then: () => page.keyboard.press("Control+s"), said: "info", untitled: true },
+    ] as { what: string; field?: "camera" | "description"; then?: () => Promise<void>; twice?: boolean; otherGap?: boolean; said?: "failed" | "info"; untitled?: boolean }[])
+      test(`an intent taken back while its save waits for an older one is not applied: ${what}`, async () => {
+        if (untitled) {
+          await call(env.client.api.POST("/project/untitled"));
+          const images = path.join(env.work, "images-of-untitled");
+          await writeImages(images, 3);
+          await call(env.client.api.POST("/cuts/import", { body: { folder: images } }));
+          await page.getByTestId("project-name").filter({ hasText: /^Untitled$/ }).waitFor();
+          await page.getByTestId("workspace-fill").click();
+          await page.getByTestId("gap-select").nth(1).waitFor();
+          await settleShownGap(env, page);
+          if (!(await prompt().isVisible())) await page.getByTestId("fill-advanced-toggle").click();
+          await stubSave(path.join(env.work, `queued-intent-${Date.now()}`));
+        } else await openFill(3);
+        const card = page.getByTestId("intent-card");
+        const description = card.locator("textarea").first();
+        const input = field === "camera" ? card.getByLabel("Camera", { exact: true }) : description;
+        const toggle = () => page.getByTestId("fill-advanced-toggle").click();
+        const gaps = page.getByTestId("gap-select");
+        const saveIntent = card.getByRole("button", { name: "Save intent" });
+        const intents = async () => (await call(env.client.api.GET("/project"))).project.gaps.flatMap(({ intent }) =>
+          intent && (intent.description || intent.camera) ? [[intent.description, intent.camera]] : []);
+        for (const n of [0, 1]) await page.getByTestId("gap-batch-check").nth(n).check();
+        await gaps.nth(1).click();
+        await toggle();
+        await description.fill("old intent");
+        await toggle();
+        await page.getByTestId("generate-plugin-select").selectOption("generate.fake-blend");
+        const generates = (request: Request) => request.method() === "POST" && new URL(request.url()).pathname.endsWith("/jobs") &&
+          (request.postDataJSON() as { pluginId: string }).pluginId === "generate.fake-blend";
+        let puts = 0;
+        const count = (request: Request) => void (puts += isIntentPut(request) ? 1 : 0);
+        page.on("request", count);
+        let goOn!: () => void;
+        const firstJob = new Promise<void>((resolve) => (goOn = resolve));
+        let jobs = 0;
+        await page.route("**/jobs", async (route) => {
+          if (generates(route.request()) && (jobs += 1) === 1) await firstJob;
+          if (!untitled || jobs !== 2 || !generates(route.request())) return route.continue();
+          // The core refuses Save as while a job runs: the second one is answered with the first, which is over.
+          const finished = async () => (await call(env.client.api.GET("/jobs"))).jobs.find((job) => job.pluginId === "generate.fake-blend" && job.state === "succeeded");
+          for (let i = 0; i < 100 && !(await finished()); i += 1) await page.waitForTimeout(50);
+          await route.fulfill({ json: await finished(), headers: { "Access-Control-Allow-Origin": env.origin } });
+        });
+        let write!: () => void;
+        const older = new Promise<void>((resolve) => (write = resolve));
+        await page.route("**/gaps/*/*/intent", async (route) => {
+          await older;
+          await route.continue();
+        }, { times: 1 });
+        try {
+          const asked = page.waitForRequest(generates, { timeout: 10_000 });
+          await page.getByTestId("batch-generate-btn").click();
+          await asked;
+          await ARRANGE();
+          await says("failed", "Not applied yet, so not saved: the intent (Save intent)");
+          await page.waitForTimeout(1_100); // from then on the same again counts
+          await ARRANGE();
+          await page.getByTestId("cut-count").waitFor();
+          await page.getByTestId("workspace-fill").click();
+          await gaps.nth(1).click();
+          assert.equal(await description.inputValue(), "", "the old intent was given up");
+          const olderPut = page.waitForRequest(isIntentPut, { timeout: 10_000 });
+          goOn();
+          await olderPut;
+          await input.fill("mine");
+          const waits = page.waitForEvent("console", { predicate: (message) => message.text().startsWith("fill: an intent waits"), timeout: 10_000 });
+          await saveIntent.click();
+          await waits;
+          if (twice) await saveIntent.click();
+          await input.fill("");
+          if (otherGap) await gaps.nth(0).click();
+          await then();
+          await (untitled ? page.getByTestId("save-as-progress").waitFor({ timeout: 10_000 }) : says("info", "Saving…")).catch(() => assert.fail("it does not wait for the save of the intent"));
+          write();
+          await says(said, "Not applied yet, so not saved: the intent (Save intent)");
+        } finally {
+          await unrouteAndWait(page, [goOn, write]);
+          page.off("request", count);
+        }
+        assert.equal(puts, 2, "the older save and the one that waited");
+        assert.deepEqual(await intents(), [field === "camera" ? ["old intent", "mine"] : ["mine", ""]], "both were asked for");
+        if (otherGap) await gaps.nth(1).click();
+        assert.equal(await input.inputValue(), "", "what the user saw last stays");
+        await saveIntent.click();
+        const last = field === "camera" ? [["old intent", ""]] : [];
+        for (let i = 0; i < 100 && JSON.stringify(await intents()) !== JSON.stringify(last); i += 1) await page.waitForTimeout(50);
+        assert.deepEqual(await intents(), last, "and can be saved");
+        await card.locator("button:disabled").filter({ hasText: "Save intent" }).waitFor();
+        await settleShownGap(env, page); // no job is left for the next test
+      });
 
     test("saved project: an intent put back while Generate waits stays on screen; the one of the click is saved", async () => {
       await openFill();
@@ -612,7 +831,7 @@ for (const name of browserNames) {
       await save(); // it is still a change that can be saved
       assert.equal((await gap()).intent?.description, "she waits");
       await saveIntent.and(page.locator(":disabled")).waitFor();
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
     });
 
     test("saved project: an intent saved while Evaluate waits for the prompt is not overwritten by the old one", async () => {
@@ -650,7 +869,7 @@ for (const name of browserNames) {
       }
       assert.equal(await saved(), "new intent", "the old intent is not written again");
       assert.equal(await intent().inputValue(), "new intent");
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
     });
 
     test("saved project: a length typed on while Save waits stays in its field and is saved", async () => {

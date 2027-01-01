@@ -8,11 +8,13 @@ items) when a split is unchanged or edited in place, and replacing removed split
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
@@ -21,7 +23,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageOps
 from .cuts import MAX_IMAGE_BYTES, _check_index, _commit, _next_ids, sniff_format, untouched_blank_cut
 from .errors import ProjectError
 from .gaps import clear_computed_classes
-from .model import Cut, Gap, Page, PageSplit
+from .model import Cut, Gap, Key, Page, PageSplit, Project
 from .store import OpenProject
 
 if TYPE_CHECKING:
@@ -38,6 +40,26 @@ class PageError(ProjectError):
 
 class SplitsConflictError(PageError):
     """The page's saved splits are not what this Apply was made from any more; nothing was written."""
+
+
+class SplitsCutsConflictError(PageError):
+    """Work on a removed cut, or the order of the cuts, is not what this Apply was made from.
+
+    Nothing was written.
+    """
+
+
+class SplitsJobError(PageError):
+    """An unfinished job makes something for a gap the splits would remove; nothing was written."""
+
+
+@dataclass(frozen=True)
+class CutSeen:
+    """One cut as whoever applies splits saw it."""
+
+    id: str
+    steps: list[tuple[str, dict[str, Any], bool]] = field(default_factory=list)
+    """What the user set of each preprocessing step: plugin id, settings, and whether it is enabled."""
 
 
 def _next_page_id(op: OpenProject) -> str:
@@ -288,6 +310,92 @@ def _holds_requested(
     return True
 
 
+def _with_children(gap: Gap) -> list[Gap]:
+    """`gap` and every gap inside it."""
+    return [gap, *(inner for child in gap.children for inner in _with_children(child))]
+
+
+def _outputs_of(gaps: Iterable[Gap], keys: Iterable[Key]) -> set[str]:
+    """The images and clips that go away with `gaps` and `keys`."""
+    return {path for g in gaps for path in [*g.chosen, *(o for r in g.runs for o in r.outputs)]} | {
+        key.source for key in keys
+    }
+
+
+def _without_computed_class(gap: Gap) -> Gap:
+    """`gap` without the classes a plugin computed, in it or in a gap inside it: they are made anew."""
+    own = gap.gap_class if gap.gap_class is not None and gap.gap_class.by is None else None
+    if own is gap.gap_class and not gap.children:
+        return gap
+    children = [_without_computed_class(child) for child in gap.children]
+    return gap.model_copy(update={"gap_class": own, "children": children})
+
+
+def cut_work(project: Project) -> dict[str, str]:
+    """A marker, by cut id, of the saved work that would go away with that cut; a cut without any is left out.
+
+    It is another one as soon as a gap beside the cut, a key in such a gap, or an edited timeline
+    item of the cut or of such a gap changes. What the app makes by itself does not count: a
+    computed gap class, and the automatic values of the timeline. Preprocessing steps are not in it.
+    """
+    keys_in: dict[str, list[Key]] = defaultdict(list)
+    for key in project.keys:
+        if key.parent_gap_id is not None:
+            keys_in[key.parent_gap_id].append(key)
+    edits: dict[str, list[str]] = defaultdict(list)
+    for item in project.timeline:
+        if item.edited:
+            values = item.model_dump(mode="json", by_alias=True)
+            edits[item.ref].append(repr([item.ref, *((name, values[name]) for name in item.edited)]))
+    work: dict[str, list[str]] = defaultdict(list)
+    for cut in project.cuts:
+        if cut.id in edits:
+            work[cut.id] += edits[cut.id]
+    for gap in project.gaps:
+        tree = _with_children(gap)
+        keys = [key for g in tree if g.id is not None for key in keys_in.get(g.id, ())]
+        refs = _outputs_of(tree, keys) | {key.id for key in keys}
+        edited = [edit for ref in sorted(refs) if ref in edits for edit in edits[ref]]
+        own = _without_computed_class(gap)
+        bare = Gap(after=gap.after, before=gap.before, id=gap.id)
+        if own == bare and not keys and not edited:
+            continue  # Fill makes one only to keep a computed class
+        found = [own.model_dump_json(), *(key.model_dump_json() for key in keys), *edited]
+        for end in (gap.after, gap.before):
+            work[end] += found
+    return {
+        cut_id: hashlib.sha256("\n".join(found).encode()).hexdigest()[:16] for cut_id, found in work.items()
+    }
+
+
+def _check_cuts_seen(
+    project: Project, own: Collection[str], kept: Sequence[str], seen: Sequence[CutSeen]
+) -> None:
+    """Refuse splits that would take away steps or an order of the cuts that `seen` does not have.
+
+    `own`: the cuts of the page now; `kept`: those that stay, in the order of the new splits. A
+    change that these splits leave as it is does not matter.
+    """
+    order = [c.id for c in project.cuts]
+    gone = set(own) - set(kept)
+    steps_seen = {c.id: c.steps for c in seen}
+    for cut in project.cuts:
+        steps = [(s.plugin_id, s.settings, s.enabled) for s in cut.preprocess]
+        if cut.id in gone and steps != steps_seen.get(cut.id, []):
+            log.info("page splits refused: the preprocessing steps of cut %s changed since", cut.id)
+            raise SplitsCutsConflictError(
+                "the preprocessing steps of a cut these splits remove changed meanwhile; nothing was saved"
+            )
+    first = next((i for i, cut_id in enumerate(order) if cut_id in own), len(order))
+    left = [*order[:first], *kept, *(cut_id for cut_id in order[first:] if cut_id not in own)]
+    if not gone and left == order:
+        return
+    present = set(order)
+    if [c.id for c in seen if c.id in present] != [cut_id for cut_id in order if cut_id in steps_seen]:
+        log.info("page splits refused: the order of the cuts changed since")
+        raise SplitsCutsConflictError("the order of the cuts changed meanwhile; nothing was saved")
+
+
 def apply_splits(
     op: OpenProject,
     page_id: str,
@@ -298,6 +406,9 @@ def apply_splits(
     run_id: str | None = None,
     insert_index: int | None = None,
     was: Sequence[PageSplit] | None = None,
+    cuts_was: Sequence[CutSeen] | None = None,
+    work_was: Mapping[str, str] | None = None,
+    filling: Collection[tuple[str, str]] = (),
 ) -> tuple[Page, list[Cut]]:
     """Apply edited split polygons to `page_id`, cropping cuts into `cuts/` and updating the project.
 
@@ -310,7 +421,9 @@ def apply_splits(
     `page_id`'s saved splits against `was` inside this operation: when they match, the Apply runs
     as normal; when they differ, if `page_id` already holds the requested applied splits (a
     repeated Apply after a lost answer), nothing is written and the existing cuts are returned;
-    otherwise `SplitsConflictError` is raised without writing anything.
+    otherwise `SplitsConflictError` is raised without writing anything. `cuts_was` guards the
+    preprocessing steps of removed cuts and the order of the cuts in the same way, and `work_was`
+    the other work that goes away with removed cuts.
 
     Args:
         op: Open project.
@@ -321,12 +434,18 @@ def apply_splits(
         run_id: Optional segmentation run identifier.
         insert_index: Optional cut insertion index when the page has no existing cuts.
         was: Optional saved splits of the page this Apply was made from.
+        cuts_was: Optional cuts of the project, in their order, this Apply was made from.
+        work_was: Optional `cut_work` of the project this Apply was made from.
+        filling: The gaps, each by its two ends, that an unfinished job makes something for.
 
     Returns:
         Updated `(page, cuts)` tuple.
 
     Raises:
         SplitsConflictError: `was` was given and the page's saved splits changed meanwhile.
+        SplitsCutsConflictError: `cuts_was` or `work_was` was given, and something it does not
+            have would go.
+        SplitsJobError: A gap in `filling` would go away with a removed cut.
         PageError: The page, polygons, or cut IDs are invalid.
     """
     page_idx, page = _find_page(op, page_id)
@@ -400,6 +519,42 @@ def apply_splits(
                 plan.append((poly, None, True))
                 to_crop_count += 1
 
+    if cuts_was is not None:
+        _check_cuts_seen(op.project, old_cut_ids, [c.id for _, c, _ in plan if c is not None], cuts_was)
+
+    # Gaps, keys, and timeline references of cuts that are removed (not reused) go with them.
+    gone = old_cut_ids - reused_ids
+    if gone:
+        if work_was is not None:
+            now = cut_work(op.project)
+            if any(now.get(cut_id) != work_was.get(cut_id) for cut_id in gone):
+                log.info("page splits refused: work on a cut they remove changed since")
+                raise SplitsCutsConflictError(
+                    "work on a cut these splits remove changed meanwhile; nothing was saved"
+                )
+        removed = [g for g in op.project.gaps if g.after in gone or g.before in gone]
+        removed_tree = [item for root in removed for item in _with_children(root)]
+        removed_gap_ids = {g.id for g in removed_tree}
+        removed_keys = {key.id for key in op.project.keys if key.parent_gap_id in removed_gap_ids}
+        if any(end in gone or end in removed_keys for ends in filling for end in ends):
+            log.info("page splits refused: a job for a gap they remove has not finished")
+            raise SplitsJobError(
+                "a job for a gap these splits remove has not finished; wait for it or cancel it. "
+                "Nothing was saved"
+            )
+        gaps = [g for g in op.project.gaps if g not in removed]
+        dropped_outputs = _outputs_of(removed_tree, [k for k in op.project.keys if k.id in removed_keys])
+        keys = [key for key in op.project.keys if key.id not in removed_keys]
+        timeline = [
+            t
+            for t in op.project.timeline
+            if t.ref not in gone | removed_keys and t.ref not in dropped_outputs
+        ]
+    else:
+        gaps = list(op.project.gaps)
+        keys = list(op.project.keys)
+        timeline = list(op.project.timeline)
+
     fresh_ids = iter(_next_ids(op, to_crop_count)) if to_crop_count else iter(())
     page_stem = PurePosixPath(page.name or page.id).stem
     written: list[Path] = []
@@ -455,31 +610,6 @@ def apply_splits(
             at = 0 if blank is not None else _check_index(insert_index, len(remaining))
         new_cuts = [*remaining[:at], *page_cuts, *remaining[at:]]
 
-        # Clean up gaps, keys, and timeline references for cuts that were removed (not reused).
-        gone = old_cut_ids - reused_ids
-        if gone:
-            removed = [g for g in op.project.gaps if g.after in gone or g.before in gone]
-
-            def descendants(gap: Gap) -> list[Gap]:
-                return [gap, *(child for item in gap.children for child in descendants(item))]
-
-            removed_tree = [item for root in removed for item in descendants(root)]
-            removed_gap_ids = {g.id for g in removed_tree}
-            removed_keys = {key.id for key in op.project.keys if key.parent_gap_id in removed_gap_ids}
-            gaps = [g for g in op.project.gaps if g not in removed]
-            dropped_outputs = {
-                path for g in removed_tree for path in [*g.chosen, *(o for r in g.runs for o in r.outputs)]
-            } | {key.source for key in op.project.keys if key.id in removed_keys}
-            keys = [key for key in op.project.keys if key.id not in removed_keys]
-            timeline = [
-                t
-                for t in op.project.timeline
-                if t.ref not in gone | removed_keys and t.ref not in dropped_outputs
-            ]
-        else:
-            gaps = list(op.project.gaps)
-            keys = list(op.project.keys)
-            timeline = list(op.project.timeline)
         if blank is not None:
             timeline = [t for t in timeline if t.ref != blank.id]
         # A re-cropped cut has a new image: a class computed from the old one is stale.
@@ -517,8 +647,9 @@ def apply_segment_run(
     record: RunRecord,
     *,
     apply: bool = True,
+    filling: Collection[tuple[str, str]] = (),
 ) -> tuple[Page, list[Cut]]:
-    """Populate `page_id` splits from a succeeded `segment` run record."""
+    """Populate `page_id` splits from a succeeded `segment` run record (`filling` as in `apply_splits`)."""
     if record.role != "segment":
         raise PageError(f"run {record.id!r} has role {record.role!r}, expected 'segment'")
     if record.state != "succeeded":
@@ -532,7 +663,7 @@ def apply_segment_run(
         raise PageError(f"segment run {record.id!r} produced no cut polygons")
     plugin_ref = f"{record.plugin_id}@{record.plugin_version}"
     if apply:
-        return apply_splits(op, page_id, polygons, plugin=plugin_ref, run_id=record.id)
+        return apply_splits(op, page_id, polygons, plugin=plugin_ref, run_id=record.id, filling=filling)
     if any(s.cut_id is not None for s in page.splits):
         raise PageError(f"page {page.id!r} already has applied cuts; use apply=true to replace them cleanly")
     updated_page = page.model_copy(
@@ -555,11 +686,15 @@ def apply_segment_run(
 
 
 __all__ = [
+    "CutSeen",
     "PageError",
     "Polygon",
     "SplitsConflictError",
+    "SplitsCutsConflictError",
+    "SplitsJobError",
     "apply_segment_run",
     "apply_splits",
+    "cut_work",
     "import_page",
     "polygons_from_segment_data",
 ]

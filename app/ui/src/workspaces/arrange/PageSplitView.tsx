@@ -21,6 +21,7 @@ import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
 import { preferredPlugin, waitForJobResult } from "../fill/model.ts";
 import { applyQuestion, replaceQuestion } from "./attachedWork.ts";
 import { thumbDeviceWidth } from "./grid.ts";
+import { toStepInput } from "./preprocess.ts";
 import { useSegmentRuns } from "./segmentRuns.ts";
 import {
   type DraftSplit,
@@ -28,10 +29,10 @@ import {
   type Point,
   type Polygon,
   type SentSplits,
-  SPLITS_CONFLICT,
   applyEnded,
   applyErrorMessage,
   applyFailed,
+  applyRefusal,
   applyThrownError,
   defaultNewBox,
   edgeMidpoints,
@@ -511,13 +512,16 @@ export function PageSplitView({
             polygons: drafts.map((d) => d.polygon),
             cutIds: drafts.map((d) => d.cutId),
             was: saved.map((s) => ({ polygon: s.polygon, cutId: s.cutId })),
+            // What the question was asked about: the core refuses to take away steps, an order or other work that are not in it.
+            cutsWas: project.project.cuts.map((cut) => ({ id: cut.id, preprocess: cut.preprocess.map(toStepInput) })),
+            workWas: project.cutWork,
           },
         });
         answer = versionKey(page.id, pageDrafts(result.page));
       } catch (err) {
         const left = applyFailed(sending, err);
-        if (err instanceof CoreError && err.type === SPLITS_CONFLICT) {
-          console.info("splits: the saved splits changed before this Apply; nothing was written");
+        if (err instanceof CoreError && applyRefusal(err) !== undefined) {
+          console.info(`splits: the core refused this Apply (${err.type}); nothing was written`);
         } else if (left) {
           console.info("splits: no answer tells whether the Apply was saved; the next version of the page does");
         }

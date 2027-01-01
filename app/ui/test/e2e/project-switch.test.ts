@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectWithCuts, saveOnFailure, settleGapClassification, startEnv } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, openUi, projectWithCuts, saveOnFailure, settleShownGap, startEnv } from "./harness.ts";
 
 for (const name of browserNames) {
   describe(`project switch with jobs (${name})`, () => {
@@ -21,7 +21,7 @@ for (const name of browserNames) {
       browser = await BROWSERS[name]!.launch();
       page = await openUi(browser, env);
       await page.getByTestId("project-name").filter({ hasNotText: "No project" }).waitFor();
-      await settleGapClassification(env);
+      await settleShownGap(env, page);
     });
     after(async () => {
       await browser?.close();

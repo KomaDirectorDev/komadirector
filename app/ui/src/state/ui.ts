@@ -1,7 +1,7 @@
 /** Local UI state that does not outlive the window: workspace, cut selection, Fill state, open drawer (Zustand). */
 import { create } from "zustand";
 import {
-  type DismissedText, type DraftMeta, type FieldOffer, type FieldOffers, type GapOffers, type PendingUse, type PromptField, belowAfterUse, dismissLine, startUse, undoDismiss, withDismissed, withOffers,
+  type DismissedText, type DraftMeta, type FieldOffer, type FieldOffers, type GapOffers, type OfferText, type PendingUse, type PromptField, belowAfterUse, dismissLine, dismissedWithNewestDraft, startUse, undoDismiss, withDismissed, withOffers,
 } from "../workspaces/fill/draftedTexts.ts";
 import type { DroppedInput } from "../workspaces/fill/droppedInputs.ts";
 import { type ShownGap, gapKey } from "../workspaces/fill/model.ts";
@@ -21,11 +21,6 @@ export interface SettingsRequest {
 }
 /** How the Fill workspace compares a candidate with cuts A and B. */
 export type CompareMode = "side-by-side" | "flip" | "onion";
-/** A negative prompt drafted by a plugin in this opening: `project.json` stores no `by` for it. */
-export interface DraftedNegative {
-  value: string;
-  by: string;
-}
 /**
  * The Export panel's last render and where its video was saved. Kept here, not in the panel, so
  * progress, Cancel, "Save video as…" and "Show in folder" survive a trip to another workspace.
@@ -102,8 +97,6 @@ interface UiState {
   keptCandidates: ReadonlySet<string>;
   compareMode: CompareMode;
   draftMetadata: ReadonlyMap<string, DraftMeta>;
-  /** Negative prompts written by a prompt plugin in this opening, by gap key: `project.json` stores no `by` for them. */
-  draftedNegative: ReadonlyMap<string, DraftedNegative>;
   /** Drafted and replaced texts beside the prompt fields, by gap key, until dismissed or typed over; a new draft of the gap ends old drafts. */
   offeredDrafts: ReadonlyMap<string, GapOffers>;
   /** Dismissed replaced texts, newest first, which Undo brings back while their gap is on screen. */
@@ -149,14 +142,14 @@ interface UiState {
    */
   resetProjectState(): void;
   setDraftMeta(gap: string, meta: DraftMeta): void;
-  /** Records or clears the plugin that drafted a gap's negative prompt in this opening. */
-  setDraftedNegative(gap: string, entry: DraftedNegative | null): void;
   /** Changes what is offered beside one of the gap's prompt fields. */
   changeOffers(gap: string, field: PromptField, change: (offers: FieldOffers) => FieldOffers): void;
   /** Notes that the text of a line is about to be written into the field; dismissed texts keep their places. */
   startOfferUse(gap: string, field: PromptField, use: PendingUse): void;
   /** Dismisses a line beside a field that holds `shown`. A replaced text can be brought back with `undoDismissOffer`. */
   dismissOffer(gap: string, field: PromptField, shown: string, line: FieldOffer): void;
+  /** Notes for the field's dismissed texts that `draft` arrived from outside. */
+  noteNewestDraft(gap: string, field: PromptField, draft: OfferText): void;
   /** Offers one of `dismissedOffers` again; `shown` is the text in its field. */
   undoDismissOffer(dismissed: DismissedText, shown: string): void;
   addDroppedInputs(inputs: readonly DroppedInput[]): void;
@@ -188,7 +181,6 @@ export const useUi = create<UiState>((set) => ({
   keptCandidates: new Set(),
   compareMode: "side-by-side",
   draftMetadata: new Map(),
-  draftedNegative: new Map(),
   offeredDrafts: new Map(),
   dismissedOffers: [],
   droppedInputs: [],
@@ -254,7 +246,6 @@ export const useUi = create<UiState>((set) => ({
       // Interim until stars are project data.
       keptCandidates: new Set(),
       draftMetadata: new Map(),
-      draftedNegative: new Map(),
       offeredDrafts: new Map(),
       dismissedOffers: [],
       droppedInputs: [],
@@ -263,15 +254,6 @@ export const useUi = create<UiState>((set) => ({
     };
   }),
   setDraftMeta: (gap, meta) => set((s) => ({ draftMetadata: new Map(s.draftMetadata).set(gap, meta) })),
-  setDraftedNegative: (gap, entry) => set((s) => {
-    const prev = s.draftedNegative.get(gap);
-    if (entry === null && !prev) return {};
-    if (entry !== null && prev && prev.value === entry.value && prev.by === entry.by) return {};
-    const next = new Map(s.draftedNegative);
-    if (entry) next.set(gap, entry);
-    else next.delete(gap);
-    return { draftedNegative: next };
-  }),
   changeOffers: (gap, field, change) => set((s) => ({ offeredDrafts: withOffers(s.offeredDrafts, gap, field, change) })),
   startOfferUse: (gap, field, use) => set((s) => ({
     offeredDrafts: withOffers(s.offeredDrafts, gap, field, (offers) => startUse(offers, use)),
@@ -285,6 +267,7 @@ export const useUi = create<UiState>((set) => ({
     if (dismissedOffers !== s.dismissedOffers) console.info(`fill: a replaced text (${field}) was dismissed; Undo offers it again`);
     return { offeredDrafts, dismissedOffers };
   }),
+  noteNewestDraft: (gap, field, draft) => set((s) => ({ dismissedOffers: dismissedWithNewestDraft(s.dismissedOffers, gap, field, draft) })),
   undoDismissOffer: (dismissed, shown) => set((s) => {
     if (!s.dismissedOffers.includes(dismissed)) return {};
     const { gap, field } = dismissed;

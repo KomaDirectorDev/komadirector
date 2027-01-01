@@ -29,6 +29,7 @@ from ..project.model import (
     RelPath,
     TimelineField,
 )
+from ..project.store import PromptField
 from ..runs import RunRecord
 
 
@@ -52,6 +53,19 @@ class Health(_Body):
         description="The open project's opening, or `none` (docs/design/project-opening.md): a snapshot for "
         "the project warning; `GET /project` is the authoritative read"
     )
+
+
+class PromptWriteView(_Body):
+    """The last write of one prompt field of a gap in this opening."""
+
+    after: str
+    before: str
+    field: PromptField
+    write_id: str | None = Field(description="The `writeId` of the request that wrote it; null: it gave none")
+    by: str | None = Field(
+        description="Who wrote it, as the request said: a plugin, or null for the user or when not known"
+    )
+    revision: int = Field(description="The project revision this write made")
 
 
 class ProjectView(_Body):
@@ -99,6 +113,16 @@ class ProjectView(_Body):
     job_scope: str = Field(
         description="The same value as `opening`, under its name for the job list. `GET /jobs` lists "
         "only jobs whose `jobScope` matches; a client drops job events of another opening",
+    )
+    prompt_writes: list[PromptWriteView] = Field(
+        description="The last write of each prompt field written in this opening, for the gaps the project "
+        "has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save "
+        "as keeps it"
+    )
+    cut_work: dict[str, str] = Field(
+        description="By cut id, a marker of the saved work that would go away with the cut: the gaps "
+        "beside it with all that is in them, their keys, and edited timeline items. It changes with that "
+        "work; a cut without any is left out. Send it as `workWas` when splits are applied"
     )
 
 
@@ -295,8 +319,15 @@ class PageSplitRef(_Body):
     cut_id: str | None = None
 
 
+class CutRef(_Body):
+    """One cut as the client showed it, sent in `PageSplitsRequest.cutsWas`."""
+
+    id: str
+    preprocess: list[PreprocessStepInput] = Field(default_factory=list)
+
+
 class PageSplitsRequest(_Body):
-    """Edited split polygons to apply to a page, optionally naming the saved splits (`was`)."""
+    """Edited split polygons to apply to a page, optionally naming what they were made from."""
 
     polygons: list[list[list[float]]]
     cut_ids: list[str | None] | None = None
@@ -308,6 +339,18 @@ class PageSplitsRequest(_Body):
         description="The page's saved splits this Apply was made from. When the page's saved splits "
         "differ from `was`, the core checks whether the page already holds the requested applied "
         "splits (a repeated Apply) and otherwise answers 409 `SplitsConflictError` without writing",
+    )
+    cuts_was: list[CutRef] | None = Field(
+        None,
+        description="The project's cuts, in their order, that this Apply was made from. When it would "
+        "remove a cut whose preprocessing steps are others now, or remove cuts or change their order while "
+        "that order is another one now, the core answers 409 `SplitsCutsConflictError` without writing",
+    )
+    work_was: dict[str, str] | None = Field(
+        None,
+        description="The `cutWork` of the project this Apply was made from. When the work that would go "
+        "away with a removed cut is another one now, the core answers 409 `SplitsCutsConflictError` "
+        "without writing; work on cuts that stay does not matter",
     )
 
 
@@ -321,8 +364,19 @@ class GapPromptRequest(_Body):
     """The prompt fields to write; one left out keeps its saved value."""
 
     text: str | None = None
-    by: str | None = Field(None, description="Who wrote `text`; null is the user. Used only with `text`")
+    by: str | None = Field(
+        None,
+        description="Who wrote the given texts; null is the user. The project keeps it only for `text`, "
+        "`promptWrites` for both",
+    )
     negative: str | None = Field(None, description="The negative prompt")
+    write_id: str | None = Field(
+        None,
+        min_length=1,
+        max_length=64,
+        pattern=r"^[A-Za-z0-9-]+$",
+        description="A name the client makes up for this write; `promptWrites` returns it",
+    )
 
     @model_validator(mode="after")
     def _check_something_to_write(self) -> GapPromptRequest:

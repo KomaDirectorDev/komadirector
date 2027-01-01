@@ -159,28 +159,34 @@ const without = (lines: readonly FieldOffer[], value: string) => lines.filter(({
 /**
  * The line after its text went in over `replaced`, which it offers now. Over an empty field there is nothing to bring
  * back: a used draft leaves no line, and a text put back offers the draft again, unless that was an emptied field.
+ * An unchanged draft of a plugin is offered as such, also when it is not the one that `used` came with.
  */
 export function afterUse(used: FieldOffer, replaced: OfferText): FieldOffer | undefined {
   const { draft } = used;
+  if (replaced.value !== "" && replaced.value !== draft.value && isPluginDraft(replaced.by)) return { text: replaced, draft: replaced };
   if (replaced.value !== "") return { text: replaced.value === draft.value ? draft : replaced, draft };
   return offersDraft(used) || draft.value === "" ? undefined : { text: draft, draft };
 }
+
+/** The line that offers `value` as a replaced text. */
+const usersLine = (lines: readonly FieldOffer[], value: string) => lines.find((line) => !offersDraft(line) && line.text.value === value);
 
 /**
  * The lines as the field shows `shown`. A use under way counts once the field left the text it replaces: the replaced
  * text takes the place of the used one, or the first place if that line is gone. But a field that holds a third text
  * is no proof that the used one went in, so the line of a used text that was itself replaced stays: it can be the only
- * copy. A used draft goes, its job keeps it.
+ * copy. A used draft goes, its job keeps it. A line of the user's with the same words as either of the two stays as it
+ * is: only Put back or Dismiss of that very line ends it, never somebody else who writes the same words.
  */
 export function linesNow({ lines, use }: FieldOffers, shown: string): readonly FieldOffer[] {
   if (!use || shown === use.replaced.value) return lines;
   const { used, replaced, outside } = use;
   const raw = afterUse(used, replaced);
-  const line = raw && outside && shown !== used.text.value && !offersDraft(raw) ? { ...raw, draft: outside } : raw;
+  const line = (raw && usersLine(lines, raw.text.value)) ?? (raw && outside && shown !== used.text.value && !offersDraft(raw) ? { ...raw, draft: outside } : raw);
   const at = lines.findIndex(({ text }) => text.value === used.text.value);
-  const stays = at >= 0 && !offersDraft(used) && shown !== used.text.value;
+  const stays = offersDraft(used) ? usersLine(lines, used.text.value) : at >= 0 && shown !== used.text.value ? used : undefined;
   const swap = (part: readonly FieldOffer[]) => without(line ? without(part, line.text.value) : part, used.text.value);
-  return [...swap(lines.slice(0, Math.max(0, at))), ...(line ? [line] : []), ...(stays ? [used] : []), ...swap(lines.slice(Math.max(0, at)))];
+  return [...swap(lines.slice(0, Math.max(0, at))), ...(line ? [line] : []), ...(stays ? [stays] : []), ...swap(lines.slice(Math.max(0, at)))];
 }
 
 /** The offers as the text of `use.used` is about to be written over `use.replaced`. */
@@ -314,7 +320,8 @@ export function afterNewDraft(offers: FieldOffers, fresh: FieldOffer | undefined
       || offers.use.replaced.value === ""
       || offers.use.replaced.by !== null);
   const pending = offers.use && !dropPendingOldDraft ? { use: offers.use } : {};
-  return { ...pending, lines: fresh ? [fresh, ...without(replaced, fresh.text.value)] : replaced };
+  // The same words that are offered as a replaced text already stay that one.
+  return { ...pending, lines: fresh && !usersLine(replaced, fresh.text.value) ? [fresh, ...replaced] : replaced };
 }
 
 /**
@@ -331,6 +338,15 @@ export function withNewestDraft(offers: FieldOffers, draft: OfferText): FieldOff
     ? { ...offers.use, outside: draft }
     : { ...offers.use, used: { ...offers.use.used, draft } });
   return { ...offers, ...(use && { use }), lines: offers.lines.map((line) => (offersDraft(line) ? line : { ...line, draft })) };
+}
+
+/** `withNewestDraft` for the dismissed texts of a field, so that one brought back knows the newest text from outside too. */
+export function dismissedWithNewestDraft(
+  all: readonly DismissedText[], gap: string, field: PromptField, draft: OfferText,
+): readonly DismissedText[] {
+  const own = dismissedIn(all, gap, field);
+  if (own.length === 0 || own.some(({ line }) => line.text.value === draft.value)) return all;
+  return all.map((one) => (own.includes(one) ? { ...one, line: { ...one.line, draft } } : one));
 }
 
 /** The offers by gap key with those of the gap's `field` changed; a gap with none is left out. */
