@@ -127,7 +127,8 @@ before(async () => {
       runner: "process",
       target: "leaky/leaky.py:Plugin",
       env: { LEAKY_SERVICE_TOKEN: manifestSecret, LEAKY_SHORT_AUTH: shortSecret, LEAKY_PHASE: ordinaryValue },
-      secretEnv: ["LEAKY_SHORT_AUTH"],
+      // The two managed credentials reach the plugin only because they are listed here.
+      secretEnv: ["GEMINI_API_KEY", "KOMADIRECTOR_COMFYUI_TOKEN", "LEAKY_SHORT_AUTH"],
     }),
   );
   await mkdir(path.join(plugins, "dying"), { recursive: true });
