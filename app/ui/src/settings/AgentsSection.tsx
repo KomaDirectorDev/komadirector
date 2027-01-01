@@ -9,14 +9,14 @@
  */
 import { useState } from "react";
 import { useConnections, useConnectionsUpdate, usePlugins } from "../core/queries.ts";
-import type { Plugin } from "../plugins/model.ts";
+import { missingPluginText, type Plugin } from "../plugins/model.ts";
 import { AGENTS, type AgentEntry, agentState, connectionChanges, fieldText } from "./model.ts";
 import { HealthCheck, StatusBadge } from "./parts.tsx";
 
 /** The Agents section of the Settings dialog: the built-in agents, whether each is ready, and the command of a custom one. */
 export function AgentsSection() {
-  const plugins = usePlugins().data?.plugins ?? [];
-  const byId = new Map(plugins.map((p) => [p.id, p]));
+  const plugins = usePlugins();
+  const byId = new Map((plugins.data?.plugins ?? []).map((p) => [p.id, p]));
   return (
     <section aria-labelledby="settings-agents-title" className="settings-section" data-testid="settings-agents">
       <h3 id="settings-agents-title">Agents</h3>
@@ -28,30 +28,37 @@ export function AgentsSection() {
       <h4>Built in</h4>
       <ul className="settings-agents">
         {AGENTS.filter((a) => a.kind === "builtin").map((agent) => (
-          <AgentRow key={agent.pluginId} agent={agent} plugin={byId.get(agent.pluginId)} />
+          <AgentRow key={agent.pluginId} agent={agent} plugin={byId.get(agent.pluginId)} plugins={plugins} />
         ))}
       </ul>
       {AGENTS.filter((a) => a.kind === "custom").map((agent) => (
-        <CustomAgent key={agent.pluginId} agent={agent} plugin={byId.get(agent.pluginId)} />
+        <CustomAgent key={agent.pluginId} agent={agent} plugin={byId.get(agent.pluginId)} plugins={plugins} />
       ))}
     </section>
   );
 }
 
-function AgentRow({ agent, plugin }: { agent: AgentEntry; plugin: Plugin | undefined }) {
+/** `plugins`: the read of the list, for an agent whose plugin is not in it. */
+interface AgentProps {
+  agent: AgentEntry;
+  plugin: Plugin | undefined;
+  plugins: { data: unknown; error: unknown };
+}
+
+function AgentRow({ agent, plugin, plugins }: AgentProps) {
   const state = agentState(plugin);
   const testId = `agent-${agent.pluginId}`;
   return (
     <li className="settings-agent" data-testid={testId}>
       <b>{agent.label}</b>
-      <StatusBadge kind={state.ok ? "ok" : "none"} testId={`${testId}-state`}>{state.ok ? "Command found" : plugin ? "Not available" : "Not installed"}</StatusBadge>
-      {state.ok ? null : <span className="settings-help">{state.text}</span>}
+      <StatusBadge kind={state.ok ? "ok" : "none"} testId={`${testId}-state`}>{state.ok ? "Command found" : plugin ? "Not available" : missingPluginText(plugins, "Not installed")}</StatusBadge>
+      {state.ok || !plugins.data ? null : <span className="settings-help">{state.text}</span>}
       {plugin ? <HealthCheck pluginIds={[agent.pluginId]} label="Check" testId={testId} /> : null}
     </li>
   );
 }
 
-function CustomAgent({ agent, plugin }: { agent: AgentEntry; plugin: Plugin | undefined }) {
+function CustomAgent({ agent, plugin, plugins }: AgentProps) {
   const connections = useConnections();
   const update = useConnectionsUpdate();
   const saved = connections.data?.acpAgentCommand;
@@ -83,7 +90,7 @@ function CustomAgent({ agent, plugin }: { agent: AgentEntry; plugin: Plugin | un
       <legend>
         Custom ({agent.pluginId}){" "}
         <StatusBadge kind={locked ? "env" : state.ok ? "ok" : "none"} testId={`${testId}-state`}>
-          {locked ? "Environment variable" : state.ok ? "Command found" : "Not set"}
+          {locked ? "Environment variable" : state.ok ? "Command found" : missingPluginText(plugins, "Not set")}
         </StatusBadge>
       </legend>
       <div className="settings-field">

@@ -8,7 +8,7 @@ import { type GapRun, INTENT_CONFLICT, useGapActions, useGapEvaluations, usePlug
 import { ModelLicence } from "../../plugins/ModelLicence.tsx";
 import { PluginUnavailable } from "../../plugins/PluginUnavailable.tsx";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
-import type { Plugin } from "../../plugins/model.ts";
+import { missingPluginText, type Plugin } from "../../plugins/model.ts";
 import { normalizeSettingsSchema, pruneHiddenValues, type SettingsIssue } from "../../plugins/settingsSchema.ts";
 import { LEAVE_TIMEOUT_MS } from "../../frame/leaving.ts";
 import { useUi } from "../../state/ui.ts";
@@ -1028,7 +1028,7 @@ export function FillInspector({
             disabled={promptPlugins.length === 0}
             onChange={(e) => setSelectedPromptId(e.target.value)}
           >
-            {promptPlugins.length === 0 ? <option value="">No prompt plugins</option> : null}
+            {promptPlugins.length === 0 ? <option value="">{missingPluginText(pluginsQuery, "No prompt plugins")}</option> : null}
             {promptPlugins.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.id}
@@ -1158,7 +1158,7 @@ export function FillInspector({
               </option>
             ))}
           </select>
-          {!classifier && !gapClass ? <span className="muted">No classifier plugin</span> : null}
+          {!classifier && !gapClass ? <span className="muted">{missingPluginText(pluginsQuery, "No classifier plugin")}</span> : null}
           {classifier && !gapClass && !classifying.has(classifyMarker) ? (
             <button type="button" className="mini" data-testid="gap-classify" onClick={() => void classify(pair)}>
               Classify
@@ -1182,7 +1182,7 @@ export function FillInspector({
               setGenIssues([]);
             }}
           >
-            {generatePlugins.length === 0 ? <option value="">No generation plugins</option> : null}
+            {generatePlugins.length === 0 ? <option value="">{missingPluginText(pluginsQuery, "No generation plugins")}</option> : null}
             {generatePlugins.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.id}
@@ -1213,7 +1213,7 @@ export function FillInspector({
             {genPlugin?.id === suggestion.engine.id ? " · in use" : ""}
           </p>
         ) : null}
-        {gapClass && !suggestion.engine ? (
+        {gapClass && pluginsQuery.data && !suggestion.engine ? (
           <p className="muted meta-line" data-testid="no-suggested-engine">
             No installed engine declares that it suits {GAP_CLASS_LABELS[gapClass.value].toLowerCase()} gaps.
           </p>
@@ -1319,7 +1319,7 @@ export function FillInspector({
           Preview
         </button>
         {genPlugin?.unavailableReason ? <PluginUnavailable reason={genPlugin.unavailableReason} /> : null}
-        {!genPlugin ? <p className="muted meta-line">No generation plugin is installed.</p> : null}
+        {!genPlugin ? <p className="muted meta-line">{missingPluginText(pluginsQuery, "No generation plugin is installed.")}</p> : null}
       </div>
 
       {evaluatePlugins.length > 0 ? (

@@ -9,6 +9,7 @@ import { type ReactNode, type RefObject, useEffect, useRef, useState } from "rea
 import { useCoreClient } from "../core/CoreContext.tsx";
 import { coreKey } from "../core/coreLaunch.ts";
 import { keys, useConnections, useConnectionsUpdate, usePlugins } from "../core/queries.ts";
+import { missingPluginText } from "../plugins/model.ts";
 import { type SecretName as ShellSecretName, type SecretsStatus, getShell } from "../shell/index.ts";
 import {
   COMFYUI_TOKEN, type ConnectionValue, GEMINI_KEY, SERVICES, type SecretName, type SecretState, type Service,
@@ -51,7 +52,9 @@ export function ConnectionsSection({ coreRestart }: { coreRestart: CoreRestart }
   const queryClient = useQueryClient();
   const connections = useConnections();
   const update = useConnectionsUpdate();
-  const plugins = usePlugins().data?.plugins ?? [];
+  const pluginsQuery = usePlugins();
+  const plugins = pluginsQuery.data?.plugins ?? [];
+  const waiting = pluginsQuery.data ? null : missingPluginText(pluginsQuery, "");
   const saved = connections.data;
 
   const [shellSecrets, setShellSecrets] = useState<SecretsStatus | null>(null);
@@ -218,12 +221,12 @@ export function ConnectionsSection({ coreRestart }: { coreRestart: CoreRestart }
         </p>
       ) : null}
 
-      <ServiceCard service={gemini} plugins={servicePlugins(plugins, gemini).map((p) => p.id)}
+      <ServiceCard service={gemini} plugins={servicePlugins(plugins, gemini).map((p) => p.id)} waiting={waiting}
         badge={secretBadge(states[GEMINI_KEY], secretInputs[GEMINI_KEY])}>
         <SecretField {...secretProps(GEMINI_KEY, "API key")} />
       </ServiceCard>
 
-      <ServiceCard service={comfy} plugins={servicePlugins(plugins, comfy).map((p) => p.id)} badge={comfyBadge}>
+      <ServiceCard service={comfy} plugins={servicePlugins(plugins, comfy).map((p) => p.id)} waiting={waiting} badge={comfyBadge}>
         <ValueField id="comfyui-url" label="Server URL" value={saved?.comfyuiUrl} draft={url} onDraft={setUrl}
           placeholder="http://127.0.0.1:8188 (default)" />
         <SecretField {...secretProps(COMFYUI_TOKEN, "Token")} />
@@ -257,9 +260,11 @@ function secretBadge(state: SecretState, input: SecretInput): [BadgeKind, string
   return ["none", "Not set"];
 }
 
-function ServiceCard({ service, plugins, badge, children }: {
+function ServiceCard({ service, plugins, waiting, badge, children }: {
   service: Service;
   plugins: string[];
+  /** Why the service's plugins are not known yet. */
+  waiting: string | null;
   badge: [BadgeKind, string];
   children: ReactNode;
 }) {
@@ -269,7 +274,7 @@ function ServiceCard({ service, plugins, badge, children }: {
         {service.label} <StatusBadge kind={badge[0]} testId={`service-${service.id}-state`}>{badge[1]}</StatusBadge>
       </legend>
       {children}
-      <HealthCheck pluginIds={plugins} testId={`service-${service.id}`} />
+      <HealthCheck pluginIds={plugins} waiting={waiting} testId={`service-${service.id}`} />
     </fieldset>
   );
 }
