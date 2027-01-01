@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Locator, Page, Request } from "playwright-core";
-import { BROWSERS, type Env, browserNames, fetchRoute, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleGapClassification, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 type Driver = { stubSaveDialog(path: string | null): void; clickMenu(command: string): void; readonly disabledMenu: readonly string[] };
 type WithDriver = { __komaDirectorMockDriver: Driver };
@@ -125,7 +125,7 @@ for (const name of browserNames) {
       await page.waitForFunction((name) => document.querySelector("[data-testid=project-name]")?.textContent !== name, before);
       await page.getByTestId("workspace-fill").click();
       await page.getByTestId("fill-workspace").waitFor();
-      await settleGapClassification(env);
+      await settleShownGap(env, page);
       if (!(await prompt().isVisible())) await page.getByTestId("fill-advanced-toggle").click();
       await prompt().waitFor();
     };
@@ -357,7 +357,7 @@ for (const name of browserNames) {
       await prompt().fill("typed again");
       assert.equal(await refused.count(), 0, "a saved refusal does not come back");
       await prompt().blur();
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
       await openFill(); // the next tests start from a project with one gap
     });
 
@@ -458,7 +458,7 @@ for (const name of browserNames) {
       const saved = (await call(env.client.api.GET("/project"))).project.gaps.map((g) => g.prompt).find((p) => p.text !== "");
       assert.deepEqual(saved, { text: "new text", by: null, negative: "new negative" }, "the old texts are not written again");
       assert.deepEqual([await prompt().inputValue(), await negative.inputValue()], ["new text", "new negative"]);
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
     });
 
     for (const { saveNew, typed } of [{ saveNew: true, typed: "new intent" }, { saveNew: false, typed: "new intent" }, { saveNew: false, typed: "" }]) test(typed === ""
@@ -521,7 +521,7 @@ for (const name of browserNames) {
         assert.deepEqual(await intents(), applied);
         await saveIntent.and(page.locator(":disabled")).waitFor();
       }
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
     });
 
     test("saved project: a batch still running after Fill was left writes no older intent over one saved since", async () => {
@@ -573,7 +573,7 @@ for (const name of browserNames) {
         await unrouteAndWait(page, release);
       }
       assert.deepEqual(await intents(), [["", "pan left"]]);
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
     });
 
     const isIntentPut = (request: Request) => request.method() === "PUT" && request.url().endsWith("/intent");
@@ -686,7 +686,7 @@ for (const name of browserNames) {
       assert.equal(await description.inputValue(), intended);
       assert.equal(await page.getByTestId("saved-intent-changed").count(), 0, "nothing is asked");
       await card.locator("button:disabled").filter({ hasText: "Save intent" }).waitFor();
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
     });
 
     /**
@@ -713,7 +713,7 @@ for (const name of browserNames) {
           await page.getByTestId("project-name").filter({ hasText: /^Untitled$/ }).waitFor();
           await page.getByTestId("workspace-fill").click();
           await page.getByTestId("gap-select").nth(1).waitFor();
-          await settleGapClassification(env);
+          await settleShownGap(env, page);
           if (!(await prompt().isVisible())) await page.getByTestId("fill-advanced-toggle").click();
           await stubSave(path.join(env.work, `queued-intent-${Date.now()}`));
         } else await openFill(3);
@@ -792,7 +792,7 @@ for (const name of browserNames) {
         for (let i = 0; i < 100 && JSON.stringify(await intents()) !== JSON.stringify(last); i += 1) await page.waitForTimeout(50);
         assert.deepEqual(await intents(), last, "and can be saved");
         await card.locator("button:disabled").filter({ hasText: "Save intent" }).waitFor();
-        await settleGapClassification(env); // no job is left for the next test
+        await settleShownGap(env, page); // no job is left for the next test
       });
 
     test("saved project: an intent put back while Generate waits stays on screen; the one of the click is saved", async () => {
@@ -831,7 +831,7 @@ for (const name of browserNames) {
       await save(); // it is still a change that can be saved
       assert.equal((await gap()).intent?.description, "she waits");
       await saveIntent.and(page.locator(":disabled")).waitFor();
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
     });
 
     test("saved project: an intent saved while Evaluate waits for the prompt is not overwritten by the old one", async () => {
@@ -869,7 +869,7 @@ for (const name of browserNames) {
       }
       assert.equal(await saved(), "new intent", "the old intent is not written again");
       assert.equal(await intent().inputValue(), "new intent");
-      await settleGapClassification(env); // no job is left for the next test
+      await settleShownGap(env, page); // no job is left for the next test
     });
 
     test("saved project: a length typed on while Save waits stays in its field and is saved", async () => {
