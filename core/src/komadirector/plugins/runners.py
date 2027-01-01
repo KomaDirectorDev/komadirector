@@ -69,7 +69,7 @@ from .contract import (
     Result,
     Role,
 )
-from .describe import warn_unknown_schema_extensions
+from .describe import PluginFacts, described_facts, settings_schema, warn_unknown_schema_extensions
 from .workflow import (
     WIRE_CAPABILITY_WORKFLOW_CONDITIONAL_WRITE,
     WIRE_CAPABILITY_WORKFLOW_EDIT,
@@ -100,8 +100,110 @@ class PluginUnavailableError(RuntimeError):
     """The plugin cannot be reached or started right now. The message says why."""
 
 
+class PluginChangedError(PluginUnavailableError):
+    """A job let through as a local one was not run: its plugin is not what it was then.
+
+    Args:
+        plugin_id: The plugin's registered id.
+    """
+
+    def __init__(self, plugin_id: str) -> None:
+        super().__init__(
+            f"the plugin {plugin_id} changed since this job was allowed as one that stays on this computer, "
+            "so the job was not run; it can be started again"
+        )
+
+
 def runner_of(plugin: object) -> str:
     return str(getattr(plugin, "runner", IN_PROCESS))
+
+
+def plugin_facts(plugin: Any) -> PluginFacts | None:
+    """What decides whether a registered plugin's jobs stay on this computer.
+
+    For a plugin running elsewhere, as it last described itself; for a plugin object in this process, as
+    it is now (there a missing `network` means False).
+
+    Args:
+        plugin: Registered plugin or external plugin proxy.
+
+    Returns:
+        The facts, or None for an external plugin that has not been described.
+    """
+    if isinstance(plugin, ExternalPlugin):
+        return plugin.facts()
+    resource = getattr(plugin, "resource", DEFAULT_RESOURCE)
+    description = {
+        "network": getattr(plugin, "network", False),
+        "resource": resource,
+        "settingsSchema": settings_schema(plugin),
+    }
+    return PluginFacts(runner_of(plugin), str(resource), described_facts(description))
+
+
+def require_local(plugin: Any, local_only: PluginFacts) -> None:
+    """Refuse a job let through as a local one when its plugin is not what it was let through for.
+
+    Args:
+        plugin: The plugin that would do the job.
+        local_only: The facts the job was let through with.
+
+    Raises:
+        PluginChangedError: If the facts differ or cannot be read.
+    """
+    try:
+        if isinstance(plugin, ExternalPlugin):
+            plugin.try_describe()
+        facts = plugin_facts(plugin)
+    except Exception as e:
+        log.warning("plugin %s: its facts cannot be read (%s)", plugin.id, logs.describe_error(e))
+        facts = None
+    if facts != local_only:
+        log.warning("plugin %s changed since the job was let through as a local one: refused", plugin.id)
+        raise PluginChangedError(plugin.id)
+
+
+def run_plugin(
+    plugin: Any, job: Job, settings: BaseModel, progress: Progress, local_only: PluginFacts | None = None
+) -> Any:
+    """Run one job, held to `local_only` when it was let through as a local one.
+
+    Args:
+        plugin: The plugin that does the job.
+        job: The job.
+        settings: Its validated settings.
+        progress: Where it reports and is cancelled.
+        local_only: The facts the job was let through with; None when the user started it or agreed to an
+            external job.
+
+    Returns:
+        What the plugin's `run` returned.
+
+    Raises:
+        PluginChangedError: If the plugin is not what the job was let through for.
+    """
+    if local_only is None:
+        return plugin.run(job, settings, progress)
+    require_local(plugin, local_only)
+    if isinstance(plugin, ExternalPlugin):
+        return plugin.run(job, settings, progress, local_only=local_only)
+    return plugin.run(job, settings, progress)
+
+
+def _held(request: dict[str, Any], local_only: PluginFacts | None) -> dict[str, Any]:
+    """A `validate` or `run` request to a plugin host; with facts, the form that is held to them.
+
+    That form has an operation name of its own (`host.LOCAL_OPS`): a manifest's working directory can hold
+    an older host, which would ignore the facts but rejects a name it does not know.
+    """
+    if local_only is None:
+        return request
+    return {**request, "op": f"{request['op']}Local", "localOnly": dict(local_only.described)}
+
+
+def _refuses(request: dict[str, Any], reply: dict[str, Any]) -> bool:
+    """Whether a host did not do a held request: the plugin changed, or the host knows no such limit."""
+    return "localOnly" in request and (reply.get("changed") is True or reply.get("localOnly") is not True)
 
 
 # ------------------------------------------------------------------ manifest
@@ -253,6 +355,10 @@ class ExternalPlugin:
         self._settings_model: type[ExternalSettings] = settings_model(self.id, ExternalSettings.remote_schema)
         self.unavailable_reason: str | None = "not contacted yet"
         self._describe_lock = threading.Lock()
+        # The facts for which a host refused a job although the plugin had described itself with them.
+        # Described like that again, the plugin contradicts itself and counts as external (`facts`).
+        self._refused: tuple[dict[str, Any], ...] = ()
+        self._outdated = False  # described before the user unloaded it to have it read again
 
     @property
     def wire_version(self) -> str:
@@ -267,6 +373,20 @@ class ExternalPlugin:
     def raw_settings_schema(self) -> Any:
         """Raw `settingsSchema` value from the last description, or None before described."""
         return self._raw_settings_schema
+
+    def facts(self) -> PluginFacts | None:
+        """What decides whether jobs stay on this computer, as last described.
+
+        None when that is not known: before the first description, and while the plugin contradicts itself
+        (it describes itself as something its process then was not when a job came).
+        """
+        description = self._description  # read once: another thread may be describing it again
+        if description is None or self._outdated:
+            return None
+        described = described_facts(description)
+        if described in self._refused:
+            return None
+        return PluginFacts(self.runner, self.resource, described)
 
     # attributes of the plugin contract, from the plugin's own description
     @property
@@ -299,6 +419,17 @@ class ExternalPlugin:
     @property
     def uses_seed(self) -> bool:
         return bool(self._description.get("usesSeed", USES_SEED_DEFAULT)) if self._description else True
+
+    @property
+    def network(self) -> bool | None:
+        """Whether jobs may send data off the device, from the plugin's description.
+
+        None when that is unknown: not described yet, no flag in the description (an older plugin),
+        or a value that is not a boolean. Unknown counts as reaching outside.
+        """
+        description = self._description  # read once: another thread may be describing it again
+        raw = description.get("network") if description else None
+        return raw if isinstance(raw, bool) else None
 
     @property
     def motion_limits(self) -> MotionLimits | None:
@@ -336,17 +467,23 @@ class ExternalPlugin:
     def _health_call(self) -> Health:
         raise NotImplementedError
 
-    def _validate_call(self, values: dict[str, Any]) -> dict[str, Any]:
+    def _validate_call(self, values: dict[str, Any], local_only: PluginFacts | None = None) -> dict[str, Any]:
         raise NotImplementedError
 
-    def _run_call(self, job: Job, settings: dict[str, Any], progress: Progress) -> Result:
+    def _run_call(
+        self,
+        job: Job,
+        settings: dict[str, Any],
+        progress: Progress,
+        local_only: PluginFacts | None = None,
+    ) -> Result:
         raise NotImplementedError
 
     # describing
     def describe(self) -> None:
         """Contact the plugin and take its description; raises PluginUnavailableError."""
         with self._describe_lock:
-            if self._description is not None:
+            if self._description is not None and not self._outdated:
                 return
             try:
                 desc = self._describe_call()
@@ -371,8 +508,18 @@ class ExternalPlugin:
             schema_for_model = raw_schema if isinstance(raw_schema, dict) else {}
             self._settings_model = settings_model(self.id, schema_for_model)
             self._description = desc
+            self._outdated = False
             self.unavailable_reason = None
             warn_unknown_schema_extensions(self.id, raw_schema)
+            if self.network is None:
+                if "network" not in desc:
+                    log.warning("plugin %s describes no network flag (treated as external)", self.id)
+                else:
+                    log.warning(
+                        "plugin %s describes a network flag of type %s, not a boolean (treated as external)",
+                        self.id,
+                        type(desc["network"]).__name__,
+                    )
 
     def try_describe(self) -> bool:
         try:
@@ -395,17 +542,23 @@ class ExternalPlugin:
             return Health(status=HealthStatus.ERROR, message=problem)
         return health
 
-    def check_settings(self, values: dict[str, Any]) -> BaseModel:
-        """Validated by the plugin itself; raises ValidationError or PluginUnavailableError."""
+    def check_settings(self, values: dict[str, Any], *, local_only: PluginFacts | None = None) -> BaseModel:
+        """Validated by the plugin itself; raises ValidationError or PluginUnavailableError.
+
+        With `local_only` the plugin is held to those facts first (`PluginChangedError`).
+        """
         self.describe()
-        reply = self._validate_call(values)
+        reply = self._validate_call(values, local_only)
         if not reply.get("ok"):
             raise wire.validation_error(self._settings_model.__name__, reply.get("issues") or [])
         return self._settings_model.model_construct(**(reply.get("settings") or {}))
 
-    def run(self, job: Job, settings: BaseModel, progress: Progress) -> Result:
+    def run(
+        self, job: Job, settings: BaseModel, progress: Progress, *, local_only: PluginFacts | None = None
+    ) -> Result:
+        """Run one job where the plugin lives; with `local_only`, only while the plugin is still that."""
         self.describe()
-        return self._run_call(job, settings.model_dump(mode="json"), progress)
+        return self._run_call(job, settings.model_dump(mode="json"), progress, local_only)
 
     def close(self) -> None:
         """Release resources (stop the process); the plugin starts again on next use."""
@@ -622,7 +775,7 @@ class ProcessPlugin(ExternalPlugin):
     def _open(self, message: dict[str, Any]) -> _Call:
         """Send a request with a fresh id; its replies arrive in the returned call's queue."""
         with self._lock:
-            if message["op"] == "run" and self._stale and (old := self._detach()) is not None:
+            if message["op"] in ("run", "runLocal") and self._stale and (old := self._detach()) is not None:
                 # A run never starts with an environment that has changed. The old process only
                 # answers what it was asked before, then `_finish` ends it.
                 log.info(
@@ -727,6 +880,8 @@ class ProcessPlugin(ExternalPlugin):
                     break
         finally:
             self._finish(call)
+        if _refuses(message, reply):
+            raise self._changed(message, reply)
         if not reply.get("ok"):
             raise RuntimeError(f"plugin error: {reply.get('error')}")
         return reply["value"]
@@ -812,7 +967,12 @@ class ProcessPlugin(ExternalPlugin):
         again. Then stop redacting the manifest's credentials, but only once nothing could still
         print them: decided under the start lock, so no process starts meanwhile, and only when no
         process runs and every output reader of every process started so far has ended.
+
+        A plugin that contradicted its description (`facts`) gets a new start: it is described again on next
+        use and counts as external until then.
         """
+        if self._refused:
+            self._refused, self._outdated = (), True
         with self._lock:
             if self._timer is not None:
                 self._timer.cancel()
@@ -856,14 +1016,46 @@ class ProcessPlugin(ExternalPlugin):
             # Never the validation error's text: it quotes the reply.
             raise RuntimeError("the plugin sent a health reply that is not valid") from None
 
-    def _validate_call(self, values: dict[str, Any]) -> dict[str, Any]:
-        return validate_object(
-            self._request({"op": "validate", "settings": values}, self.manifest.start_timeout_sec)
-        )
+    def _validate_call(self, values: dict[str, Any], local_only: PluginFacts | None = None) -> dict[str, Any]:
+        request = _held({"op": "validate", "settings": values}, local_only)
+        return validate_object(self._request(request, self.manifest.start_timeout_sec))
 
-    def _run_call(self, job: Job, settings: dict[str, Any], progress: Progress) -> Result:
+    def _describe_again(self, refused: dict[str, Any]) -> None:
+        """Replace a description that is out of date; without a new one the plugin stays undescribed.
+
+        `refused` are the facts the host did not work with. A plugin that describes itself with them again
+        contradicts itself: it counts as external until it is unloaded and described afresh.
+        """
+        with self._describe_lock:
+            self._description = None
+            if refused not in self._refused:
+                self._refused = (*self._refused, refused)
+        try:
+            self.describe()
+        except Exception as e:  # also a plugin whose own attributes raise: nothing is known of it then
+            log.warning("plugin %s cannot be described again (%s)", self.id, logs.describe_error(e))
+        if self._description is not None and self.facts() is None:
+            log.warning("plugin %s contradicts its own description (treated as external)", self.id)
+
+    def _changed(self, request: dict[str, Any], reply: dict[str, Any]) -> PluginChangedError:
+        """The host did not do a local-only request: read the plugin's new description and say why."""
+        if reply.get("localOnly") is True:
+            log.warning("plugin %s changed since the job was let through as a local one: not run", self.id)
+        else:
+            log.warning("plugin %s: its host is too old to keep a job local: not run", self.id)
+        self._describe_again(request["localOnly"])
+        return PluginChangedError(self.id)
+
+    def _run_call(
+        self,
+        job: Job,
+        settings: dict[str, Any],
+        progress: Progress,
+        local_only: PluginFacts | None = None,
+    ) -> Result:
         with self._run_lock:
-            call = self._open({"op": "run", "job": wire.job_to_wire(job), "settings": settings})
+            request = _held({"op": "run", "job": wire.job_to_wire(job), "settings": settings}, local_only)
+            call = self._open(request)
             try:
                 cancel_sent = False
                 while True:
@@ -885,6 +1077,8 @@ class ProcessPlugin(ExternalPlugin):
                 self._finish(call)
         if reply.get("cancelled"):
             raise Cancelled()
+        if _refuses(request, reply):
+            raise self._changed(request, reply)
         if not reply.get("ok"):
             raise RuntimeError(f"plugin error: {reply.get('error')}")
         try:
@@ -1102,6 +1296,11 @@ class RemotePlugin(ExternalPlugin):
         self._in_flight = 0
         self._retired: list[httpx.Client] = []
 
+    @property
+    def network(self) -> bool:
+        """Always True: a job's files go to the server, whatever the plugin says of itself there."""
+        return True
+
     def _acquire(self) -> httpx.Client:
         import httpx  # lazy: a plugin process imports this module and needs only pydantic
 
@@ -1253,7 +1452,7 @@ class RemotePlugin(ExternalPlugin):
     def _health_call(self) -> Health:
         return wire.health_from_wire(self._call("GET", "/health"))
 
-    def _validate_call(self, values: dict[str, Any]) -> dict[str, Any]:
+    def _validate_call(self, values: dict[str, Any], local_only: PluginFacts | None = None) -> dict[str, Any]:
         return validate_object(self._call("POST", "/validate", {"settings": values}))
 
     def _submit_v1(self, job: Job, settings: dict[str, Any], *, deadline: float | None = None) -> str:
@@ -1298,7 +1497,13 @@ class RemotePlugin(ExternalPlugin):
             reply = self._request("POST", "/jobs", files=parts, deadline=deadline)
         return str(reply["jobId"])
 
-    def _run_call(self, job: Job, settings: dict[str, Any], progress: Progress) -> Result:
+    def _run_call(
+        self,
+        job: Job,
+        settings: dict[str, Any],
+        progress: Progress,
+        local_only: PluginFacts | None = None,  # never given: a remote plugin is never a local one
+    ) -> Result:
         # Scope the default job timeout to wire v2 so wire v1 behaviour stays unchanged.
         deadline = (
             time.monotonic() + self.manifest.job_timeout_sec

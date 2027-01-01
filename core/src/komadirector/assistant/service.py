@@ -217,6 +217,12 @@ class Grant:
     stale: bool = False
     """What the change replaces was changed by the user, or by nobody known, after the grant was issued.
     Never false again, also when it was put back or an approved change came after it."""
+    external_consent: bool = False
+    """The user allowed a job on a card that said it may reach outside the computer."""
+    local_only: pl.PluginFacts | None = None
+    """For a job without that consent (let through by a mode or an Always allow, or allowed on a card that
+    did not say external): the facts for which its plugin counted as local. The job runs only while they
+    are still true (`CoreState.job_limit`)."""
 
 
 class Authorization(Enum):
@@ -1107,9 +1113,10 @@ class AssistantService:
         self.job_view: Callable[[str], Mapping[str, Any] | None] = lambda job_id: None
         """A job as `GET /jobs/{id}` shows it (None when unknown); set by the API. Grants read the jobs
         they started through it (`grants.Done`)."""
-        self.plugin_external: Callable[[str], bool] = lambda plugin_id: True
-        """Whether a plugin may reach outside the computer or use a key (`permissions.reaches_outside`);
-        set by the API. Unknown plugins count as outside, so no mode lets their jobs run unasked."""
+        self.plugin_local: Callable[[str], pl.PluginFacts | None] = lambda plugin_id: None
+        """The facts for which a plugin's jobs stay on this computer (`permissions.local_facts`), None when
+        they may reach outside or use a key; set by the API. Unknown plugins count as outside, so no mode
+        lets their jobs run unasked."""
         self.workflow_auto_safe: Callable[[str, Mapping[str, Any]], bool] = lambda tool, args: False
         """Whether a staged workflow edit uses only built-in nodes and adds no unknown-licence model;
         set by the API from the staged proposal, never trusted from the agent."""
@@ -1529,6 +1536,7 @@ class AssistantService:
         detail = _approval_detail(args)
         plugin = job_plugin(tool, args)
         workflow_approval: WorkflowApprovalView | None = None
+        local: pl.PluginFacts | None = None
         covers = RULES[tool].covers
 
         def describe() -> tuple[str, WorkflowApprovalView | None]:
@@ -1559,7 +1567,8 @@ class AssistantService:
                     workflow_auto_safe=auto_safe,
                 )
             else:
-                external = plugin is not None and self.plugin_external(plugin)
+                local = self.plugin_local(plugin) if plugin is not None else None
+                external = plugin is not None and local is None
                 decision = mode_decision(mode, tool, external, always_allowed)
             if decision == "refuse":
                 self._new(
@@ -1582,6 +1591,7 @@ class AssistantService:
                 automatic: bool = automatic,
                 always_allowed: bool = always_allowed,
                 described: tuple[str, WorkflowApprovalView | None] = described,
+                local: pl.PluginFacts | None = local,
             ) -> object:
                 # Read before the lock (a remote plugin may be asked): nothing else changes the project
                 # while this holds the opening's slot.
@@ -1618,6 +1628,9 @@ class AssistantService:
                         # Allowed by the mode alone: not when the user's Always allow covers it.
                         auto_mode=mode if automatic and not always_allowed else None,
                         baseline=baseline,
+                        # A job is external only when the card the user allowed said so.
+                        external_consent=plugin is not None and local is None,
+                        local_only=local,
                     )
                     return grant_id
 

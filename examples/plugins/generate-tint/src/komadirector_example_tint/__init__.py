@@ -57,6 +57,7 @@ class ExampleTint:
     )
     settings_schema = TintSettings
     resource = "cpu"
+    network = False  # nothing leaves this computer; without it a process plugin counts as external
 
     def __init__(self, *, required_env: str | None = None) -> None:
         self._required_env = required_env

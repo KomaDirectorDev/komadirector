@@ -68,6 +68,7 @@ def _make_external_plugin(
         "capabilities": [],
         "resource": "cpu",
         "usesSeed": True,
+        "network": False,
         "settingsSchema": schema,
     }
     if kind == "process":

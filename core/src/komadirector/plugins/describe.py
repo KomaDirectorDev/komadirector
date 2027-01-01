@@ -8,6 +8,8 @@ Field names in the schema are the keys the settings object uses; KomaDirector hi
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -189,6 +191,44 @@ def schema_requires_external(schema: Any) -> bool:
     return names_secret or bool(unknown) or malformed_or_unresolved
 
 
+@dataclass(frozen=True)
+class PluginFacts:
+    """What decides whether a plugin's jobs stay on this computer.
+
+    The assistant's permission check (`assistant/permissions.py`) is made from these facts and nothing
+    else, so a job let through as a local one can carry them and be held to them when it runs.
+    """
+
+    runner: str
+    """`in_process`, `process` or `remote`."""
+    pool: str
+    """The job pool in effect: a manifest's `resource`, else the plugin's own."""
+    described: Mapping[str, Any]
+    """What the plugin says of itself (`described_facts`); compared with the live plugin."""
+
+
+def described_facts(description: Mapping[str, Any]) -> dict[str, Any]:
+    """The part of a plugin's description that decides whether its jobs stay on this computer.
+
+    Args:
+        description: A description as `wire.describe` makes it (only the keys read here are needed).
+
+    Returns:
+        JSON values: the `network` flag (None when it is missing or not a boolean), the declared
+        `resource`, whether a setting names a secret, the unknown `x-...` hints, and whether the
+        settings schema could not be read whole.
+    """
+    network = description.get("network")
+    names_secret, unknown, unreadable = _inspect_schema(description.get("settingsSchema"))
+    return {
+        "network": network if isinstance(network, bool) else None,
+        "resource": description.get("resource"),
+        "secretSettings": names_secret,
+        "unknownHints": list(unknown),
+        "unreadableSettings": unreadable,
+    }
+
+
 def warn_unknown_schema_extensions(plugin_id: str, schema: Any) -> tuple[str, ...]:
     """Log one warning when a plugin's settings schema contains unrecognized `x-...` hints.
 
@@ -225,15 +265,25 @@ def default_settings(plugin: Plugin) -> dict[str, Any] | None:
         return None
 
 
-def validate_settings(plugin: Plugin, values: dict[str, Any]) -> BaseModel:
+def validate_settings(
+    plugin: Plugin, values: dict[str, Any], *, local_only: PluginFacts | None = None
+) -> BaseModel:
     """Parse `values` with the plugin's model; raises pydantic.ValidationError.
 
     Unknown keys are rejected even if the model would ignore them: a mistyped setting must not
-    silently fall back to its default.
+    silently fall back to its default. With `local_only` a plugin running elsewhere is held to those
+    facts before it reads the values; one in this process is compared by the caller
+    (`runners.require_local`), and its own `check_settings` never gets the limit.
     """
     custom = getattr(plugin, "check_settings", None)
     if callable(custom):  # plugins running elsewhere validate with their own model
-        result = custom(values)
+        if local_only is None:
+            result = custom(values)
+        else:
+            from .runners import ExternalPlugin  # it imports this module
+
+            limited = isinstance(plugin, ExternalPlugin)
+            result = custom(values, local_only=local_only) if limited else custom(values)
         assert isinstance(result, BaseModel)
         return result
     model = plugin.settings_schema

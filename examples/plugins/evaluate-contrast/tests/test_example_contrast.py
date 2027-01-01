@@ -157,6 +157,7 @@ def test_process_runner_manifest(images: dict[str, Path], tmp_path: Path) -> Non
     assert isinstance(proxy, ProcessPlugin)
     try:
         assert proxy.health().status is pl.HealthStatus.OK
+        assert proxy.network is False  # declared: without it the assistant would treat it as external
         out_dir = tmp_path / "proc_out"
         out_dir.mkdir()
         job = pl.Job(

@@ -10,6 +10,7 @@ Keys are camelCase; settings keys stay as the plugin names them.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -28,10 +29,11 @@ from .contract import (
     Plugin,
     Result,
     Role,
+    declared_network,
     model_licence,
     motion_limits,
 )
-from .describe import settings_schema, validate_settings
+from .describe import described_facts, settings_schema, validate_settings
 from .workflow import (
     WIRE_CAPABILITY_WORKFLOW_CONDITIONAL_WRITE,
     WIRE_CAPABILITY_WORKFLOW_EDIT,
@@ -58,7 +60,11 @@ def describe(
     wire_version: str = WIRE_VERSION,
     wire_versions: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """The wire description of a served plugin, with its optional workflow capabilities."""
+    """The wire description of a served plugin, with its optional workflow capabilities.
+
+    `network` is sent only when the plugin declares a boolean. It is never filled in: the reader
+    takes a missing flag as unknown and asks the user, which a made-up `false` would prevent.
+    """
     description: dict[str, Any] = {
         "wireVersion": wire_version,
         "contractVersion": CONTRACT_VERSION,
@@ -69,6 +75,7 @@ def describe(
         "resource": getattr(plugin, "resource", DEFAULT_RESOURCE),
         "usesSeed": getattr(plugin, "uses_seed", USES_SEED_DEFAULT),
         "settingsSchema": settings_schema(plugin),
+        **({"network": network} if (network := declared_network(plugin)) is not None else {}),
         # Optional and left out when unset, so a wire-1 client that does not know it is unaffected.
         **({"motionLimits": limits.to_json()} if (limits := motion_limits(plugin)) else {}),
         **({"modelLicence": licence.to_json()} if (licence := model_licence(plugin)) else {}),
@@ -77,6 +84,11 @@ def describe(
     if wire_versions is not None:
         description["wireVersions"] = list(wire_versions)
     return description
+
+
+def live_facts(plugin: Plugin) -> dict[str, Any]:
+    """`described_facts` of a plugin object as it is now, in the form its description takes on the wire."""
+    return described_facts(json.loads(json.dumps(describe(plugin))))
 
 
 def _wire_capabilities(plugin: object) -> list[str]:

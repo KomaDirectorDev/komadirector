@@ -74,6 +74,7 @@ from .contract import (
     render_problems,
 )
 from .describe import (
+    PluginFacts,
     default_settings,
     schema_names_secret,
     schema_requires_external,
@@ -96,7 +97,16 @@ from .registry import (
     close_entries,
     discover,
 )
-from .runners import IN_PROCESS, PROCESS, REMOTE, PluginUnavailableError, runner_of
+from .runners import (
+    IN_PROCESS,
+    PROCESS,
+    REMOTE,
+    PluginChangedError,
+    PluginUnavailableError,
+    require_local,
+    run_plugin,
+    runner_of,
+)
 from .trust import ProjectPluginTrustStore, ProjectPluginUntrustedError, TrustedWorkflowEntry
 from .workflow import (
     WIRE_CAPABILITY_WORKFLOW_CONDITIONAL_WRITE,
@@ -193,7 +203,9 @@ __all__ = [
     "NodeSafetyTier",
     "PackOriginKind",
     "Plugin",
+    "PluginChangedError",
     "PluginContractError",
+    "PluginFacts",
     "PluginRegistry",
     "PluginUnavailableError",
     "PreprocessInput",
@@ -243,6 +255,8 @@ __all__ = [
     "model_licence",
     "motion_limits",
     "render_problems",
+    "require_local",
+    "run_plugin",
     "runner_of",
     "schema_names_secret",
     "schema_requires_external",

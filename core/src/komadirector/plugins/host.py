@@ -20,6 +20,14 @@ Protocol (JSON lines; requests on stdin, replies on stdout; logs on stderr):
     -> {"op": "exit"}                          (or end of stdin; a run in progress is stopped and
                                                 gets no reply, so the core sees it fail, not cancel)
 
+`validateLocal` and `runLocal` are `validate` and `run` for a job that nobody agreed to as an external one.
+They carry `"localOnly": {...}`: the facts (`describe.described_facts`) for which the core took the job as one
+that stays on this computer. The facts are compared with the plugin as it is now before it does anything, and
+for a run again after its settings are rebuilt (the plugin's own code does that), right before `run`. When
+they differ the reply is {"ok": false, "changed": true, "error": "..."} and the core's description of the
+plugin is out of date. Every reply to these two has `"localOnly": true`: this host keeps to the limit. They
+have names of their own so that an older host, which knows no limit, rejects them instead of doing the work.
+
 A request that fails replies {"ok": false, "error": "..."}. Anything the plugin prints goes to
 stderr, so it cannot break the protocol.
 
@@ -100,6 +108,10 @@ def _split_drive(target: str) -> tuple[str, str, str]:
     return drive + spec, sep, attr
 
 
+LOCAL_OPS = {"validateLocal": "validate", "runLocal": "run"}
+"""The requests that are held to the facts they carry, and what each does when the plugin has them."""
+
+
 class Host:
     def __init__(self, plugin: Plugin, out: IO[str]) -> None:
         self.plugin = plugin
@@ -124,13 +136,19 @@ class Host:
             if self._cancel is not None:
                 self._cancel.set()
             return True
+        limited = isinstance(op, str) and op in LOCAL_OPS
+        if isinstance(op, str) and limited:
+            op = LOCAL_OPS[op]
+            tag["localOnly"] = True
+            if not self._as_approved(request, tag):
+                return True
         if op == "run":
             if self._run_thread is not None and self._run_thread.is_alive():
                 self.send({**tag, "ok": False, "error": "a run is already in progress"})
                 return True
             self._cancel = threading.Event()
             self._run_thread = threading.Thread(
-                target=self._run, args=(request, self._cancel, tag), daemon=True
+                target=self._run, args=(request, self._cancel, tag, limited), daemon=True
             )
             self._run_thread.start()
             return True
@@ -148,13 +166,31 @@ class Host:
             self.send({**tag, "ok": False, "error": f"{type(e).__name__}: {e}"})
         return True
 
-    def _run(self, request: dict[str, Any], cancel: threading.Event, tag: dict[str, Any]) -> None:
+    def _as_approved(self, request: dict[str, Any], tag: dict[str, Any]) -> bool:
+        """Whether the plugin is still what a local-only request was let through for; if not, says so.
+
+        An error while reading the plugin counts as no.
+        """
+        try:
+            if wire.live_facts(self.plugin) == request.get("localOnly"):
+                return True
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+        error = "the plugin is not what the job was let through for"
+        self.send({**tag, "ok": False, "changed": True, "error": error})
+        return False
+
+    def _run(
+        self, request: dict[str, Any], cancel: threading.Event, tag: dict[str, Any], limited: bool
+    ) -> None:
         try:
             job = wire.job_from_wire(request["job"])
             settings = wire.settings_from_wire(self.plugin, request.get("settings") or {})
             progress = Progress(
                 lambda f, m: self.send({**tag, "event": "progress", "fraction": f, "message": m}), cancel
             )
+            if limited and not self._as_approved(request, tag):  # rebuilding the settings ran its code
+                return
             result = self.plugin.run(job, settings, progress)
             self.send({**tag, "ok": True, "value": wire.result_to_wire(result)})
         except Cancelled:

@@ -94,6 +94,23 @@ def model_licence(plugin: object) -> ModelLicence | None:
     return licence if isinstance(licence, ModelLicence) else None
 
 
+def declared_network(plugin: object) -> bool | None:
+    """What a plugin says about its optional `network` attribute.
+
+    `True`: its jobs may send data off the device. `False`: they do not. A plugin object loaded in the
+    core's process counts as `False` without it, as documented; for one that runs elsewhere a missing
+    flag is unknown, which counts as reaching outside.
+
+    Args:
+        plugin: Plugin object or external plugin proxy.
+
+    Returns:
+        The declared boolean, or None when the attribute is missing or is not a boolean.
+    """
+    value = getattr(plugin, "network", None)
+    return value if isinstance(value, bool) else None
+
+
 KNOWN_CAPABILITIES = frozenset(
     {
         "two_references",

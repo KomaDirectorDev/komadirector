@@ -181,6 +181,9 @@ class JobSubmission:
         nothing can change in between. The job runs in private storage; its
         completion is a message to this owner, which publishes the outputs and run record only while
         the owner is live.
+
+        A job of the assistant without the user's consent to an external job is held to the facts its
+        grant was given for (`CoreState.job_limit`), from here to its run.
         """
         state = self.state
         state.connections.refresh()  # the job uses the saved values if they can be read by now
@@ -189,6 +192,9 @@ class JobSubmission:
             if entry is None:
                 raise PluginNotFoundError(f"no plugin {plugin_id!r}")
             plugin = entry.plugin
+            local_only = state.job_limit()
+            if local_only is not None:
+                pl.require_local(plugin, local_only)
             if entry.source is pl.Source.PROJECT and pl.is_workflow_editable(plugin):
                 safety = cast(pl.WorkflowEditable, plugin).check_workflow_safety()
                 if not safety.ok:
@@ -211,13 +217,13 @@ class JobSubmission:
                     )
             diff: dict[str, JsonValue] = {}
             try:
-                settings = pl.validate_settings(plugin, settings_values)
+                settings = pl.validate_settings(plugin, settings_values, local_only=local_only)
                 if stage == "preview":
                     # The final's settings are what the caller asked for; the preview's differ in what the
                     # plugin (and the caller) declare cheaper. Both are validated before anything is queued.
                     final_settings = settings.model_dump(mode="json")
                     preview = {**final_settings, **preview_overrides(plugin), **(preview_values or {})}
-                    settings = pl.validate_settings(plugin, preview)
+                    settings = pl.validate_settings(plugin, preview, local_only=local_only)
                     settings_values = settings.model_dump(mode="json")
                     diff = settings_diff(settings_values, final_settings)
                 elif follows is not None:
@@ -339,6 +345,7 @@ class JobSubmission:
                 plugin=plugin,
                 publish_root=op.resolve(RUNS_FOLDER),
                 publisher=state.completion_publisher(),
+                local_only=local_only,
             )
             log.info("jobs: %s admitted for %s", info.id, plugin_id)
             state.commit_effect()  # an admitted job is the change: an assistant step is spent by it

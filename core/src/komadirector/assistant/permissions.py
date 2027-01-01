@@ -11,19 +11,22 @@ The UI only selects a mode; the core decides here, for every change tool call, b
 - ``auto``: every app tool goes through.
 
 In every mode a job on a plugin that may reach outside the computer (a remote runner, a pool that is not
-local, a setting that names a secret, or a plugin that says it uses the network) asks the user: no mode
-covers external access or keys. The agent's own permission requests always go to the user, and an
-allowed change is still a grant bound to the arguments of that one call (`grants.py`). There is no mode
-that skips approvals altogether.
+local, a setting that names a secret, a plugin that says it uses the network, or a process plugin that
+does not say whether it does) asks the user: no mode covers external access or keys. The agent's own
+permission requests always go to the user, and an allowed change is still a grant bound to the arguments
+of that one call (`grants.py`). There is no mode that skips approvals altogether.
+
+A job that starts without the user's consent to an external job is a local one, and it stays bound to the
+facts that made it so (`local_facts`): the grant carries them to the queue and to the plugin's process, and
+the job does not run once they are no longer true.
 """
 
 from __future__ import annotations
 
 from typing import Any, Literal
 
-from ..plugins.contract import DEFAULT_RESOURCE
-from ..plugins.describe import schema_requires_external, settings_schema
-from ..plugins.runners import ExternalPlugin, runner_of
+from ..plugins.describe import PluginFacts, described_facts
+from ..plugins.runners import plugin_facts
 
 PermissionMode = Literal["manual", "accept_edits", "plan", "auto"]
 MODES: tuple[PermissionMode, ...] = ("manual", "accept_edits", "plan", "auto")
@@ -129,61 +132,76 @@ def reaches_outside(
     runner: str,
     resource: str,
     settings_schema: Any,
-    network: bool,
+    network: bool | None,
     *,
     described: bool = True,
 ) -> bool:
     """Whether a plugin may reach outside the computer, use a key, or declare unknown schema hints.
 
-    Undescribed external plugins, non-object schema roots, unresolved `$ref` pointers, unrecognized
-    `x-...` extension keys in schema position, and any error during inspection are treated as
-    external so Auto and Always allow ask the user instead of silently allowing a job.
+    Undescribed external plugins, an unknown `network` flag, non-object schema roots, unresolved
+    `$ref` pointers, unrecognized `x-...` extension keys in schema position, and any error during
+    inspection are treated as external so Auto and Always allow ask the user instead of silently
+    allowing a job.
 
     Args:
         runner: Runner kind (`in_process`, `process`, or `remote`).
         resource: Concurrency pool name (`cpu`, `gpu`, `render`, `remote`, etc.).
         settings_schema: Plugin settings JSON Schema value.
-        network: Whether the plugin declares network access.
+        network: The plugin's `network` flag. Only `False` counts as local: None (unknown) and
+            values that are not a boolean count as reaching outside.
         described: False when an external plugin has not yet been described successfully.
 
     Returns:
         True when jobs on this plugin must ask the user in every non-Plan mode.
     """
-    if not described or network or runner == "remote" or resource not in LOCAL_RESOURCES:
+    if not described:
         return True
     try:
-        return schema_requires_external(settings_schema)
+        description = {"network": network, "resource": resource, "settingsSchema": settings_schema}
+        return _outside(PluginFacts(runner, resource, described_facts(description)))
     except Exception:
         return True
 
 
-def plugin_reaches_outside(plugin: Any) -> bool:
-    """Return whether a registered plugin object must be treated as external.
+def _outside(facts: PluginFacts) -> bool:
+    """The one rule: whether jobs on a plugin with these facts may reach outside or use a key."""
+    said = facts.described
+    return (
+        said["network"] is not False
+        or facts.runner == "remote"
+        or facts.pool not in LOCAL_RESOURCES
+        or bool(said["secretSettings"] or said["unknownHints"] or said["unreadableSettings"])
+    )
 
-    Fail-closed: an undescribed external plugin, a non-object schema root, or any error while
-    reading or inspecting the plugin's description returns True.
+
+def local_facts(plugin: Any) -> PluginFacts | None:
+    """Return the facts for which a registered plugin's jobs count as local, or None when they do not.
+
+    A job let through as a local one is held to these facts until it runs (`plugins.require_local`).
+    Fail-closed: an undescribed external plugin, one whose description has no usable `network` flag, a
+    non-object schema root, or any error while reading or inspecting the plugin's description
+    returns None. Only an in-process plugin object may leave `network` out (it then means False).
 
     Args:
         plugin: Registered plugin or external plugin proxy.
 
     Returns:
-        True when jobs on this plugin must ask the user in every non-Plan mode.
+        The facts, or None when jobs on this plugin must ask the user in every non-Plan mode.
     """
     try:
-        if isinstance(plugin, ExternalPlugin):
-            if not plugin.is_described:
-                return True
-            schema: Any = plugin.raw_settings_schema
-            described = True
-        else:
-            schema = settings_schema(plugin)
-            described = True
-        return reaches_outside(
-            runner_of(plugin),
-            str(getattr(plugin, "resource", DEFAULT_RESOURCE)),
-            schema,
-            bool(getattr(plugin, "network", False)),
-            described=described,
-        )
+        facts = plugin_facts(plugin)
+        return None if facts is None or _outside(facts) else facts
     except Exception:
-        return True
+        return None
+
+
+def plugin_reaches_outside(plugin: Any) -> bool:
+    """Return whether jobs on a registered plugin must ask the user in every non-Plan mode.
+
+    Args:
+        plugin: Registered plugin or external plugin proxy.
+
+    Returns:
+        True unless the plugin counts as local (`local_facts`).
+    """
+    return local_facts(plugin) is None
