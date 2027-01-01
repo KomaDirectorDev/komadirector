@@ -379,7 +379,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .workflow-approval-target { font-weight: 600; }
 .workflow-approval-diff { display: flex; flex-direction: column; gap: var(--space-1); }
 .workflow-approval-summary { margin: 0; font-weight: 500; }
-.workflow-diff-lines { margin: 0; padding-left: var(--space-5); display: flex; flex-direction: column; gap: var(--space-1); }
+.workflow-diff-lines { margin: 0; padding-left: var(--space-5); display: flex; flex-direction: column; gap: var(--space-1); white-space: pre-wrap; overflow-wrap: anywhere; }
+.trust-contents { font-size: var(--text-sm); }
+.trust-contents summary { cursor: pointer; }
 .workflow-warning-box { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); display: flex; flex-direction: column; gap: var(--space-1); }
 .workflow-error-box { border: 1px solid var(--danger); border-radius: var(--radius-sm); padding: var(--space-2) var(--space-3); display: flex; flex-direction: column; gap: var(--space-1); }
 .workflow-warning-title { font-weight: 600; font-size: var(--text-xs); }

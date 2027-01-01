@@ -3,7 +3,7 @@
  *
  * Shown when a run is refused as untrusted (`ProjectPluginUntrustedError`) or when the user clicks
  * the Project override / Project pack badge in the Plugins drawer. Displays the core-computed
- * summary, node safety tiers, whether the pack replaces a base plugin, model licence status and
+ * summary, everything in the pack, node safety tiers, whether the pack replaces a base plugin, model licence status and
  * the exact hashes being confirmed via `POST /plugins/{plugin_id}/trust`.
  */
 import { useEffect, useRef } from "react";
@@ -88,6 +88,16 @@ export function PluginTrustDialog({ pluginId, onClose }: { pluginId: string; onC
             <section className="trust-section">
               <h3>Contents</h3>
               <p data-testid="trust-summary">{view.safety.summary || `${view.safety.nodeCount} nodes`}</p>
+              {view.safety.contents.length > 0 ? (
+                <details className="trust-contents" data-testid="trust-contents">
+                  <summary>Show everything in this pack ({view.safety.contents.length} lines)</summary>
+                  <ul className="workflow-diff-lines">
+                    {view.safety.contents.map((line, idx) => (
+                      <li key={idx}>{line}</li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
               <div className="trust-tier-row" data-testid="trust-safety-tiers">
                 {safetyStatus === "builtin" ? (
                   <span className="settings-badge ok" data-testid="trust-tier-builtin">

@@ -7,6 +7,7 @@ import { useGapActions, usePlugins, useValidatePluginSettings, useOpeningNow, us
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
 import type { Plugin } from "../../plugins/model.ts";
 import { normalizeSettingsSchema, pruneHiddenValues, type SettingsIssue } from "../../plugins/settingsSchema.ts";
+import { useTrustQuestion } from "../../plugins/useTrustQuestion.ts";
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
 import type { DroppedInput } from "./droppedInputs.ts";
 import { useDroppedWithGap } from "./useDroppedWithGap.ts";
@@ -109,6 +110,7 @@ export function MaskEditor({ pair, prompts, candidate, onClose }: {
   const [count, setCount] = useState(4);
   const [seedText, setSeedText] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const trust = useTrustQuestion();
   const [busy, setBusy] = useState(false);
   const [applies] = useState(applyTracker);
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
@@ -364,6 +366,7 @@ export function MaskEditor({ pair, prompts, candidate, onClose }: {
       flushSync(onClose); // drawn at once: leaving looks for drafts as soon as this resolves
     } catch (err) {
       if (openingNow() !== opening) return;
+      if (plugin) trust.ask(err, plugin.id);
       setError(err instanceof Error ? err.message : String(err));
       throw err;
     } finally {
@@ -537,7 +540,7 @@ export function MaskEditor({ pair, prompts, candidate, onClose }: {
               />
             ) : null}
             <p className="muted hint">Only plugins with the mask capability are listed.</p>
-            {error && natural ? (
+            {error && natural && !trust.answered(error) ? (
               <p className="error banner" data-testid="mask-error">
                 {error}
               </p>

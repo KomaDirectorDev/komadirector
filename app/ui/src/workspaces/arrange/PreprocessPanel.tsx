@@ -1,11 +1,10 @@
-import { CoreError } from "@komadirector/core-client";
 import { useMemo, useState } from "react";
 import { type Cut, useJobs, useOpeningNow, usePlugins, useProjectActions, useShownOpening } from "../../core/queries.ts";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
 import { missingPluginText, type Plugin } from "../../plugins/model.ts";
 import { normalizeSettingsSchema, pruneHiddenValues } from "../../plugins/settingsSchema.ts";
+import { useTrustQuestion } from "../../plugins/useTrustQuestion.ts";
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
-import { useUi } from "../../state/ui.ts";
 import { preferredPlugin } from "../fill/model.ts";
 import {
   addStep,
@@ -17,8 +16,6 @@ import {
   toggleStep,
   updateStepSettings,
 } from "./preprocess.ts";
-
-const isUntrusted = (err: unknown): boolean => err instanceof CoreError && err.type === "ProjectPluginUntrustedError";
 
 function defaultSettingsOf(plugin: Plugin | undefined): Record<string, unknown> {
   if (!plugin) return {};
@@ -45,7 +42,7 @@ export function PreprocessPanel({
   // Changes name the opening rendered when the user acts.
   const opening = useShownOpening();
   const openingNow = useOpeningNow();
-  const openTrustDialog = useUi((s) => s.openTrustDialog);
+  const trust = useTrustQuestion();
 
   const preprocessPlugins = useMemo(
     () => (pluginsQuery.data?.plugins ?? []).filter((p) => p.role === "preprocess"),
@@ -59,7 +56,6 @@ export function PreprocessPanel({
   const [selectedPluginId, setSelectedPluginId] = useState<string>("");
   const defaultPreprocess = useDefaultPlugin("preprocess");
   const [expandedStepId, setExpandedStepId] = useState<string | null>(null);
-  const [refusedPluginId, setRefusedPluginId] = useState<string | null>(null);
 
   const effectivePluginId =
     selectedPluginId && pluginById.has(selectedPluginId)
@@ -71,12 +67,9 @@ export function PreprocessPanel({
   const steps = cut.preprocess;
   const enabledCount = steps.filter((s) => s.enabled).length;
   const runError = actions.runCutPreprocess.error;
-  // The refusal of a pack the user has confirmed since is no longer true.
-  const confirmedSince =
-    isUntrusted(runError) && refusedPluginId !== null && pluginById.get(refusedPluginId)?.projectTrusted === true;
   const errorMessage =
     actions.setCutPreprocess.error?.message ??
-    (confirmedSince ? undefined : runError?.message) ??
+    (trust.answered(runError) ? undefined : runError?.message) ??
     latestCutPreprocessError(jobs, cut.id);
 
   const commitSteps = (nextSteps: ReturnType<typeof addStep>) => {
@@ -88,11 +81,9 @@ export function PreprocessPanel({
       { opening, cutId: cut.id, useCache: true },
       {
         onError: (err) => {
-          if (!isUntrusted(err)) return;
           // The core checks the steps in their order, so it refused the first one that is not confirmed.
           const refused = steps.find((s) => s.enabled && pluginById.get(s.pluginId)?.projectTrusted === false);
-          setRefusedPluginId(refused?.pluginId ?? null);
-          if (refused && openingNow() === opening) openTrustDialog(refused.pluginId);
+          if (refused && openingNow() === opening) trust.ask(err, refused.pluginId);
         },
       },
     );

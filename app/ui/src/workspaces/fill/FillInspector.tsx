@@ -10,6 +10,7 @@ import { PluginUnavailable } from "../../plugins/PluginUnavailable.tsx";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
 import { missingPluginText, type Plugin } from "../../plugins/model.ts";
 import { normalizeSettingsSchema, pruneHiddenValues, reusedRunSettings, type SettingsIssue } from "../../plugins/settingsSchema.ts";
+import { useTrustQuestion } from "../../plugins/useTrustQuestion.ts";
 import { LEAVE_TIMEOUT_MS } from "../../frame/leaving.ts";
 import { useUi } from "../../state/ui.ts";
 import { applyTracker, usePluginWork, useProjectDraft } from "../../state/projectDrafts.ts";
@@ -85,6 +86,7 @@ export function FillInspector({
   const clearSelectedGaps = useUi((s) => s.clearSelectedGaps);
   const setActiveGap = useUi((s) => s.setActiveGap);
   const openTrustDialog = useUi((s) => s.openTrustDialog);
+  const trust = useTrustQuestion();
   const revertWorkflow = useRevertWorkflow();
   // Every change names the opening rendered when the user acted: one action's steps (validation, saves,
   // submissions, a batch's loop) share it through their closure, and a chain stops once another opening is
@@ -827,9 +829,7 @@ export function FillInspector({
       });
     } catch (err) {
       if (openingNow() !== opening) return;
-      if (err instanceof CoreError && err.type === "ProjectPluginUntrustedError") {
-        openTrustDialog(genPlugin.id);
-      }
+      trust.ask(err, genPlugin.id);
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       release();
@@ -874,9 +874,7 @@ export function FillInspector({
       }
     } catch (err) {
       if (openingNow() !== opening) return;
-      if (err instanceof CoreError && err.type === "ProjectPluginUntrustedError") {
-        openTrustDialog(genPlugin.id);
-      }
+      trust.ask(err, genPlugin.id);
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       release();
@@ -962,7 +960,7 @@ export function FillInspector({
 
   return (
     <aside className="fill-inspector" aria-label="Gap inspector" data-testid="fill-inspector">
-      {[gapErrors[pair.key], actionError].map((message, place) => (message ? (
+      {[gapErrors[pair.key], trust.answered(actionError) ? null : actionError].map((message, place) => (message ? (
         <p key={place} className="error banner" data-testid="inspector-error">
           {message}
         </p>

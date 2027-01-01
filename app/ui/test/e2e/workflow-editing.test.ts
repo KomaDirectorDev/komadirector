@@ -6,6 +6,7 @@
 // 3. Received-pack confirmation UI: when a run is refused as untrusted (`ProjectPluginUntrustedError`)
 //    and from the Plugins drawer's Project override badge — showing the core-computed summary,
 //    safety tiers, base-override warning and exact hashes, and posting those hashes on Confirm.
+//    Every control that starts a run leads to it: Generate, Preprocess, Retry, Make final and the mask editor.
 import { call } from "@komadirector/core-client";
 import { developmentCore } from "@komadirector/shell-electron/core";
 import assert from "node:assert/strict";
@@ -20,6 +21,8 @@ import { BROWSERS, type Env, browserNames, openUi, projectWithCuts, saveOnFailur
 
 const coreDir = path.resolve(import.meta.dirname, "../../../../core");
 const agentCommand = JSON.stringify([developmentCore(coreDir).python, path.join(coreDir, "tests", "fake_acp_agent.py")]);
+
+const LONG_TEXT = `${"a quiet street ".repeat(40)}${"x".repeat(300)} the end`;
 
 const entries = (page: Page, kind: string): Locator => page.locator(`[data-testid=assistant-entry][data-kind=${kind}]`);
 
@@ -233,6 +236,30 @@ async function receivePack(folder: string, id: string, workflow: unknown, mappin
   return { wfHash, mpHash };
 }
 
+/** The assistant edits a pack in Auto: no card is shown, and its answers say what is left to do. */
+async function editInAuto(page: Page, env: Env, pluginId: string, steps: number): Promise<void> {
+  const { workflow } = await call(env.client.api.GET("/plugins/{plugin_id}/workflow", { params: { path: { plugin_id: pluginId } } }));
+  const sampler = Object.entries(workflow as Record<string, { class_type: string }>).find(([, node]) => node.class_type === "KSampler")![0];
+  if (!(await page.getByTestId("assistant-input").isVisible())) await page.getByTestId("assistant-indicator").click();
+  if ((await call(env.client.api.GET("/assistant"))).mode !== "auto") {
+    await page.getByTestId("assistant-input").fill("hello"); // starts the agent
+    await page.getByTestId("assistant-input").press("Enter");
+    await entries(page, "agent").first().waitFor({ timeout: 30_000 });
+    await idle(page);
+    await page.getByTestId("assistant-mode").selectOption("auto");
+    for (let i = 0; i < 50 && (await call(env.client.api.GET("/assistant"))).mode !== "auto"; i++) await page.waitForTimeout(100);
+  }
+  const ops = [{ op: "set_input", node_id: sampler, input: "steps", value: steps }];
+  const staged = JSON.parse((await turn(page, `tool validate_workflow_edit ${JSON.stringify({ plugin_id: pluginId, ops })}`)).replace(/^result:\s*/, ""));
+  assert.equal(staged.ok, true, JSON.stringify(staged));
+  const args = { plugin_id: pluginId, proposal_id: staged.proposalId, workflow_hash: staged.workflowHash, mapping_hash: staged.mappingHash };
+  const reply = await turn(page, `tool apply_workflow_edit ${JSON.stringify(args)}`);
+  assert.match(reply, /edited without being shown on a card; confirm it before it runs/);
+  assert.match(reply, /the user has to confirm it in the app first/);
+  assert.equal(await page.getByTestId("approval-allow").count(), 0); // and nobody had to answer one
+  await page.getByTestId("assistant-indicator").click();
+}
+
 for (const name of browserNames) {
   describe(`workflow editing UI (${name})`, () => {
     let comfy: { url: string; close(): Promise<void> };
@@ -304,6 +331,7 @@ for (const name of browserNames) {
             },
           },
           { op: "set_input", node_id: "1", input: "ckpt_name", value: "animagine.safetensors" },
+          { op: "set_input", node_id: "3", input: "text", value: LONG_TEXT },
           {
             op: "set_parameter",
             name: "checkpoint",
@@ -346,6 +374,13 @@ for (const name of browserNames) {
       const diffText = (await page.getByTestId("workflow-approval-diff").textContent()) ?? "";
       assert.match(diffText, /LineArtPreprocessor/);
       assert.match(diffText, /lineart_strength/);
+
+      // A long value is on the card in full, and wraps instead of leaving the card.
+      const long = page.getByTestId("workflow-approval-diff").locator("li").filter({ hasText: LONG_TEXT });
+      assert.equal(await long.count(), 1);
+      for (const part of [long, page.getByTestId("assistant-log")]) {
+        assert.equal(await part.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+      }
 
       // The agent's note is labelled as the agent's, outside the core's words.
       assert.match((await page.getByTestId("workflow-approval-agent").textContent()) ?? "", /Written by the agent.*Add LineArt/s);
@@ -474,26 +509,10 @@ for (const name of browserNames) {
       await call(env.client.api.POST("/plugins/{plugin_id}/trust", { params: { path: { plugin_id: PREPROCESS } }, body: { workflowHash, mappingHash } }));
       for (const id of PACKS) assert.equal((await trust(id)).trusted, true, `${id} is confirmed before the edit`);
 
-      // The assistant edits both packs in Auto: no card is shown, and its answers say what is left to do.
-      if (!(await page.getByTestId("assistant-input").isVisible())) await page.getByTestId("assistant-indicator").click();
-      await page.getByTestId("assistant-input").fill("hello");
-      await page.getByTestId("assistant-input").press("Enter");
-      await entries(page, "agent").first().waitFor({ timeout: 30_000 });
-      await idle(page);
-      await page.getByTestId("assistant-mode").selectOption("auto");
-      for (let i = 0; i < 50 && (await call(env.client.api.GET("/assistant"))).mode !== "auto"; i++) await page.waitForTimeout(100);
-      for (const plugin_id of PACKS) {
-        const ops = [{ op: "set_input", node_id: "6", input: "steps", value: 31 }];
-        const staged = JSON.parse((await turn(page, `tool validate_workflow_edit ${JSON.stringify({ plugin_id, ops })}`)).replace(/^result:\s*/, ""));
-        assert.equal(staged.ok, true, JSON.stringify(staged));
-        const args = { plugin_id, proposal_id: staged.proposalId, workflow_hash: staged.workflowHash, mapping_hash: staged.mappingHash };
-        const reply = await turn(page, `tool apply_workflow_edit ${JSON.stringify(args)}`);
-        assert.match(reply, /edited without being shown on a card; confirm it before it runs/);
-        assert.match(reply, /the user has to confirm it in the app first/);
-        assert.equal(await page.getByTestId("approval-allow").count(), 0); // and nobody had to answer one
-        assert.equal((await trust(plugin_id)).trusted, false);
+      for (const id of PACKS) {
+        await editInAuto(page, env, id, 31);
+        assert.equal((await trust(id)).trusted, false);
       }
-      await page.getByTestId("assistant-indicator").click();
 
       const dialog = page.getByTestId("plugin-trust-dialog");
       const runsOf = async (id: string) => (await call(env.client.api.GET("/jobs"))).jobs.filter((job) => job.pluginId === id);
@@ -501,6 +520,8 @@ for (const name of browserNames) {
         await dialog.waitFor({ timeout: 15_000 });
         assert.equal(await page.getByTestId("trust-plugin-id").textContent(), id);
         assert.deepEqual(await runsOf(id), [], "nothing ran before the answer");
+        await page.getByTestId("trust-contents").locator("summary").click(); // the edit no card showed is in here
+        await page.getByTestId("trust-contents").getByText(".steps = 31").waitFor();
         await page.getByTestId("trust-confirm-btn").click();
         await dialog.waitFor({ state: "detached", timeout: 15_000 });
       };
@@ -525,6 +546,80 @@ for (const name of browserNames) {
       assert.equal((await answer).status(), 200); // admitted; the ComfyUI plugin itself has no preprocess role
       assert.equal((await runsOf(PREPROCESS)).length, 1);
       assert.equal(await dialog.count(), 0);
+    });
+
+    test("Retry, Make final and the mask editor ask for the same confirmation after an edit", async () => {
+      // A pack of the project for every role here: the built-in one that the fake server can run, with the mask capability.
+      const ID = "generate.masked";
+      const { folder, project } = await call(env.client.api.GET("/project"));
+      const pack = await call(env.client.api.GET("/plugins/{plugin_id}/workflow", { params: { path: { plugin_id: "generate.comfyui-t2i" } } }));
+      await receivePack(folder, ID, pack.workflow, { ...pack.mapping, id: ID, capabilities: ["batch", "intent", "mask"] });
+      await call(env.client.api.POST("/project/open", { body: { folder } }));
+      const { workflowHash, mappingHash } = await call(env.client.api.GET("/plugins/{plugin_id}/trust", { params: { path: { plugin_id: ID } } }));
+      await call(env.client.api.POST("/plugins/{plugin_id}/trust", { params: { path: { plugin_id: ID } }, body: { workflowHash, mappingHash } }));
+      const [a, b] = project.cuts;
+      const jobs = async () => (await call(env.client.api.GET("/jobs"))).jobs.filter((job) => job.pluginId === ID);
+      const ended = async (id: string) => {
+        for (let i = 0; i < 75; i++) {
+          const job = (await jobs()).find((one) => one.id === id)!;
+          if (job.state === "failed") throw new Error(`job failed: ${job.error}`);
+          if (["succeeded", "cancelled"].includes(job.state)) return job.state;
+          await page.waitForTimeout(200);
+        }
+        throw new Error(`job ${id} did not end`);
+      };
+      const submit = (more: object = {}) =>
+        call(env.client.api.POST("/jobs", {
+          body: { pluginId: ID, gap: [a!.id, b!.id], input: { cut_a: a!.src, cut_b: b!.src, prompt: "x" }, seed: 7, useCache: false, ...more },
+        }));
+      const candidate = await submit();
+      assert.equal(await ended(candidate.id), "succeeded");
+      const preview = await submit({ stage: "preview", previewSettings: { steps: 5 } });
+      assert.equal(await ended(preview.id), "succeeded");
+      await call(env.client.api.POST("/jobs/pause"));
+      const stopped = await submit();
+      await call(env.client.api.POST("/jobs/{job_id}/cancel", { params: { path: { job_id: stopped.id } } }));
+      await call(env.client.api.POST("/jobs/resume"));
+      assert.equal(await ended(stopped.id), "cancelled");
+
+      const dialog = page.getByTestId("plugin-trust-dialog");
+      /** Edits the pack, presses `button` twice: first the dialog comes, and after the answer the run. */
+      const asksFirst = async (steps: number, button: Locator, message: Locator, open: () => Promise<void>) => {
+        await editInAuto(page, env, ID, steps);
+        await open();
+        const before = (await jobs()).length;
+        await button.click();
+        await dialog.waitFor({ timeout: 15_000 });
+        assert.equal(await page.getByTestId("trust-plugin-id").textContent(), ID);
+        await message.waitFor({ state: "attached" });
+        assert.equal((await jobs()).length, before, "nothing ran before the answer");
+        await page.getByTestId("trust-confirm-btn").click();
+        await dialog.waitFor({ state: "detached", timeout: 15_000 });
+        await message.waitFor({ state: "detached", timeout: 15_000 }); // the refusal is no longer true
+        await button.click();
+        for (let i = 0; i < 50 && (await jobs()).length === before; i++) await page.waitForTimeout(100);
+        const after = await jobs();
+        assert.equal(after.length, before + 1);
+        assert.equal(await dialog.count(), 0);
+        for (const job of after) assert.match(await ended(job.id), /succeeded|cancelled/);
+      };
+
+      const drawer = page.getByTestId("job-drawer");
+      const row = (id: string) => drawer.locator(`[data-testid=job][data-job-id="${id}"]`);
+      const refusal = drawer.locator(".banner.error");
+      await asksFirst(41, row(stopped.id).getByTestId("job-retry"), refusal, () => page.getByTestId("jobs-indicator").click());
+      await asksFirst(42, row(preview.id).getByTestId("job-finalize"), refusal, async () => undefined);
+      await drawer.getByLabel("Close").click();
+
+      await asksFirst(43, page.getByTestId("mask-regenerate"), page.getByTestId("mask-error"), async () => {
+        await page.getByTestId("workspace-fill").click();
+        await page.getByTestId("candidate-item").first().click();
+        await page.getByTestId("candidate-mask").click();
+        await page.getByTestId("mask-canvas").waitFor();
+        await page.getByTestId("mask-plugin-select").selectOption(ID);
+        await page.locator("[data-testid=mask-invert]:enabled").click();
+      });
+      await page.getByTestId("mask-editor").waitFor({ state: "detached" });
     });
   });
 }
