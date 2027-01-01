@@ -345,6 +345,7 @@ def test_project_view_is_camel_case_with_active_gaps(client: TestClient, opened:
         "jobScope",
         "revision",
         "promptWrites",
+        "cutWork",
     }
     assert view["untitled"] is False
     assert view["activeGaps"] == []
