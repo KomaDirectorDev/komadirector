@@ -6,7 +6,7 @@
 import type { CoreEvent } from "@komadirector/core-client";
 import type { QueryClient } from "@tanstack/react-query";
 import { type AssistantStatus, applyChanged, needsAssistantRefresh, upsertEntry } from "../assistant/model.ts";
-import type { JobList } from "../jobs/model.ts";
+import { type Job, type JobList, isFinished, removeJobs, upsert } from "../jobs/model.ts";
 import { OPENING_NONE, OPENING_UNKNOWN, openingOf } from "./projectScope.ts";
 import { MissedEntries, type ReadFor, readAssistantFor, takesEntry } from "./readFor.ts";
 import { type AssistantEvent, ReadReplay, replayAssistant } from "./readReplay.ts";
@@ -32,6 +32,9 @@ export class PatchedReads {
   /** The entries of the opening on screen that came before its status (`rereadStored`). */
   readonly missed = new MissedEntries();
   private readonly jobs = new ReadReplay<(list: JobList) => JobList>();
+  /** The ids of the jobs seen as finished, and of those cleared: an answer can come after both (`jobsAnswered`). */
+  private readonly ended = new Set<string>();
+  private readonly cleared = new Set<string>();
   private readonly assistant = new ReadReplay<AssistantEvent>();
   private readonly queryClient: QueryClient;
   private readonly keys: PatchedKeys;
@@ -48,7 +51,46 @@ export class PatchedReads {
 
   /** Reads the job list, with the job events that came meanwhile. */
   readJobs(read: () => Promise<JobList>): Promise<JobList> {
-    return this.jobs.during(read, (list, patches) => patches.reduce((patched, patch) => patch(patched), list));
+    return this.jobs.during(read, (list, patches) => {
+      for (const job of list.jobs) this.noteEnded(job);
+      return patches.reduce((patched, patch) => patch(patched), list);
+    });
+  }
+
+  /** A job's new state or progress, from its event. The core can send the last one after the job was cleared. */
+  jobChanged(job: Job): void {
+    if (this.cleared.has(job.id)) {
+      console.info("jobs: an event about a cleared job was ignored");
+      return;
+    }
+    this.noteEnded(job);
+    this.patchJobs((list) => upsert(list, job));
+  }
+
+  /** The jobs `ids` were removed from the list. */
+  jobsCleared(ids: readonly string[]): void {
+    for (const id of ids) this.cleared.add(id);
+    this.patchJobs((list) => removeJobs(list, ids));
+  }
+
+  /**
+   * Puts the jobs of an answer to a request (submit, retry, cancel, ...) into the cached list. The answer can come
+   * after the events of what happened since: a job that was cleared stays away, one that has ended never becomes
+   * unfinished again, also when the list no longer has it, and one that runs is not queued again.
+   */
+  jobsAnswered(jobs: readonly Job[]): void {
+    const listed = this.queryClient.getQueryData<JobList>(this.keys.jobs)?.jobs ?? [];
+    const runs = (id: string) => listed.some((job) => job.id === id && job.state === "running");
+    const current = jobs.filter(
+      (job) => !this.cleared.has(job.id) && (isFinished(job) || !this.ended.has(job.id)) && !(job.state === "queued" && runs(job.id)),
+    );
+    if (current.length < jobs.length) console.info(`jobs: a late answer about ${jobs.length - current.length} job(s) was ignored`);
+    for (const job of current) this.noteEnded(job);
+    this.queryClient.setQueryData<JobList>(this.keys.jobs, (list) => (list ? current.reduce(upsert, list) : list));
+  }
+
+  private noteEnded(job: Job): void {
+    if (isFinished(job)) this.ended.add(job.id);
   }
 
   /** Changes the job list for an event: the cached one, and the answer of a read on its way. */
