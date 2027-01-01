@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
+from komadirector.connections import SECRET_ENV
 from komadirector.plugins import (
     EnvVarName,
     GenerateInput,
@@ -27,7 +28,7 @@ from komadirector.plugins import (
     Role,
 )
 from PIL import Image, ImageOps
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 SUPPORTED_ASPECT_RATIOS: tuple[str, ...] = (
     "1:1",
@@ -47,6 +48,7 @@ DEFAULT_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta"
 and a URL taken from someone else's project must never receive the user's API key."""
 MISSING_KEY = "GEMINI_API_KEY is not set: add the Gemini API key in Settings > Connections"
 """Health and job message without a key: it names where the user adds one."""
+_OTHER_CREDENTIALS = frozenset(name.upper() for name in SECRET_ENV) - {"GEMINI_API_KEY"}
 GEMINI_TERMS = ModelLicence(
     name="Gemini API Additional Terms of Service",
     url=HttpUrl("https://ai.google.dev/gemini-api/terms"),
@@ -120,6 +122,20 @@ class GeminiGenerateSettings(BaseModel):
         le=5,
         description="Retries per candidate on rate limits, server errors and network errors",
     )
+
+    @field_validator("api_key_env")
+    @classmethod
+    def _not_another_credential(cls, name: str) -> str:
+        """Refuse a name the app uses for another service: its value must never go to Gemini.
+
+        Compared without case, as Windows looks variables up. The message names no value.
+        """
+        if name.upper() in _OTHER_CREDENTIALS:
+            raise ValueError(
+                f"{name} holds another credential of the app and is never sent to Gemini; "
+                "use GEMINI_API_KEY or a variable of your own"
+            )
+        return name
 
 
 def _encode_image(path: Path, max_side: int, *, mask: bool = False) -> tuple[str, str, tuple[int, int]]:
