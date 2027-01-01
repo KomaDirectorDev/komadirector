@@ -5,7 +5,7 @@ import { call } from "@komadirector/core-client";
 import assert from "node:assert/strict";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, leavePage, openUi, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, leavePage, openUi, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
 
 /** Waits until `read()` satisfies `ok`, or fails after `timeoutMs`. */
 async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, what: string, timeoutMs = 10_000): Promise<T> {
@@ -50,7 +50,7 @@ for (const name of browserNames) {
           held += 1;
           if (held === 1) {
             // The core reads now, before the write: ui.assistant.open is false, ui.theme is "dark".
-            const response = await route.fetch();
+            const response = await fetchRoute(route);
             await released;
             await route.fulfill({ response });
             return;
@@ -111,7 +111,7 @@ for (const name of browserNames) {
           reads += 1;
           if (reads === 1) {
             // The core reads now, before the write: no default plugin is stored.
-            const response = await route.fetch();
+            const response = await fetchRoute(route);
             await released;
             await route.fulfill({ response });
           } else {

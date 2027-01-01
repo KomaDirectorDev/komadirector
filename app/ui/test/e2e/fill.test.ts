@@ -9,7 +9,7 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Locator, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, openUi, projectSwitch, projectWithCuts, reloadSettledWorkspace, saveOnFailure, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
 
 // The step suggestion test must use the deterministic fake even on a developer's machine.
 delete process.env.GEMINI_API_KEY;
@@ -102,7 +102,7 @@ for (const name of browserNames) {
       // prompt.template always drafts one: the answer the page reads has it emptied.
       let emptied = 0;
       await page.route(jobs, async (route) => {
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         const job = await response.json() as { data?: Record<string, unknown> | null };
         if (job.data && "negative_prompt" in job.data) {
           job.data.negative_prompt = "";

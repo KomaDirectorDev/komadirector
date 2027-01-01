@@ -12,6 +12,7 @@ import { after, before, describe, test } from "node:test";
 import type { Locator, Page, Route } from "playwright-core";
 import { assistantDockSaved } from "../../test/assistant-dock.ts";
 import { followingClient } from "../../test/current-opening.ts";
+import { fetchRoute } from "../../test/fetch-route.ts";
 import { projectSwitch } from "../../test/project-switch.ts";
 import { unrouteAndWait } from "../../test/route-cleanup.ts";
 import { developmentCore } from "../src/core.ts";
@@ -230,7 +231,7 @@ describe("assistant draft protection in Electron", { concurrency: 1 }, () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => (release = resolve));
     await t.page.route("**/assistant/prompt", async (route) => {
-      await route.fetch().catch(() => undefined); // the core is killed while fetching
+      await fetchRoute(route).catch(() => undefined); // the core is killed while fetching
       await gate;
       await route.abort("connectionreset").catch(() => undefined); // the core or request is already gone after killCore
     });

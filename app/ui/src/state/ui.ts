@@ -82,6 +82,13 @@ export function leaveForFlipbook(go: () => void): void {
 
 interface UiState {
   workspace: Workspace;
+  /**
+   * The view on screen is the one to keep in this opening: the remembered one was restored or could not be read, or the
+   * user was first (`viewChosen`). Until then `useResumeView` may still replace it, so nothing is started for it alone.
+   */
+  viewSettled: boolean;
+  /** The user chose a workspace or did something in the one on screen in this opening: it becomes the remembered view. */
+  viewChosen: boolean;
   selection: Selection;
   arrangePageId: string | null;
   arrangeSplitIndex: number | null;
@@ -111,6 +118,11 @@ interface UiState {
    * the assistant or a file drop, which never give up what is not saved or applied.
    */
   setWorkspace(workspace: Workspace, by?: "user" | "app"): void;
+  /**
+   * Keeps the view on screen from being replaced by the remembered one (`viewSettled`). `by`: "app" when nothing was
+   * chosen, but there is no remembered view to wait for.
+   */
+  settleView(by?: "user" | "app"): void;
   /** Shows a gap in Fill for the assistant, under the same rule. */
   showGapForAssistant(gap: [string, string]): void;
   setSelection(selection: Selection): void;
@@ -163,6 +175,8 @@ const NO_EXPORT: ExportState = { jobId: null, saved: null };
 export const useUi = create<UiState>((set) => ({
   // Fill is the default workspace.
   workspace: "fill",
+  viewSettled: false,
+  viewChosen: false,
   selection: EMPTY_SELECTION,
   arrangePageId: null,
   arrangeSplitIndex: null,
@@ -181,7 +195,15 @@ export const useUi = create<UiState>((set) => ({
   pluginSettingsDrafts: new Map(),
   trustDialogPluginId: null,
   exportState: NO_EXPORT,
-  setWorkspace: (workspace, by = "user") => guarded({ workspace, byUser: by === "user" }, () => set({ workspace })),
+  setWorkspace: (workspace, by = "user") => {
+    // Also for the workspace already shown, and for a switch the guard holds back: the user has chosen.
+    if (by === "user") set({ viewSettled: true, viewChosen: true });
+    guarded({ workspace, byUser: by === "user" }, () => set({ workspace }));
+  },
+  settleView: (by = "user") => set((s) => {
+    const viewChosen = s.viewChosen || by === "user";
+    return s.viewSettled && s.viewChosen === viewChosen ? s : { viewSettled: true, viewChosen };
+  }),
   showGapForAssistant: (gap) =>
     guarded({ workspace: "fill", view: { kind: "gap", gap }, byUser: false }, () => set({ workspace: "fill", activeGap: gap })),
   setSelection: (selection) => set({ selection }),
@@ -220,6 +242,8 @@ export const useUi = create<UiState>((set) => ({
       console.info(`project: cleared ${s.keptCandidates.size} star(s) of the previous opening`);
     }
     return {
+      viewSettled: false,
+      viewChosen: false,
       selection: EMPTY_SELECTION,
       arrangePageId: null,
       arrangeSplitIndex: null,

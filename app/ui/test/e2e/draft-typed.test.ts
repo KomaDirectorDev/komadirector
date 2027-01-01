@@ -7,7 +7,7 @@ import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import type { Browser, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, openUi, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
 
 /** Each test has this long: one that waits for something that never comes fails instead of holding the run. */
 const LIMIT = { timeout: 90_000 };
@@ -104,7 +104,7 @@ for (const name of browserNames) {
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
       await page.route("**/gaps/*/*/prompt", async (route) => {
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         await gate;
         await (lost ? route.abort() : route.fulfill({ response }));
       });
@@ -271,7 +271,7 @@ for (const name of browserNames) {
       try {
         // The core refuses the draft's negative prompt: it is no text.
         await page.route("**/gaps/*/*/prompt", async (route) => {
-          await route.fulfill({ response: await route.fetch({ postData: JSON.stringify({ negative: 1 }) }) });
+          await route.fulfill({ response: await fetchRoute(route, { postData: JSON.stringify({ negative: 1 }) }) });
         });
         const refused = page.waitForResponse((response) =>
           response.status() === 422 && response.request().method() === "PUT" && response.url().endsWith("/prompt"));
@@ -779,7 +779,7 @@ for (const name of browserNames) {
           return;
         }
         if (mode === "abort") {
-          const response = await route.fetch();
+          const response = await fetchRoute(route);
           hit();
           await gate;
           await route.abort();

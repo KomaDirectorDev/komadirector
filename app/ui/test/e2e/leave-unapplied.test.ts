@@ -10,7 +10,7 @@ import path from "node:path";
 import { after, afterEach, before, describe, test as nodeTest } from "node:test";
 import type { Browser, ConsoleMessage, Page } from "playwright-core";
 import { seedFlipbook } from "../../../test/flipbook-fixture.ts";
-import { BROWSERS, type Env, browserNames, openUi, projectSwitch, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, watchProjectSwitch, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, openUi, projectSwitch, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, watchProjectSwitch, writeImages } from "./harness.ts";
 
 interface CloseAnswer { proceed: boolean; unapplied?: string[] }
 type Driver = {
@@ -1211,7 +1211,7 @@ function definePart(name: string, part: number): void {
         await route.continue();
       });
       await page.route(splitsUrl, async (route) => {
-        await route.fetch(); // the core applies the split
+        await fetchRoute(route); // the core applies the split
         await route.abort("connectionreset"); // the browser loses the answer
       }, { times: 1 });
       let firstCutId: string;
@@ -1251,7 +1251,7 @@ function definePart(name: string, part: number): void {
       activeReleasers.push(release);
       await page.route(splitsUrl, async (route) => {
         await gate;
-        await route.fetch(); // the core applies them
+        await fetchRoute(route); // the core applies them
         await route.abort("connectionreset");
       }, { times: 1 });
       try {

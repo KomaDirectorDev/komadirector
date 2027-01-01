@@ -11,6 +11,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { openAssistantDock } from "../../test/assistant-dock.ts";
 import { followingClient } from "../../test/current-opening.ts";
+import { fetchRoute } from "../../test/fetch-route.ts";
 import { unrouteAndWait } from "../../test/route-cleanup.ts";
 import { writeImages } from "./app-driver.ts";
 import { type Launched, launch } from "./launch.ts";
@@ -74,7 +75,7 @@ describe("Offline local core in Electron", () => {
     // Keep 127.0.0.1 reachable while Electron's Chromium context emulates offline.
     await page.route(`${base}/**`, async (route) => {
       try {
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         await route.fulfill({ response });
       } catch {
         await route.abort().catch(() => undefined); // request may already be aborted or page closed

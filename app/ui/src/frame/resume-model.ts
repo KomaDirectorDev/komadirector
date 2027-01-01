@@ -51,6 +51,14 @@ export function restoredGap(saved: ResumeView["gap"], chosen: ResumeView["gap"])
   return saved === null || (saved[0] === chosen?.[0] && saved[1] === chosen[1]) ? chosen : saved;
 }
 
+/**
+ * The gap to choose when the user chose or did something before `saved` arrived: their own, else the remembered one for
+ * the next visit to Fill. With Fill on screen nothing changes: another gap would take a mask or a key offset away.
+ */
+export function gapBesideChoice(saved: ResumeView["gap"], workspace: Workspace, chosen: ResumeView["gap"]): ResumeView["gap"] {
+  return workspace === "fill" ? chosen : (chosen ?? saved);
+}
+
 /** `views` with `folder` first and set to `view`, keeping at most `MAX_PROJECT_VIEWS` projects. */
 export function rememberView(views: ProjectViews, folder: string, view: ResumeView): ProjectViews {
   const next: ProjectViews = { [folder]: view };

@@ -11,7 +11,7 @@ import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page, Request } from "playwright-core";
 import { CLOSE_HELD_LOG } from "../../src/frame/leaving.ts";
 import { PROJECT_VIEWS_KEY, isProjectViews, viewFor } from "../../src/frame/resume-model.ts";
-import { BROWSERS, type Env, browserNames, leavePage, openUi, projectWithCuts, saveOnFailure, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, leavePage, openUi, projectWithCuts, saveOnFailure, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 const coreDir = path.resolve(import.meta.dirname, "../../../../core");
 /** The core's scripted test agent. */
@@ -93,7 +93,7 @@ async function reloadHolding(page: Page, url: RegExp): Promise<{ heard: (...part
   });
   await page.route(url, async (route) => {
     if (route.request().method() === "GET" && ++reads === 1) {
-      const response = await route.fetch();
+      const response = await fetchRoute(route);
       answered = true;
       await released;
       await route.fulfill({ response });
@@ -162,7 +162,7 @@ for (const name of browserNames) {
       await page.route(`${base}/jobs`, async (route) => {
         if (route.request().method() !== "GET" || !holding) return route.continue();
         held.push(route.request());
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         answered += 1;
         await released;
         await route.fulfill({ response });

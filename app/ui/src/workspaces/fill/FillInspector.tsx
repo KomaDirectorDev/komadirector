@@ -166,6 +166,7 @@ export function FillInspector({
       if (event.defaultPrevented || event.repeat || event.isComposing || !event.altKey ||
           event.ctrlKey || event.metaKey || event.shiftKey || event.code !== "KeyA") return;
       event.preventDefault();
+      useUi.getState().settleView(); // the key can be pressed with nothing in the workspace in focus
       setAdvanced((open) => !open);
     };
     window.addEventListener("keydown", toggleAdvanced);
@@ -378,12 +379,23 @@ export function FillInspector({
       }
     }
   };
+  /**
+   * Whether the remembered view can no longer replace this Fill or its gap. Watched from this inspector's start, not
+   * read from the store as it is drawn: opening another project clears and sets it again before the next drawing, so
+   * that shows no change.
+   */
+  const [viewSettled, setViewSettled] = useState(false);
   useEffect(() => {
-    if (!classifier || gapClass || classifyTried.current.has(classifyMarkerOf(pair))) return;
+    const look = () => setViewSettled(useUi.getState().viewSettled);
+    look();
+    return useUi.subscribe(look);
+  }, []);
+  useEffect(() => {
+    if (!viewSettled || !classifier || gapClass || classifyTried.current.has(classifyMarkerOf(pair))) return;
     void classify(pair, true);
     // `classify` is recreated every render; the guard above keeps this to one run per gap.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [classifier, gapClass, pair, projectFolder]);
+  }, [classifier, gapClass, pair, projectFolder, viewSettled]);
 
   const setClass = (value: GapClass | "") => {
     setActionError(null);

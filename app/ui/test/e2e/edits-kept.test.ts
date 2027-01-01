@@ -10,7 +10,7 @@ import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
 import { seedFlipbook } from "../../../test/flipbook-fixture.ts";
-import { BROWSERS, type Env, browserNames, cutOrder, openUi, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, cutOrder, fetchRoute, openUi, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 /** Each test has this long: one that waits for something that never comes fails instead of holding the run. */
 const LIMIT = { timeout: 90_000 };
@@ -735,7 +735,7 @@ for (const name of browserNames) {
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
       await page.route("**/gaps/*/*/intent", async (route) => {
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         await gate;
         await route.fulfill({ response });
       });
@@ -934,7 +934,7 @@ for (const name of browserNames) {
       let hideKey = true;
       await page.route("**/project", async (route) => {
         if (!hideKey || route.request().method() !== "GET") return route.continue();
-        const response = await route.fetch();
+        const response = await fetchRoute(route);
         const body = await response.json() as { project: { keys: { id: string }[] } };
         body.project.keys = body.project.keys.filter((item) => item.id !== key!.id);
         await route.fulfill({ response, json: body });

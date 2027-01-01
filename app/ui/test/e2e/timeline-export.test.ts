@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import type { Page } from "playwright-core";
-import { BROWSERS, browserNames, openUi, projectWithCuts, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, browserNames, fetchRoute, openUi, projectWithCuts, startEnv, unrouteAndWait } from "./harness.ts";
 
 type Driver = { stubSaveDialog(path: string | null): void; readonly revealed: readonly string[]; readonly opened: readonly string[] };
 type MockGlobals = { __komaDirectorMockDriver: Driver };
@@ -31,7 +31,7 @@ for (const name of browserNames) {
           await page.route("**/timeline/model-licences", async (route) => {
           if (route.request().method() !== "GET") return route.continue();
           await route.fulfill({
-            response: await route.fetch(),
+            response: await fetchRoute(route),
             json: [{ pluginId: "generate.restricted-model", model: "Fixture model", licence: {
               status: "declared", name: "Fixture licence", nonCommercial: true,
             } }],

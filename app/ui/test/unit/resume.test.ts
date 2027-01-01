@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_PROJECT_VIEWS, isProjectViews, isReopenLast, rememberView, restoredGap, sameView, viewFor } from "../../src/frame/resume-model.ts";
+import { useUi } from "../../src/state/ui.ts";
+import { isUserAction } from "../../src/frame/userAction.ts";
+import { MAX_PROJECT_VIEWS, gapBesideChoice, isProjectViews, isReopenLast, rememberView, restoredGap, sameView, viewFor } from "../../src/frame/resume-model.ts";
 
 test("reopenLast takes only booleans", () => {
   assert.equal(isReopenLast(true), true);
@@ -67,4 +69,65 @@ test("restoring the gap that is chosen already keeps its array, so it is no new 
   assert.equal(restoredGap(other, chosen), other);
   assert.equal(restoredGap(other, null), other);
   assert.equal(restoredGap(null, null), null);
+});
+
+test("beside an early choice the remembered gap waits for Fill, and never replaces a gap on screen or chosen", () => {
+  const chosen: [string, string] = ["a", "b"];
+  const saved: [string, string] = ["b", "c"];
+  assert.equal(gapBesideChoice(saved, "timeline", null), saved);
+  assert.equal(gapBesideChoice(saved, "arrange", chosen), chosen);
+  assert.equal(gapBesideChoice(saved, "fill", null), null, "Fill shows its first gap already");
+  assert.equal(gapBesideChoice(saved, "fill", chosen), chosen);
+  assert.equal(gapBesideChoice(null, "timeline", null), null);
+});
+
+test("a workspace chosen by the user settles the view until the next opening; one chosen by the app does not", () => {
+  const ui = () => useUi.getState();
+  ui().setWorkspace("arrange", "app");
+  assert.equal(ui().viewSettled, false);
+  ui().setWorkspace("arrange");
+  assert.equal(ui().viewSettled, true, "also the workspace already shown");
+  ui().resetProjectState();
+  assert.equal(ui().viewSettled, false);
+  assert.equal(ui().viewChosen, false);
+  ui().settleView("app");
+  assert.deepEqual([ui().viewSettled, ui().viewChosen], [true, false], "settled without a choice");
+  ui().settleView();
+  assert.equal(ui().viewChosen, true, "the user acts after that");
+  ui().settleView("app");
+  assert.equal(ui().viewChosen, true);
+  ui().resetProjectState();
+});
+
+test("only what has an effect is an action of the user", () => {
+  const on = (control: boolean) => ({ closest: () => (control ? {} : null) });
+  const event = (type: string, change: object = {}) => ({ type, isTrusted: true, defaultPrevented: false, target: on(true), ...change });
+  assert.equal(isUserAction(event("input")), true);
+  assert.equal(isUserAction(event("pointerdown", { pointerType: "mouse" })), true);
+  assert.equal(isUserAction(event("click")), true);
+  assert.equal(isUserAction(event("click", { target: on(false) })), false, "beside every control");
+  assert.equal(isUserAction(event("pointerdown", { target: null })), false);
+  assert.equal(isUserAction(event("keydown")), false, "a modifier, or a key nothing takes");
+  assert.equal(isUserAction(event("keydown", { defaultPrevented: true })), true, "a shortcut the app took");
+  assert.equal(isUserAction(event("focus")), false);
+  for (const type of ["input", "pointerdown", "click"]) assert.equal(isUserAction(event(type, { isTrusted: false })), false, "made by a script");
+});
+
+test("a touch counts at once only where a finger drags; elsewhere the click after it does", (t) => {
+  const touch = (touchAction: string, pointerType = "touch", handle = false) => {
+    const parent = { touchAction, parentElement: null };
+    const target = { touchAction: "auto", parentElement: parent, closest: (selector: string) => (handle || !selector.includes("slider") ? {} : null) };
+    return { type: "pointerdown", isTrusted: true, defaultPrevented: false, pointerType, target };
+  };
+  const before = Object.getOwnPropertyDescriptor(globalThis, "getComputedStyle");
+  Object.defineProperty(globalThis, "getComputedStyle", { configurable: true, value: (element: { touchAction: string }) => element });
+  t.after(() => {
+    if (before) Object.defineProperty(globalThis, "getComputedStyle", before);
+    else Reflect.deleteProperty(globalThis, "getComputedStyle");
+  });
+  assert.equal(isUserAction(touch("auto")), false, "it can be the start of a swipe");
+  assert.equal(isUserAction(touch("auto", "pen")), false);
+  assert.equal(isUserAction(touch("none")), true, "a drag, such as moving a cut");
+  assert.equal(isUserAction(touch("auto", "touch", true)), true, "the handle of a key, or the mask");
+  assert.equal(isUserAction({ ...touch("auto"), type: "click" }), true);
 });
