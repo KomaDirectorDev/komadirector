@@ -572,8 +572,8 @@ def _warn_of_targets_loaded_here(
         for entry, names in ids.items():
             log.warning(
                 "plugin %s: discovery also loads %s, the file or package of its target, in the core, where "
-                "its code can read the credentials the app manages; start the file or folder name with `_` or "
-                "keep it outside the plugins folder, and change `target` in the manifest to match",
+                "its code can read the credentials the app manages; start the file or folder name with `_` "
+                "or keep it outside the plugins folder, and change `target` in the manifest to match",
                 ", ".join(sorted(names)),
                 entry.name,
             )
