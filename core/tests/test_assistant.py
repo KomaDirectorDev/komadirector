@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -1958,6 +1959,39 @@ def test_settings_diff_and_parameters() -> None:
         "limit": {"type": "integer", "default": None, "minimum": 1, "nullable": True},
         "name": {"type": "string", "required": True},
     }
+
+
+WRONG: list[Any] = [5, True, "s", 1.5, [5], [None, "s"], [[]], {"a": 1}, None]
+"""JSON values that are no list of schemas."""
+
+
+@pytest.mark.parametrize("wrong", WRONG, ids=repr)
+@pytest.mark.parametrize("where", ["anyOf", "$defs", "a definition", "$ref"])
+def test_a_malformed_setting_leaves_the_agents_plugin_list_whole(where: str, wrong: Any) -> None:
+    from komadirector.assistant.mcp_server import CoreApi, build_server
+
+    setting: dict[str, Any] = {"type": "integer", "default": 3}
+    schema: dict[str, Any] = {"properties": {"s": setting}}
+    if where in ("anyOf", "$ref"):
+        setting[where] = wrong
+    else:
+        setting["$ref"] = "#/$defs/D"
+        schema["$defs"] = wrong if where == "$defs" else {"D": wrong}
+    good = {"properties": {"n": {"anyOf": [{"type": "string"}, {"type": "null"}]}}}
+
+    def plugin(plugin_id: str, settings: dict[str, Any]) -> dict[str, Any]:
+        return {"id": plugin_id, "role": "generate", "version": "1", "settingsSchema": settings}
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        both = [plugin("generate.odd", schema), plugin("generate.good", good)]
+        return httpx.Response(200, json={"plugins": both})
+
+    server = build_server(CoreApi("http://core", "token", httpx.MockTransport(answer)))
+    result: Any = asyncio.run(server.call_tool("list_plugins", {}))
+    odd, fine = json.loads(result.content[0].text)
+    assert fine["parameters"] == {"n": {"type": "string", "nullable": True}}
+    assert (odd["id"], odd["parameters"]["s"]["type"]) == ("generate.odd", "integer")
+    assert odd["parameters"]["s"]["default"] == 3
 
 
 ONCE = ("allow_once", "reject_once")

@@ -9,7 +9,9 @@ from typing import Annotated, cast
 from fastapi import APIRouter, Body
 from pydantic import JsonValue, ValidationError
 
+from .. import logs
 from .. import plugins as pl
+from ..plugins.contract import ASK_THE_AUTHOR
 from ..plugins.runners import ProcessPlugin
 from ..workflow_journal import WorkflowJournalError
 from .models import (
@@ -34,7 +36,44 @@ log = logging.getLogger(__name__)
 
 
 def _plugin_view(r: pl.Registered, state: CoreState, overrides_base: bool, folder: Path | None) -> PluginView:
-    """The view of one registry entry; `overrides_base` and `folder` were read with the entry."""
+    """The view of one registry entry; `overrides_base` and `folder` were read with the entry.
+
+    A plugin that cannot be shown is reported as unavailable, so it never takes the list of the others
+    with it. The failure is logged with its traceback: it can also be an error of the core.
+    """
+    try:
+        view = _full_view(r, state, overrides_base, folder)
+        problem = pl.schema_problem(view.settings_schema)
+        if problem is None:
+            view.model_dump_json(by_alias=True)  # what cannot be sent fails here, not in the answer
+            return view
+        log.warning("plugin %s cannot be shown: its settings schema %s", r.plugin.id, problem)
+        reason = f"the plugin's settings schema {problem}"
+    except Exception as e:
+        kind = logs.describe_error(e)
+        log.warning("plugin %s cannot be shown (%s)", r.plugin.id, kind, exc_info=True)
+        reason = f"the plugin's settings schema or description cannot be shown ({kind})"
+    return PluginView(
+        id=r.plugin.id,
+        version="unknown",
+        role=pl.Role(r.plugin.role),
+        capabilities=[],
+        source=r.source,
+        origin=r.origin,
+        settings_schema={"type": "object", "properties": {}},
+        default_settings=None,
+        runner=pl.runner_of(r.plugin),
+        resource=pl.DEFAULT_RESOURCE,
+        loaded=None,
+        unavailable_reason=f"{reason}; {ASK_THE_AUTHOR}",
+        motion_limits=None,
+        model_licence=pl.ModelLicence(status="unknown"),
+        overrides_base=overrides_base,
+    )
+
+
+def _full_view(r: pl.Registered, state: CoreState, overrides_base: bool, folder: Path | None) -> PluginView:
+    """Everything a plugin says of itself, as the API shows it; raises when some of it cannot be read."""
     editable = pl.is_workflow_editable(r.plugin)
     is_project = r.source is pl.Source.PROJECT
     project_trusted: bool | None = None

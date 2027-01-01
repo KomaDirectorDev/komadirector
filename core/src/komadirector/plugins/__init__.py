@@ -72,6 +72,7 @@ from .contract import (
     model_licence,
     motion_limits,
     render_problems,
+    schema_problem,
 )
 from .describe import (
     PluginFacts,
@@ -87,6 +88,7 @@ from .registry import (
     ENTRY_POINT_GROUP,
     PROJECT_ENTRY_POINT_GROUP,
     LoadProblem,
+    PluginIdentity,
     PluginRegistry,
     ProjectPluginLoader,
     Published,
@@ -96,6 +98,7 @@ from .registry import (
     StagedProject,
     close_entries,
     discover,
+    plugin_identity,
 )
 from .runners import (
     IN_PROCESS,
@@ -206,6 +209,7 @@ __all__ = [
     "PluginChangedError",
     "PluginContractError",
     "PluginFacts",
+    "PluginIdentity",
     "PluginRegistry",
     "PluginUnavailableError",
     "PreprocessInput",
@@ -254,11 +258,13 @@ __all__ = [
     "load_render_timeline",
     "model_licence",
     "motion_limits",
+    "plugin_identity",
     "render_problems",
     "require_local",
     "run_plugin",
     "runner_of",
     "schema_names_secret",
+    "schema_problem",
     "schema_requires_external",
     "settings_schema",
     "supports_conditional_write",

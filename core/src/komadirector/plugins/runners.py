@@ -55,8 +55,10 @@ from .. import logs
 from ..fileio import replace_file
 from . import wire
 from .contract import (
+    ASK_THE_AUTHOR,
     DEFAULT_RESOURCE,
     ID_PATTERN,
+    NO_SETTINGS_HINT,
     USES_SEED_DEFAULT,
     Cancelled,
     EnvVarName,
@@ -68,6 +70,7 @@ from .contract import (
     Progress,
     Result,
     Role,
+    schema_problem,
 )
 from .describe import PluginFacts, described_facts, settings_schema, warn_unknown_schema_extensions
 from .workflow import (
@@ -323,12 +326,11 @@ class ExternalSettings(BaseModel):
 
 
 def settings_model(plugin_id: str, schema: dict[str, Any]) -> type[ExternalSettings]:
+    """The settings model of a plugin elsewhere, from a schema `_settings_form` found usable."""
     properties = schema.get("properties") or {}
     required = set(schema.get("required") or [])
     fields: dict[str, Any] = {}
     for name, prop in properties.items():
-        if not name.isidentifier() or name.startswith("_"):
-            raise ValueError(f"{plugin_id}: setting name {name!r} is not usable")
         if name in required or "default" not in prop:
             fields[name] = (JsonValue, ...)
         else:
@@ -341,6 +343,26 @@ def settings_model(plugin_id: str, schema: dict[str, Any]) -> type[ExternalSetti
 
 
 # ------------------------------------------------------------------ the shared proxy
+
+
+def _settings_form(plugin_id: str, desc: dict[str, Any]) -> tuple[type[ExternalSettings] | None, str]:
+    """The settings model for a plugin's description, or None and what is wrong, quoting nothing of it."""
+    if "settingsSchema" not in desc:
+        return None, f"description has no settingsSchema ({NO_SETTINGS_HINT})"
+    schema = desc["settingsSchema"]
+    if (problem := schema_problem(schema)) is not None:
+        return None, f"settings schema {problem}"
+    if any(not name.isidentifier() or name.startswith("_") for name in schema.get("properties", {})):
+        return (
+            None,
+            "settings schema has a setting name that is not a letter followed by letters, digits and _",
+        )
+    try:
+        return settings_model(plugin_id, schema), ""
+    except Exception as e:  # a name pydantic keeps for itself, for example
+        kind = logs.describe_error(e)
+        log.warning("plugin %s: no form can be made of its settings schema (%s)", plugin_id, kind)
+        return None, f"settings schema cannot be turned into a form ({kind})"
 
 
 class ExternalPlugin:
@@ -507,11 +529,16 @@ class ExternalPlugin:
                 reason = f"the plugin offers no wire version this core speaks (core speaks {expected})"
                 self.unavailable_reason = reason
                 raise PluginUnavailableError(reason)
-            self._wire_version = negotiated
             raw_schema = desc.get("settingsSchema")
+            model, problem = _settings_form(self.id, desc)
+            if model is None:
+                reason = f"the plugin's {problem}; {ASK_THE_AUTHOR}"
+                self.unavailable_reason = reason
+                log.warning("plugin %s cannot be used: its %s", self.id, problem)
+                raise PluginUnavailableError(reason)
+            self._wire_version = negotiated
             self._raw_settings_schema = raw_schema
-            schema_for_model = raw_schema if isinstance(raw_schema, dict) else {}
-            self._settings_model = settings_model(self.id, schema_for_model)
+            self._settings_model = model
             self._description = desc
             self._outdated = False
             self.unavailable_reason = None
@@ -777,7 +804,7 @@ class ProcessPlugin(ExternalPlugin):
         for raw in proc.stdout:
             try:
                 message = json.loads(raw.decode("utf-8"))
-            except ValueError:
+            except (ValueError, RecursionError):  # RecursionError: JSON nested too deep to read
                 # Never the line itself: a fragment of it could hold part of a credential that
                 # redaction no longer recognises. Its length is enough to say what happened.
                 tail.append(f"(a line of {len(raw)} bytes that is not protocol JSON)")
@@ -1493,7 +1520,10 @@ class RemotePlugin(ExternalPlugin):
             raise PluginUnavailableError(f"cannot reach {self.url}: {e or type(e).__name__}") from None
         finally:
             self._release()
-        return json.loads(buf.decode("utf-8"))
+        try:
+            return json.loads(buf.decode("utf-8"))
+        except RecursionError:
+            raise RuntimeError("remote plugin response is nested too deep to read") from None
 
     def _call(
         self,

@@ -174,6 +174,7 @@ def _reconcile(state: CoreState, plugin: object, pack_id: str, folder: Path | No
         )
     if committed:
         log.info("earlier workflow %s of %s resolved as committed", entry.action, pack)
+        state.count_pack_write(pack_id)  # maybe only after an approval given since its outcome was lost
     else:
         log.info("earlier workflow %s of %s resolved as not applied", entry.action, pack)
     try:

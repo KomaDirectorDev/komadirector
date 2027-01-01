@@ -8,7 +8,8 @@ The UI only selects a mode; the core decides here, for every change tool call, b
   elsewhere on the computer into the project) still ask.
 - ``plan``: read only. Change tools are refused, and the agent is told to answer with a plan; the user
   approves the plan by switching to another mode.
-- ``auto``: every app tool goes through.
+- ``auto``: every app tool goes through, except a workflow edit that is not safe without a card
+  (``WORKFLOW_TOOLS``) and a job on a plugin that may reach outside (below).
 
 In every mode a job on a plugin that may reach outside the computer (a remote runner, a pool that is not
 local, a setting that names a secret, a manifest that lists a credential in `secretEnv`, a plugin that says
@@ -78,8 +79,8 @@ for them: the agent picks the paths, and the user sees each file before it comes
 
 WORKFLOW_TOOLS = frozenset({"apply_workflow_edit", "create_workflow_pack", "revert_workflow_pack"})
 """Change tools that edit, create or revert workflow packs. Refused in plan mode; asked in manual
-and accept_edits; in auto mode allowed only when the edit uses built-in nodes only and adds no
-unknown-licence model."""
+and accept_edits; in auto mode, and under Always allow, allowed only when the edit uses built-in nodes
+only, adds no unknown-licence model and does not change the pack of a remote plugin. A revert always asks."""
 
 LOCAL_RESOURCES = frozenset({"cpu", "gpu", "render"})
 """Job pools that run on this computer. Anything else ("remote", "agent", a pool a plugin names) counts
@@ -100,10 +101,12 @@ def decide(
     *,
     workflow_auto_safe: bool = False,
 ) -> Decision:
-    """What happens to one change tool call. `external`: a job on a plugin that may reach outside;
-    `always`: the user chose "Always allow" for this tool earlier in the session;
-    `workflow_auto_safe`: for `WORKFLOW_TOOLS`, True only when every node is built-in and no
-    unknown-licence model is added."""
+    """What happens to one change tool call.
+
+    `external`: a job on a plugin that may reach outside; `always`: the user chose "Always allow" for this
+    tool earlier in the session; `workflow_auto_safe`: for `WORKFLOW_TOOLS`, True only when every node is
+    built-in, no unknown-licence model is added and no pack of a remote plugin is changed.
+    """
     if mode == "plan":
         return "refuse"
     if external:

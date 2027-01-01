@@ -28,9 +28,10 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 from .contract import Plugin, PluginContractError, Role, check_plugin
-from .describe import settings_schema, warn_unknown_schema_extensions
+from .describe import settings_schema, unknown_schema_extensions, warn_unknown_schema_extensions
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +59,54 @@ class Registered:
     source: Source
     origin: str
     """Where it came from: a factory name, `dist:entry-point`, or a file path."""
+
+
+@dataclass(frozen=True)
+class PluginIdentity:
+    """Which plugin an id stands for, by value: a reload makes new objects of the same plugins.
+
+    An approval of the assistant is good only for the plugin it was given for (`plugin_identity`).
+    """
+
+    source: Source
+    origin: str
+    version: str | None
+    """None for a process or remote plugin: it is described again when its process was started again,
+    which ends no approval. Whether such a job may still run is decided by `PluginFacts`."""
+    workflow_hash: str | None = None
+    """For a workflow pack in this process: the graph it runs; an edit does not change its version."""
+    mapping_hash: str | None = None
+    edits: int = 0
+    """For a process or remote plugin: how often the core has written its workflow pack, or may have. The
+    core cannot see the pack a job there will run, only its own writes, not those of somebody else."""
+
+
+def plugin_identity(entry: Registered, edits: int = 0) -> PluginIdentity:
+    """Return which plugin a registry entry is, for comparison with a later one of the same id.
+
+    Args:
+        entry: The registry entry.
+        edits: How often the core has written the pack of this id (`CoreState.plugin_identity` knows it).
+
+    Returns:
+        Its source, origin and version, and the hashes of a workflow pack in this process (None when the
+        pack cannot be read). For a process or remote plugin: source, origin and `edits`.
+    """
+    from .runners import ExternalPlugin  # imported here so plugin processes stay light
+    from .workflow import is_workflow_editable
+
+    plugin: Any = entry.plugin
+    if isinstance(plugin, ExternalPlugin):
+        return PluginIdentity(entry.source, entry.origin, None, edits=edits)
+    if not is_workflow_editable(plugin):
+        return PluginIdentity(entry.source, entry.origin, plugin.version)
+    try:
+        pack = plugin.read_workflow_pack(None)  # the pack the plugin holds, not the file it came from
+        hashes = (pack.workflow_hash, pack.mapping_hash)
+    except Exception as e:  # its jobs may still run; it only differs from the time it could be read
+        log.warning("plugin %s: its workflow pack cannot be read (%s)", plugin.id, type(e).__name__)
+        hashes = (None, None)
+    return PluginIdentity(entry.source, entry.origin, plugin.version, *hashes)
 
 
 @dataclass(frozen=True)
@@ -107,6 +156,8 @@ class Published:
 
 @dataclass
 class PluginRegistry:
+    """The plugins the core knows, by id, those of the open project before the others."""
+
     _plugins: dict[str, Registered] = field(default_factory=dict)
     _base_problems: list[LoadProblem] = field(default_factory=list, repr=False)
     _project_plugins: dict[str, Registered] = field(default_factory=dict, init=False, repr=False)
@@ -116,6 +167,8 @@ class PluginRegistry:
         default_factory=list, init=False, repr=False
     )
     _use_project_entry_points: bool = field(default=False, init=False, repr=False)
+    _hints_seen: set[tuple[str, tuple[str, ...]]] = field(default_factory=set, init=False, repr=False)
+    """The plugin ids and unknown schema hints that were looked at (`_warn_of_hints`)."""
     _lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False, compare=False)
 
     # -------------------------------------------------------------- queries
@@ -184,8 +237,29 @@ class PluginRegistry:
                 )
                 return
             self._plugins[plugin.id] = Registered(plugin, source, origin)
-            if getattr(plugin, "runner", None) is None:
-                warn_unknown_schema_extensions(plugin.id, settings_schema(plugin))
+            self._warn_of_hints(plugin)
+
+    def _warn_of_hints(self, plugin: Plugin) -> None:
+        """Log the unknown schema hints of a plugin object in this process, once for each set of them.
+
+        Project plugins are made anew at every reload. A process or remote plugin warns itself, each time
+        it is described.
+        """
+        from .runners import ExternalPlugin  # imported here so plugin processes stay light
+
+        if isinstance(plugin, ExternalPlugin):
+            return
+        try:
+            schema = settings_schema(plugin)
+            hints = (plugin.id, unknown_schema_extensions(schema))
+        except Exception as e:  # its schema could be made a moment ago (`check_plugin`)
+            log.warning("plugin %s: its settings schema cannot be read (%s)", plugin.id, type(e).__name__)
+            return
+        with self._lock:
+            if hints in self._hints_seen:
+                return
+            self._hints_seen.add(hints)
+        warn_unknown_schema_extensions(plugin.id, schema)
 
     def add_provided(self, provided: object, source: Source, origin: str) -> None:
         """Register whatever a source provides (see module docstring)."""
@@ -319,8 +393,6 @@ class PluginRegistry:
                         )
                         continue
                     new_plugins[plugin.id] = Registered(plugin, Source.PROJECT, origin)
-                    if getattr(plugin, "runner", None) is None:
-                        warn_unknown_schema_extensions(plugin.id, settings_schema(plugin))
 
         for origin, loader in loaders:
             try:
@@ -375,6 +447,8 @@ class PluginRegistry:
                 or old_plugins[pid].plugin is not new_plugins[pid].plugin
             )
         )
+        for r in new_plugins.values():
+            self._warn_of_hints(r.plugin)
         if changed_ids or new_problems:
             log.info("project plugins loaded: %s", ", ".join(sorted(new_plugins)) or "none")
         for problem in new_problems:
@@ -421,6 +495,7 @@ class PluginRegistry:
         plugin = check_plugin(obj)
         with self._lock:
             self._project_plugins[plugin.id] = Registered(plugin, Source.PROJECT, origin)
+        self._warn_of_hints(plugin)
         return plugin
 
     def unregister_project_plugin(self, plugin_id: str) -> bool:

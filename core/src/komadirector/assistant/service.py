@@ -229,6 +229,9 @@ class Grant:
     """For a job without that consent (let through by a mode or an Always allow, or allowed on a card that
     did not say external): the facts for which its plugin counted as local. The job runs only while they
     are still true (`CoreState.job_limit`)."""
+    plugin: pl.PluginIdentity | None = None
+    """For a job: the plugin its approval was given for. Another one under the same id, or an edited
+    workflow pack, does not run with it (`CoreState.check_job_plugin`)."""
 
 
 class Authorization(Enum):
@@ -1032,6 +1035,8 @@ class AssistantThread:
     all of them (`_write_record`)."""
 
 
+_Described = tuple[str, WorkflowApprovalView | None, pl.PluginIdentity | None]
+"""What an approval is given for: the card's words, a workflow edit's summary, and the plugin of a job."""
 _STALE = object()
 """`request_grant`'s issuance found a mode chosen since the automatic decision: decide again."""
 _OUTDATED = object()
@@ -1241,9 +1246,13 @@ class AssistantService:
         """The facts for which a plugin's jobs stay on this computer (`permissions.local_facts`), None when
         they may reach outside or use a key; set by the API. Unknown plugins count as outside, so no mode
         lets their jobs run unasked."""
+        self.plugin_identity: Callable[[str], pl.PluginIdentity | None] = lambda plugin_id: None
+        """Which plugin an id stands for now (`plugins.plugin_identity`), None for an unknown one; set by
+        the API. A card is good only for the plugin that was there when it was shown."""
         self.workflow_auto_safe: Callable[[str, Mapping[str, Any]], bool] = lambda tool, args: False
-        """Whether a staged workflow edit uses only built-in nodes and adds no unknown-licence model;
-        set by the API from the staged proposal, never trusted from the agent."""
+        """Whether a staged workflow edit uses only built-in nodes, adds no unknown-licence model and does
+        not change the pack of a remote plugin (a job in the queue would run the edited one);
+        set by the API from the staged proposal and the registry, never trusted from the agent."""
         self.workflow_approval_info: Callable[[str, Mapping[str, Any]], WorkflowApprovalView | None] = (
             lambda tool, args: None
         )
@@ -1631,7 +1640,8 @@ class AssistantService:
         anyone is asked (`approval_rules.py`). The user sees all of `args` (never cut short)
         beside the core's words for the change, and the grant is good for exactly that tool call
         (`grants.py`), whichever way it was allowed. What the call replaces is read as the grant is issued,
-        together with the words: a grant is never issued for words the user did not see. The user's own
+        together with the words: a grant is never issued for words the user did not see, nor for a job on
+        a plugin that was replaced or edited since they were shown. The user's own
         answer issues it (`ToolCard`, `decide`); `issue` is for what a mode or an Always allow settles.
         """
         if steps_of(tool) is None:
@@ -1663,10 +1673,11 @@ class AssistantService:
         local: pl.PluginFacts | None = None
         covers = RULES[tool].covers
 
-        def describe() -> tuple[str, WorkflowApprovalView | None]:
-            """What the card says of the change, from what the core knows now."""
+        def describe() -> _Described:
+            """What the card says of the change, from what the core knows now, and the plugin of a job."""
             shown = self.workflow_approval_info(tool, args) if tool in WORKFLOW_TOOLS else None
-            return RULES[tool].words(args, self.approval_world()), shown
+            target = self.plugin_identity(plugin) if plugin is not None else None
+            return RULES[tool].words(args, self.approval_world()), shown, target
 
         while True:
             try:
@@ -1675,7 +1686,7 @@ class AssistantService:
             except ValueError as e:
                 log.warning("assistant approval of %s refused: its target is not there", tool)
                 raise AssistantError(f"no approval for {tool}: {e}") from None
-            writes, workflow_approval = described
+            writes, workflow_approval, target = described
             with self._lock:
                 mode = self._mode
                 revision = self._mode_revision
@@ -1714,8 +1725,9 @@ class AssistantService:
                 revision: int = revision,
                 automatic: bool = automatic,
                 always_allowed: bool = always_allowed,
-                described: tuple[str, WorkflowApprovalView | None] = described,
+                described: _Described = described,
                 local: pl.PluginFacts | None = local,
+                target: pl.PluginIdentity | None = target,
             ) -> object:
                 # Read before the lock (a remote plugin may be asked): nothing else changes the project
                 # while this holds the opening's slot.
@@ -1755,6 +1767,7 @@ class AssistantService:
                         # A job is external only when the card the user allowed said so.
                         external_consent=plugin is not None and local is None,
                         local_only=local,
+                        plugin=target,
                     )
                     return grant_id
 

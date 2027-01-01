@@ -647,6 +647,7 @@ def generate_grant(state: CoreState, after: str, before: str) -> tuple[str, Gran
         service._token = AGENT_TOKEN
         grant = Grant(time.monotonic() + 60, "generate_candidates", "{}", "", args, opening=service._opening)
         grant.local_only = service.plugin_local(Instant.id)
+        grant.plugin = service.plugin_identity(Instant.id)
         grant_id = secrets.token_hex(4)
         service._grants[grant_id] = grant
     return grant_id, grant, args
@@ -2107,6 +2108,7 @@ class Draft:
             Grant(time.monotonic() + 60, "draft_gap_prompt", "{}", "", args, opening=self.service._opening),
         )
         self.grant.local_only = self.service.plugin_local(Drafter.id)
+        self.grant.plugin = self.service.plugin_identity(Drafter.id)
         self.service._grants[self.id] = issued(self.service, self.grant)
         r = self.send("POST", "/jobs", prompt_job(args))
         assert r.status_code == 200, r.text

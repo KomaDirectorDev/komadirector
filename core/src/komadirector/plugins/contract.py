@@ -20,15 +20,18 @@ as `Result.failure(...)` and never fall back silently; take secrets as an enviro
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, JsonValue, field_validator, model_validator
 from pydantic.alias_generators import to_camel
+
+log = logging.getLogger(__name__)
 
 CONTRACT_VERSION = "2"
 """History: 1 = initial; 2 = author's intent and key timing on prompt, generate, motion and evaluate
@@ -846,6 +849,63 @@ def motion_limits(plugin: object) -> MotionLimits | None:
     return limits if isinstance(limits, MotionLimits) else None
 
 
+ASK_THE_AUTHOR = "the plugin's author has to correct this"
+"""Who has to act when the core cannot use what a plugin says of itself."""
+
+MAX_SCHEMA_DEPTH = 64
+"""How many levels of objects and lists a settings schema may have. The API cannot send one of about 97."""
+MAX_SCHEMA_CONTAINERS = 10_000
+"""How many objects and lists a settings schema may hold, counted as they are written out as JSON."""
+
+NO_SETTINGS_HINT = 'a plugin without settings sends {"type": "object", "properties": {}}'
+
+
+def schema_problem(schema: object) -> str | None:
+    """Say why the core cannot use a settings schema, in words that quote nothing of it.
+
+    Args:
+        schema: What a plugin gave as its settings JSON Schema.
+
+    Returns:
+        The rest of a sentence that starts with "the settings schema", or None when it can be used.
+    """
+    if not isinstance(schema, dict):
+        return f"is not a JSON object ({NO_SETTINGS_HINT})"
+    properties = schema.get("properties", {})
+    if not isinstance(properties, dict) or not all(isinstance(p, dict) for p in properties.values()):
+        return 'has "properties" that are not an object with a schema for each setting'
+    required = schema.get("required", [])
+    if not isinstance(required, (list, tuple)) or not all(isinstance(name, str) for name in required):
+        return 'has a "required" that is not a list of setting names'
+    count = 0
+    stack: list[tuple[object, int]] = [(schema, 1)]
+    while stack:
+        value, depth = stack.pop()
+        if isinstance(value, dict):
+            inner: Iterable[object] = value.values()
+        elif isinstance(value, (list, tuple)):
+            inner = value
+        else:
+            continue
+        count += 1
+        if depth > MAX_SCHEMA_DEPTH:
+            return f"is nested more than {MAX_SCHEMA_DEPTH} levels deep"
+        if count > MAX_SCHEMA_CONTAINERS:
+            return f"has more than {MAX_SCHEMA_CONTAINERS:,} objects and lists"
+        stack.extend((v, depth + 1) for v in inner if isinstance(v, (dict, list, tuple)))
+    return None
+
+
+def _log_text(plugin_id: str, error: Exception) -> None:
+    """Log the text of a plugin's exception for diagnostic mode; the plugin's code makes it and may fail."""
+    try:
+        text = str(error)
+    except Exception as e:
+        log.warning("plugin %s: the text of its error cannot be read (%s)", plugin_id, type(e).__name__)
+        return
+    log.warning("plugin %s: %s", plugin_id, text, extra={"raw": True})
+
+
 def check_plugin(obj: object) -> Plugin:
     """Return `obj` as a Plugin, or raise PluginContractError saying what is wrong."""
     missing = [a for a in ("id", "version", "role", "capabilities", "settings_schema") if not hasattr(obj, a)]
@@ -884,7 +944,14 @@ def check_plugin(obj: object) -> Plugin:
         if not isinstance(limits, MotionLimits):
             raise PluginContractError(f"{p.id}: motion_limits must be a MotionLimits")
     try:
-        p.settings_schema.model_json_schema()
+        schema = p.settings_schema.model_json_schema()
     except Exception as e:
-        raise PluginContractError(f"{p.id}: settings_schema cannot be exported as JSON Schema: {e}") from None
+        kind = type(e).__name__
+        log.warning("plugin %s: its settings schema cannot be exported (%s)", p.id, kind)
+        _log_text(p.id, e)
+        raise PluginContractError(
+            f"{p.id}: settings_schema cannot be exported as JSON Schema ({kind}); {ASK_THE_AUTHOR}"
+        ) from None
+    if (problem := schema_problem(schema)) is not None:
+        raise PluginContractError(f"{p.id}: the settings schema {problem}; {ASK_THE_AUTHOR}")
     return p
