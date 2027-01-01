@@ -331,6 +331,13 @@ def _plugin_info(p: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+CONFIRM_FIRST = (
+    "The pack does not run yet: the user has to confirm it in the app first. Tell the user so, "
+    "and do not start a job on it before they did."
+)
+"""Added to the answer of a tool that wrote a workflow pack which is not confirmed on this machine."""
+
+
 def _denied(tool: str, reason: str | None = None) -> str:
     """The tool result for a change that got no grant, by the core's reason (none: the user said no)."""
     if reason == "no_project":
@@ -425,6 +432,18 @@ def build_server(api: CoreApi) -> MCPServer:
                 raise
             return False
         return "intent" in plugin["capabilities"]
+
+    async def confirmation(pack_id: str) -> str | None:
+        """`CONFIRM_FIRST` when the written pack is not confirmed on this machine, else None.
+
+        The pack is written by now, so a pack that cannot be read is no error: the note in the record
+        says what the write left open.
+        """
+        try:
+            plugin = await api.request("GET", f"/plugins/{quote(pack_id, safe='')}")
+        except ToolError:
+            return None
+        return CONFIRM_FIRST if plugin.get("projectTrusted") is False else None
 
     async def full_run(run_id: str | None) -> dict[str, Any] | None:
         if run_id is None:
@@ -931,7 +950,8 @@ def build_server(api: CoreApi) -> MCPServer:
         description=(
             "Apply a previously validated and staged workflow edit as a project-local revision. "
             "Requires the proposal_id, workflow_hash and mapping_hash returned by validate_workflow_edit. "
-            "Waits for the user's approval and records before/after hashes and revision."
+            "Waits for the user's approval and records before/after hashes and revision. When the answer "
+            "has a confirmation text, the user has to confirm the pack in the app before it runs."
         )
     )
     async def apply_workflow_edit(
@@ -968,6 +988,7 @@ def build_server(api: CoreApi) -> MCPServer:
                 "beforeMappingHash": record.get("beforeMappingHash"),
                 "afterMappingHash": record.get("afterMappingHash"),
                 "diff": record.get("workflowDiff", []),
+                "confirmation": await confirmation(written["pluginId"]),
             },
             ensure_ascii=False,
         )
@@ -975,7 +996,8 @@ def build_server(api: CoreApi) -> MCPServer:
     @server.tool(
         description=(
             "Create a new project-local workflow pack from a previously validated and staged proposal "
-            "(validated with new_pack=true). Waits for the user's approval."
+            "(validated with new_pack=true). Waits for the user's approval. When the answer has a "
+            "confirmation text, the user has to confirm the pack in the app before it runs."
         )
     )
     async def create_workflow_pack(
@@ -1017,6 +1039,7 @@ def build_server(api: CoreApi) -> MCPServer:
                 "afterWorkflowHash": record.get("afterWorkflowHash"),
                 "afterMappingHash": record.get("afterMappingHash"),
                 "diff": record.get("workflowDiff", []),
+                "confirmation": await confirmation(written["pluginId"]),
             },
             ensure_ascii=False,
         )
@@ -1052,6 +1075,7 @@ def build_server(api: CoreApi) -> MCPServer:
                 "beforeWorkflowHash": record.get("beforeWorkflowHash"),
                 "afterWorkflowHash": record.get("afterWorkflowHash"),
                 "diff": record.get("workflowDiff", []),
+                "confirmation": await confirmation(written["pluginId"]),
             },
             ensure_ascii=False,
         )

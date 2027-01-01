@@ -14262,6 +14262,14 @@
             "type": "string",
             "title": "Summary",
             "default": ""
+          },
+          "contents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Contents",
+            "description": "Everything in the pack as plain-language lines, for the user who confirms it"
           }
         },
         "additionalProperties": false,
@@ -14277,7 +14285,8 @@
           "nodeCount",
           "models",
           "modelLicence",
-          "summary"
+          "summary",
+          "contents"
         ],
         "title": "WorkflowSafetyReport",
         "description": "Pre-run safety check of a workflow pack (blocked nodes refused, custom nodes warned)."

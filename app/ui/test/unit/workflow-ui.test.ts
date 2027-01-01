@@ -8,7 +8,7 @@ import {
   workflowRawDiffJson,
   workflowValidationStatus,
 } from "../../src/assistant/workflow-approval.ts";
-import { canConfirmTrust, shortHash, trustSafetyStatus } from "../../src/plugins/trust-model.ts";
+import { canConfirmTrust, samePack, shortHash, trustSafetyStatus } from "../../src/plugins/trust-model.ts";
 import {
   revertTargets,
   settingsSchemaSignature,
@@ -227,6 +227,13 @@ describe("fill workflow-model helpers", () => {
 });
 
 describe("trust-model helpers", () => {
+  test("samePack compares both hashes", () => {
+    const pack = { workflowHash: "w", mappingHash: "m" };
+    assert.equal(samePack(pack, { ...pack }), true);
+    assert.equal(samePack(pack, { ...pack, workflowHash: "other" }), false);
+    assert.equal(samePack(pack, { ...pack, mappingHash: "other" }), false);
+  });
+
   test("shortHash truncates long hashes and keeps short ones", () => {
     assert.equal(shortHash("0123456789abcdef"), "0123456789ab");
     assert.equal(shortHash("short"), "short");
@@ -269,6 +276,7 @@ describe("trust-model helpers", () => {
           models: [],
           modelLicence: { status: "unknown", name: null, url: null, nonCommercial: null, noServiceUse: null, attributionRequired: null, notes: "" },
           summary: "2 nodes",
+          contents: [],
         },
       }),
       true,
@@ -288,6 +296,7 @@ describe("trust-model helpers", () => {
           models: [],
           modelLicence: { status: "unknown", name: null, url: null, nonCommercial: null, noServiceUse: null, attributionRequired: null, notes: "" },
           summary: "2 nodes",
+          contents: [],
         },
       }),
       false,
@@ -307,6 +316,7 @@ describe("trust-model helpers", () => {
           models: [],
           modelLicence: { status: "unknown", name: null, url: null, nonCommercial: null, noServiceUse: null, attributionRequired: null, notes: "" },
           summary: "2 nodes",
+          contents: [],
         },
       }),
       false,

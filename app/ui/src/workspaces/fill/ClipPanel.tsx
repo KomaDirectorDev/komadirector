@@ -1,12 +1,12 @@
-import { CoreError, type Schema } from "@komadirector/core-client";
+import type { Schema } from "@komadirector/core-client";
 import { useMemo, useState } from "react";
 import { useCoreClient } from "../../core/CoreContext.tsx";
 import { useGapActions, usePlugins, useValidatePluginSettings, useOpeningNow, useShownOpening } from "../../core/queries.ts";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
 import type { Plugin } from "../../plugins/model.ts";
 import { normalizeSettingsSchema, pruneHiddenValues, type SettingsIssue } from "../../plugins/settingsSchema.ts";
+import { useTrustQuestion } from "../../plugins/useTrustQuestion.ts";
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
-import { useUi } from "../../state/ui.ts";
 import {
   type ClipFit, type GapClip, type GapPair, type ProjectView, clampFrames, defaultClipFrames, describeClip, describeMotionLimits,
   fittedClipSize, gapClips, gapTag, gapUpscales, isVideoFile, preferredPlugin,
@@ -39,7 +39,7 @@ export function ClipPanel({ pair, project }: { pair: GapPair; project: ProjectVi
   const opening = useShownOpening();
   const openingNow = useOpeningNow();
   const validateSettings = useValidatePluginSettings();
-  const openTrustDialog = useUi((s) => s.openTrustDialog);
+  const trust = useTrustQuestion();
   const motionPlugins = useMemo(
     () => (pluginsQuery.data?.plugins ?? []).filter((p) => p.role === "motion"),
     [pluginsQuery.data],
@@ -96,9 +96,7 @@ export function ClipPanel({ pair, project }: { pair: GapPair; project: ProjectVi
       });
     } catch (err) {
       if (openingNow() !== opening) return;
-      if (err instanceof CoreError && err.type === "ProjectPluginUntrustedError") {
-        openTrustDialog(plugin.id);
-      }
+      trust.ask(err, plugin.id);
       setError(err instanceof Error ? err.message : String(err));
     }
   };
@@ -119,7 +117,7 @@ export function ClipPanel({ pair, project }: { pair: GapPair; project: ProjectVi
         <span className="label">Clip</span>
         {current ? <span className="pill ok" data-testid="gap-clip">Filled with a clip</span> : null}
       </div>
-      {error ? <p className="error banner" data-testid="clip-error">{error}</p> : null}
+      {error && !trust.answered(error) ? <p className="error banner" data-testid="clip-error">{error}</p> : null}
       {current ? (
         <div className="clip-current">
           <ClipPlayer path={current.path} label="Clip filling this gap" />

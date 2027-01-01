@@ -1095,6 +1095,21 @@ class CoreState:
         """
         self._release_grant(request_scope.get())
 
+    def seen_by_user(self) -> bool:
+        """Whether the user made the current request in the app, or allowed this very call on its card.
+
+        A grant the core issued without a card (a permission mode, an earlier Always allow) is not
+        seen, so a workflow pack written with it is not trusted. Taken only from the request's
+        authorization and the core's own grant, never from a field of the request. Without either
+        (no scope, an assistant request without a grant): False.
+        """
+        scope = request_scope.get()
+        if scope is None:
+            return False
+        if scope.grant is None:
+            return not scope.assistant
+        return scope.grant.grant.on_card
+
     def job_limit(self) -> PluginFacts | None:
         """The facts a job of the current request is held to; None when it has no such limit.
 

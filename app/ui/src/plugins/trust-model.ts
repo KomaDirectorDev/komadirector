@@ -18,6 +18,14 @@ export function trustSafetyStatus(
   return "builtin";
 }
 
+/** Whether two views are of exactly the same pack: what the user saw of one holds for the other. */
+export function samePack(
+  a: Pick<ProjectPluginTrustView, "workflowHash" | "mappingHash">,
+  b: Pick<ProjectPluginTrustView, "workflowHash" | "mappingHash">,
+): boolean {
+  return a.workflowHash === b.workflowHash && a.mappingHash === b.mappingHash;
+}
+
 export function canConfirmTrust(view: Pick<ProjectPluginTrustView, "trusted" | "safety">): boolean {
   return !view.trusted && view.safety.ok;
 }

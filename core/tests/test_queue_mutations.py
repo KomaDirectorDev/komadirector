@@ -47,6 +47,8 @@ class Mutation:
 
 WQ = "tests/test_workflow_queue.py"
 AQ = "tests/test_assistant_queue.py"
+PC = "tests/test_pack_confirmation.py"
+RC = "tests/test_run_confirmation.py"
 
 
 MUTATIONS = [
@@ -449,6 +451,71 @@ MUTATIONS = [
         "    if pl.runner_of(plugin) == pl.REMOTE:",
         "either_marker_of_a_remote_store",
         test_file=WQ,
+    ),
+    Mutation(
+        "an edit confirms no received pack",
+        "api/workflow_routes.py",
+        "    if entry.source is not pl.Source.PROJECT:\n        return True",
+        "    if True:\n        return True",
+        "does_not_confirm_a_received_pack or over_a_built_in_one",
+        test_file=PC,
+    ),
+    Mutation(
+        "the pack before the edit is judged, not the one after it",
+        "api/workflow_routes.py",
+        "_base_confirmed(state, plugin, plugin_id, proposal.base)",
+        "_base_confirmed(state, plugin, plugin_id, pl.WorkflowBase("
+        "workflow_hash=proposal.workflow_hash, mapping_hash=proposal.mapping_hash))",
+        "allowed_on_its_card_keeps",
+        test_file=PC,
+    ),
+    Mutation(
+        "a grant issued without a card was not seen",
+        "assistant/service.py",
+        "on_card=not automatic,",
+        "on_card=True,",
+        "saw_on_no_card",
+        test_file=PC,
+    ),
+    Mutation(
+        "a Create asks whether the user saw it",
+        "api/workflow_routes.py",
+        "unconfirmed=None if state.seen_by_user() else _CREATE_UNSEEN",
+        "unconfirmed=None",
+        "saw_on_no_card",
+        test_file=PC,
+    ),
+    Mutation(
+        "an Apply asks whether the user saw it",
+        "api/workflow_routes.py",
+        "unseen = None if state.seen_by_user() else _EDIT_UNSEEN",
+        "unseen = None",
+        "an_edit_the_user_saw_on_no_card or whole_graph",
+        test_file=PC,
+    ),
+    Mutation(
+        "an assistant request without a grant is not the user's",
+        "api/state.py",
+        "            return not scope.assistant",
+        "            return True",
+        "without_its_grant",
+        test_file=PC,
+    ),
+    Mutation(
+        "every preprocess step is checked before the first one runs",
+        "api/cut_routes.py",
+        "                require_confirmed(state, entry)",
+        "                pass",
+        "an_earlier_step_does_not_run",
+        test_file=RC,
+    ),
+    Mutation(
+        "a preprocess step is checked again as it starts",
+        "api/cut_routes.py",
+        "                    require_confirmed(state, live)",
+        "                    pass",
+        "changed_while_the_one_before_ran",
+        test_file=RC,
     ),
     Mutation(
         "an answer's hashes are compared with the approved ones",

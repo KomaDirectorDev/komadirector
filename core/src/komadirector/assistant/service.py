@@ -232,6 +232,11 @@ class Grant:
     plugin: pl.PluginIdentity | None = None
     """For a job: the plugin its approval was given for. Another one under the same id, or an edited
     workflow pack, does not run with it (`CoreState.check_job_plugin`)."""
+    on_card: bool = False
+    """The user saw this call on a card and allowed it there (also with Always allow as the answer). False
+    when the core issued the grant without asking: a mode, or an Always allow given for an earlier call.
+    Only the core sets it; an edited or new workflow pack is trusted only with it
+    (`CoreState.seen_by_user`)."""
 
 
 class Authorization(Enum):
@@ -1768,6 +1773,7 @@ class AssistantService:
                         external_consent=plugin is not None and local is None,
                         local_only=local,
                         plugin=target,
+                        on_card=not automatic,
                     )
                     return grant_id
 

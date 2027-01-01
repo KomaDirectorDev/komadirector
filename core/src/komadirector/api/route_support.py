@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import Depends, Header, Request
 
+from .. import plugins as pl
 from ..assistant.grants import Effects
-from ..jobs import JobInfo
+from ..jobs import JobError, JobInfo
 from ..project import cuts as cut_ops
 from ..project import pages as page_ops
 from ..project import store, untitled
@@ -39,6 +40,47 @@ QueryAuth = Depends(security.require_token_or_query)
 
 class PluginNotFoundError(ProjectError):
     """No plugin with that id is registered."""
+
+
+def require_confirmed(state: CoreState, entry: pl.Registered) -> None:
+    """Refuse a run on a workflow pack of the project that is unsafe or that the user has not confirmed.
+
+    Every route that queues a job calls this in the slot that admits it, before anything of the run
+    happens, and then queues exactly `entry.plugin`; the queue itself checks nothing. Built-in and user
+    plugins, and plugins without a workflow pack, pass.
+
+    Args:
+        state: Running core state.
+        entry: The registry entry that would run the job.
+
+    Raises:
+        JobError: The pack contains blocked nodes.
+        ProjectPluginUntrustedError: This machine has no confirmation for exactly this pack.
+    """
+    plugin = entry.plugin
+    if entry.source is not pl.Source.PROJECT or not pl.is_workflow_editable(plugin):
+        return
+    safety = cast(pl.WorkflowEditable, plugin).check_workflow_safety()
+    if not safety.ok:
+        log.warning("job refused: a workflow pack of the project contains blocked nodes")
+        blocked = ", ".join(f"{n.class_type} ({n.reason})" for n in safety.blocked_nodes)
+        raise JobError(
+            f"project-local workflow pack {plugin.id!r} cannot run because it contains "
+            f"blocked nodes: {blocked}"
+        )
+    if not state.trust.is_trusted(plugin.id, safety.workflow_hash, safety.mapping_hash):
+        log.info("job refused: a workflow pack of the project is not confirmed on this machine")
+        overrides = state.plugins.base_get(plugin.id) is not None
+        role_desc = (
+            f"Project-local workflow pack {plugin.id!r} replaces the base plugin"
+            if overrides
+            else f"Project-local workflow pack {plugin.id!r}"
+        )
+        raise pl.ProjectPluginUntrustedError(
+            f"{role_desc} and has not been confirmed on this machine yet. "
+            f"Contents: {safety.summary}. "
+            "It has to be confirmed in the app before it runs; starting the job again does not help."
+        )
 
 
 def intent_fields(gap: Gap | None) -> dict[str, Any]:

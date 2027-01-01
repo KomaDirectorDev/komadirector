@@ -7,7 +7,7 @@ import logging
 import secrets
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from fastapi import APIRouter, Request
 from pydantic import JsonValue, ValidationError
@@ -53,6 +53,7 @@ from .route_support import (
     job_view,
     note_effects,
     project_changed,
+    require_confirmed,
 )
 from .state import (
     OPENING_NONE,
@@ -197,26 +198,7 @@ class JobSubmission:
             local_only = state.job_limit()
             if local_only is not None:
                 pl.require_local(plugin, local_only)
-            if entry.source is pl.Source.PROJECT and pl.is_workflow_editable(plugin):
-                safety = cast(pl.WorkflowEditable, plugin).check_workflow_safety()
-                if not safety.ok:
-                    blocked = ", ".join(f"{n.class_type} ({n.reason})" for n in safety.blocked_nodes)
-                    raise JobError(
-                        f"project-local workflow pack {plugin_id!r} cannot run because it contains "
-                        f"blocked nodes: {blocked}"
-                    )
-                if not state.trust.is_trusted(plugin_id, safety.workflow_hash, safety.mapping_hash):
-                    overrides = state.plugins.base_get(plugin_id) is not None
-                    role_desc = (
-                        f"Project-local workflow pack {plugin_id!r} replaces the base plugin"
-                        if overrides
-                        else f"Project-local workflow pack {plugin_id!r}"
-                    )
-                    raise pl.ProjectPluginUntrustedError(
-                        f"{role_desc} and has not been confirmed on this machine yet. "
-                        f"Contents: {safety.summary}. "
-                        f"Confirm it via POST /plugins/{plugin_id}/trust before running."
-                    )
+            require_confirmed(state, entry)
             diff: dict[str, JsonValue] = {}
             try:
                 settings = pl.validate_settings(plugin, settings_values, local_only=local_only)
