@@ -5,6 +5,7 @@
  * page opened there fails with `ERR_UNSAFE_PORT` in Chromium and never answers in WebKit.
  */
 import { readFileSync } from "node:fs";
+import { Server as HttpServer } from "node:http";
 import type { AddressInfo, Server } from "node:net";
 import path from "node:path";
 
@@ -17,14 +18,15 @@ let refused: ReadonlySet<number> | undefined;
  * The ports that browsers refuse, read from the core's source (`BAD_PORTS` in `ports.py`), the only copy of the list.
  *
  * @returns The refused ports.
- * @throws When the list is not where it is expected.
+ * @throws When the list cannot be read or does not have the expected form.
  */
 export function refusedPorts(): ReadonlySet<number> {
   if (refused) return refused;
   const source = readFileSync(path.resolve(import.meta.dirname, "../../core/src/komadirector/ports.py"), "utf8");
-  const list = /^BAD_PORTS = frozenset\(\{([\d,\s]+)\}\)/m.exec(source)?.[1];
-  if (!list) throw new Error("BAD_PORTS was not found in the core's ports.py");
-  refused = new Set(list.split(",").map((port) => port.trim()).filter(Boolean).map(Number));
+  // The whole statement, and the only one: a part of a changed list would leave ports out without a word.
+  const list = /^BAD_PORTS = frozenset\(\{\s*(\d+(?:,\s*\d+)*),?\s*\}\)$/m.exec(source)?.[1];
+  if (!list || source.match(/^BAD_PORTS\b/gm)?.length !== 1) throw new Error("BAD_PORTS in the core's ports.py is not one plain set of numbers");
+  refused = new Set(list.split(",").map(Number));
   return refused;
 }
 
@@ -37,21 +39,37 @@ export function refusedPorts(): ReadonlySet<number> {
  * @param portOf - The port a started server got.
  * @param close - Closes a server that is not used.
  * @returns The started server.
- * @throws When the system gives a refused port `MAX_PORT_TRIES` times, and what `start` throws.
+ * @throws When the system gives a refused port `MAX_PORT_TRIES` times, and what reading the list, `start`, `portOf` or
+ * `close` throws. Every started server was told to close then.
  */
 export async function startOnBrowserPort<T>(start: () => Promise<T>, portOf: (server: T) => number, close: (server: T) => Promise<void>): Promise<T> {
-  const held: T[] = [];
+  const ports = refusedPorts(); // before a server is open
+  const open: T[] = [];
+  const closeAll = async () => {
+    const results = await Promise.allSettled(open.splice(0).map(async (server) => close(server)));
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
+  };
+  let accepted: T | undefined;
   try {
-    while (held.length < MAX_PORT_TRIES) {
+    while (accepted === undefined && open.length < MAX_PORT_TRIES) {
       const server = await start();
+      open.push(server);
       const port = portOf(server);
-      if (!refusedPorts().has(port)) return server;
-      console.log(`startOnBrowserPort: the system gave port ${port}, which browsers refuse: asking for another`);
-      held.push(server);
+      if (ports.has(port)) console.log(`startOnBrowserPort: the system gave port ${port}, which browsers refuse: asking for another`);
+      else accepted = open.pop();
     }
-  } finally {
-    await Promise.all(held.map(close));
+  } catch (error) {
+    await closeAll().catch((e) => console.warn(`startOnBrowserPort: cleanup failed: ${String(e)}`));
+    throw error;
   }
+  try {
+    await closeAll();
+  } catch (error) {
+    if (accepted !== undefined) await close(accepted).catch((e) => console.warn(`startOnBrowserPort: cleanup failed: ${String(e)}`));
+    throw error;
+  }
+  if (accepted !== undefined) return accepted;
   throw new Error(`the system gave no port that browsers accept in ${MAX_PORT_TRIES} tries`);
 }
 
@@ -74,7 +92,10 @@ export async function listenForBrowser<S extends Server>(newServer: () => S): Pr
       });
     }),
     portOf,
-    (unused) => new Promise((resolve) => unused.close(() => resolve())),
+    (unused) => new Promise((resolve) => {
+      unused.close(() => resolve());
+      if (unused instanceof HttpServer) unused.closeAllConnections();
+    }),
   );
   return { server, origin: `http://127.0.0.1:${portOf(server)}` };
 }
