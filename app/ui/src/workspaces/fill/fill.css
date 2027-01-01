@@ -579,6 +579,12 @@ button.mini {
   align-items: center;
   gap: var(--space-3);
 }
+
+.key-frame-hint {
+  margin-bottom: var(--space-2);
+  text-align: right;
+}
+
 /* ------------------------------------------------------------ key positions (#284) */
 
 .key-strip-section {

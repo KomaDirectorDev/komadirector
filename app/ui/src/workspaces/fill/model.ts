@@ -133,6 +133,49 @@ export function gapPositions(project: ProjectView["project"], pair: GapPair) {
   return { keys, start, end, span, fps: project.settings.fps };
 }
 
+/** Whether Make key can take `frame`: a whole frame inside the gap, or any from 1 on while its length is not known. */
+export function isKeyFrame(frame: number, span: number | undefined): boolean {
+  return Number.isSafeInteger(frame) && frame > 0 && (span === undefined || frame < span);
+}
+
+/**
+ * The line beside Make key's frame field: what is missing, how long the gap is, or what the frame does to a gap
+ * whose length is not known (the core then makes room for the key when it builds the timeline).
+ *
+ * @param view - The project shown.
+ * @param pair - The gap that the key splits.
+ * @param span - The gap's length in frames (`gapPositions`), undefined when it is not known.
+ * @param path - The chosen image that becomes the key.
+ * @param frame - The typed frame; 0 when the field is empty.
+ */
+export function keyFrameHint(
+  { project, timelineOutOfDate }: Pick<ProjectView, "project" | "timelineOutOfDate">,
+  pair: GapPair,
+  span: number | undefined,
+  path: string,
+  frame: number,
+): string {
+  if (span !== undefined) {
+    if (span < 2) return "The gap is 1 frame long, too short for a key.";
+    return `The gap is ${span} frames long${isKeyFrame(frame, span) ? "." : `: type a frame from 1 to ${span - 1}.`}`;
+  }
+  const typed = isKeyFrame(frame, span);
+  const ask = typed ? "" : "Type the frame where the key starts, 1 or more. ";
+  const root = findRootAndPath(project.gaps, pair.after.id, pair.before.id)?.root;
+  if (root?.transition) return `${ask}The timeline plays a ${root.transition} transition here; the key is kept but not played.`;
+  if (!typed) {
+    const how = project.timeline.length === 0
+      ? " yet: open Timeline to set it."
+      : timelineOutOfDate ? " yet: rebuild the timeline to set it." : ".";
+    return `${ask}The length of the gap is not known${how}`;
+  }
+  const length = `${frame} ${frame === 1 ? "frame" : "frames"} (${(frame / project.settings.fps).toFixed(1)} s)`;
+  // With nothing before the key but the cut, all of it is new. Otherwise the images before it share these frames.
+  return pair.depth === 0 && !pair.gap?.clip && pair.gap?.chosen[0] === path
+    ? `This makes the gap ${length} longer: ${pair.after.id} is held until the key.`
+    : `This makes the gap more than ${length} long.`;
+}
+
 export type GapPositions = ReturnType<typeof gapPositions>;
 
 export function keyFraction(key: PositionedKey, { span }: GapPositions): number | undefined {

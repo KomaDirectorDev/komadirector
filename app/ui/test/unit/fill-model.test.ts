@@ -23,6 +23,7 @@ import {
   gapClips,
   gapUpscales,
   isClipCandidate,
+  keyFrameHint,
   isVideoFile,
   refusedPromptTexts,
   routedEngine,
@@ -335,6 +336,37 @@ test("activeGapList lists nested child gaps recursively and resolves key endpoin
   assert.equal(grandRightTimed.start, 36);
   assert.equal(grandRightTimed.end, 45);
   assert.equal(grandRightTimed.span, 9);
+});
+
+test("keyFrameHint says what is missing and what the frame does to the gap", () => {
+  const view = sampleProject();
+  const path = "runs/r1/candidate_00.png";
+  view.project.gaps[0]!.chosen = [path, "runs/r1/candidate_01.png"];
+  const hint = (span: number | undefined, frame: number, chosen = path, pair = activeGapList(view)[0]!) =>
+    keyFrameHint(view, pair, span, chosen, frame);
+
+  assert.equal(hint(30, 12), "The gap is 30 frames long.");
+  for (const frame of [0, 30, 1.5, Number.NaN]) assert.equal(hint(30, frame), "The gap is 30 frames long: type a frame from 1 to 29.");
+  assert.equal(hint(1, 1), "The gap is 1 frame long, too short for a key.");
+
+  const ask = "Type the frame where the key starts, 1 or more. The length of the gap is not known";
+  view.project.timeline = [];
+  assert.equal(hint(undefined, 0), `${ask} yet: open Timeline to set it.`);
+  view.project.timeline = [{ ref: "c001", timeFrames: 0, durationFrames: 30, motion: "static", transition: "cut", focus: null, edited: [], kind: "image", fit: null, retime: null }];
+  view.timelineOutOfDate = true;
+  assert.equal(hint(undefined, -1), `${ask} yet: rebuild the timeline to set it.`);
+  view.timelineOutOfDate = false;
+  assert.equal(hint(undefined, 0), `${ask}.`);
+
+  assert.equal(hint(undefined, 60), "This makes the gap 60 frames (2.0 s) longer: c001 is held until the key.");
+  assert.equal(hint(undefined, 1), "This makes the gap 1 frame (0.0 s) longer: c001 is held until the key.");
+  // Another image plays before the key, or the gap starts at a key: not all of it is new.
+  assert.equal(hint(undefined, 60, "runs/r1/candidate_01.png"), "This makes the gap more than 60 frames (2.0 s) long.");
+  assert.equal(hint(undefined, 60, path, { ...activeGapList(view)[0]!, depth: 1 }), "This makes the gap more than 60 frames (2.0 s) long.");
+
+  view.project.gaps[0]!.transition = "fade";
+  assert.equal(hint(undefined, 60), "The timeline plays a fade transition here; the key is kept but not played.");
+  assert.match(hint(undefined, 0), /^Type the frame where the key starts, 1 or more\. The timeline plays a fade/);
 });
 
 test("firstUnfilledGap finds the first gap with nothing chosen, else the first gap", () => {
