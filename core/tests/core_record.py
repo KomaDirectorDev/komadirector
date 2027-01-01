@@ -21,7 +21,7 @@ STACKS_WITHIN = 10.0
 LOG_LINES = 40
 
 
-def _read(path: Path, within: float) -> str | None:
+def read_soon(path: Path, within: float) -> str | None:
     """The file's text once it is there, or None when it is not within `within` seconds.
 
     Windows can refuse to open a file that was replaced a moment ago: that is tried again too.
@@ -67,7 +67,7 @@ def _stacks(record: Path, who: str, suffix: str, within: float = STACKS_WITHIN) 
         if not _removed(written, within):  # those of an earlier read must not pass for the present ones
             return "no new stacks: the file of an earlier read could not be removed"
         (record / f"dump{suffix}").touch()
-        stacks = _read(written, within - (time.monotonic() - start))
+        stacks = read_soon(written, within - (time.monotonic() - start))
         return stacks or (
             f"none within {within:.0f} s: the {who} had not started its watcher thread, had ended, "
             "or was too slow to write them"
@@ -93,7 +93,7 @@ def core_log_tail(logs: Path) -> str:
         files = sorted(logs.glob("core-*.log"), key=lambda p: p.stat().st_mtime)
         if not files:
             return "no log file"
-        return "\n".join((_read(files[-1], 5) or "").splitlines()[-LOG_LINES:])
+        return "\n".join((read_soon(files[-1], 5) or "").splitlines()[-LOG_LINES:])
 
     return _part("end of the core's log", read)
 

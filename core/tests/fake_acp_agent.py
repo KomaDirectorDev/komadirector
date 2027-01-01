@@ -23,6 +23,7 @@
     options                  replies "options: model=<value> effort=<value>" (its session settings)
     setoption <id> <value>   changes one of its own session settings and tells the client
                              (config_option_update), replies "set"
+    stderr <how>             writes to stderr as `_write_stderr` says, then replies "written"
     session                  replies "session: <session id>" (a new session gets a new id; a loaded one
                              keeps its own)
 
@@ -39,7 +40,9 @@ After each turn the agent reports its context use (usage_update: 1000 tokens per
 The session offers two settings (ACP session config options): a model select with two models in groups,
 and a thought_level select with three efforts, plus a mode select the client should not show.
 
-Run as `python fake_acp_agent.py`; it speaks ACP on stdin/stdout.
+Run as `python fake_acp_agent.py`; it speaks ACP on stdin/stdout. On stderr it says how far its own start
+came, with seconds, for a test that waits for it (`agent_wait.py`). Every test that starts it pays for its
+imports, most of its start: import what only some commands need where it is used (`mcp` is a third of it).
 """
 
 from __future__ import annotations
@@ -48,6 +51,8 @@ import asyncio
 import json
 import os
 import sys
+import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, cast
@@ -55,10 +60,11 @@ from typing import Any, cast
 from direct_python import PYTHON
 from recorded_core import hold_agent, record_agent
 
-if __name__ == "__main__" and sys.argv[1:2] != ["--probe-mcp"]:
+if __name__ == "__main__":
+    BEGAN = time.monotonic()
     record_agent()  # before the slow imports: a test may ask where a start is stuck
+    print("fake agent: importing", file=sys.stderr, flush=True)
 
-import httpx
 from acp import PROTOCOL_VERSION, Agent, RequestError, run_agent
 from acp.schema import (
     AgentCapabilities,
@@ -85,10 +91,12 @@ from acp.schema import (
     ToolCallUpdate,
     UsageUpdate,
 )
-from mcp.client import Client
-from mcp.client.stdio import StdioServerParameters
 
 LOADS_ENV = "KOMADIRECTOR_TEST_LOADS"
+
+
+def _say_step(step: str) -> None:
+    print(f"fake agent: {step} after {time.monotonic() - BEGAN:.2f} s", file=sys.stderr, flush=True)
 
 
 def _refusal() -> str | None:
@@ -98,38 +106,36 @@ def _refusal() -> str | None:
     return file.read_text(encoding="utf-8") if file is not None and file.exists() else None
 
 
-class GrantProbe(httpx.AsyncHTTPTransport):
-    """Try a changed body with the tool's live grant before the real request consumes it."""
+LONG = 100_000
+"""Bytes of a stderr line that is over the core's stream limit (64 KiB)."""
 
-    def __init__(self, method: str, path: str, changes: dict[str, Any]) -> None:
-        super().__init__()
-        self.method = method
-        self.path = path
-        self.changes = changes
-        self.checked = False
 
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/assistant/records":
-            assert self.checked, f"the tool never sent {self.method} {self.path}"
-        if (request.method, request.url.path) == (self.method, self.path):
-            body = json.loads(request.content)
-            assert all(body[key] != value for key, value in self.changes.items())
-            mismatched = httpx.Request(
-                request.method,
-                request.url,
-                headers={name: request.headers[name] for name in ("Authorization", "X-KomaDirector-Grant")},
-                json={**body, **self.changes},
-            )
-            refusal = await super().handle_async_request(mismatched)
-            try:
-                await refusal.aread()
-                assert refusal.status_code == 403 and "not what the user approved" in refusal.text, (
-                    refusal.text
-                )
-            finally:
-                await refusal.aclose()
-            self.checked = True
-        return await super().handle_async_request(request)
+def _write_stderr(how: str) -> None:
+    """Write much more to stderr than its pipe holds, as an agent whose logging gets out of hand does.
+
+    `lines`: one line of `LONG` bytes, then a million bytes in short lines, then "the end". `unbroken`: five
+    million bytes without a line break. `exit`: `LONG` bytes without a line break, then the process ends
+    with code 5. `endless`: a thread that writes without a line break for good. Each write waits for the
+    reader, as Python's `sys.stderr` does.
+    """
+    out = sys.stderr.buffer
+    if how == "lines":
+        out.write(b"x" * LONG + b"\n" + b"an ordinary line\n" * 60_000 + b"the end\n")
+    elif how == "unbroken":
+        out.write(b"x" * 5_000_000)
+    elif how == "exit":
+        out.write(b"x" * LONG)
+        out.flush()
+        os._exit(5)
+    elif how == "endless":
+
+        def write() -> None:
+            while True:
+                out.write(b"x" * 10_000)
+                out.flush()
+
+        threading.Thread(target=write, daemon=True).start()
+    out.flush()
 
 
 class FakeAgent:
@@ -148,6 +154,7 @@ class FakeAgent:
         self._conn = conn
 
     async def initialize(self, protocol_version: int, **kwargs: Any) -> InitializeResponse:
+        _say_step("asked for its first answer")
         hold_agent()
         return InitializeResponse(
             protocol_version=PROTOCOL_VERSION,
@@ -320,6 +327,9 @@ class FakeAgent:
             os._exit(3)
         elif command == "exitsoon":
             asyncio.get_running_loop().call_later(0.5, os._exit, 3)
+        elif command == "stderr":
+            _write_stderr(rest)
+            await self._say(session_id, "written")
         elif command == "session":
             await self._say(session_id, f"session: {session_id}")
         elif command == "mode":
@@ -365,6 +375,10 @@ class FakeAgent:
         return await self._tool(session_id, "generate_candidates", args)
 
     async def _tool(self, session_id: str, name: str, args: dict[str, Any]) -> str:
+        # Slow to import, and most tests call no tool.
+        from mcp.client import Client
+        from mcp.client.stdio import StdioServerParameters
+
         assert self._mcp is not None, "no MCP server was given"
         self._calls += 1
         call_id = f"call-{self._calls}"
@@ -381,7 +395,8 @@ class FakeAgent:
         env = {**os.environ, **{e.name: e.value for e in self._mcp.env}}
         command, server_args = self._mcp.command, list(self._mcp.args)
         if self._grant_probe is not None:
-            command, server_args = PYTHON, [__file__, "--probe-mcp", self._grant_probe]
+            probe = Path(__file__).with_name("grant_probe.py")
+            command, server_args = PYTHON, [str(probe), self._grant_probe]
         elif self._calls > 1 and command == sys.executable:
             command = PYTHON  # only the first call starts the server exactly as the core says
         params = StdioServerParameters(command=command, args=server_args, env=env)
@@ -400,16 +415,6 @@ class FakeAgent:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:2] == ["--probe-mcp"]:
-        from komadirector.assistant.mcp_server import CoreApi, build_server
-
-        api = CoreApi(
-            os.environ["KOMADIRECTOR_URL"],
-            os.environ["KOMADIRECTOR_ASSISTANT_TOKEN"],
-            transport=GrantProbe(*json.loads(sys.argv[2])),
-        )
-        asyncio.run(build_server(api).run_stdio_async())
-    else:
-        print("fake agent started", file=sys.stderr, flush=True)
-        probe = sys.argv[1] if len(sys.argv) > 1 else None
-        asyncio.run(run_agent(cast(Agent, FakeAgent(probe))))
+    _say_step("imports done")
+    probe = sys.argv[1] if len(sys.argv) > 1 else None
+    asyncio.run(run_agent(cast(Agent, FakeAgent(probe))))

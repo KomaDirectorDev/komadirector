@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
+from agent_wait import Reads, step_in, wait_for_agent
 from direct_python import PYTHON
 from fastapi.testclient import TestClient
 from PIL import Image
@@ -240,13 +241,14 @@ def test_live_first_turn_conversation_protects_untitled(client: TestClient, stat
     assert start.status_code == 200, start.text
     try:
         # Wait until the agent reaches ready before sending a blocking "wait" turn.
-        deadline = time.monotonic() + 15.0
-        while time.monotonic() < deadline:
-            status = client.get("/assistant", headers=AUTH).json()
-            if status["state"] == "ready":
-                break
-            time.sleep(0.05)
-        assert client.get("/assistant", headers=AUTH).json()["state"] == "ready"
+        wait_for_agent(
+            lambda: client.get("/assistant", headers=AUTH).json(),
+            "agent that is ready",
+            lambda s: s["state"] == "ready",
+            15.0,
+            step_in(state.assistant),
+            reads=Reads.BEFORE_AND_ONE,
+        )
 
         prompt = client.post(
             "/assistant/prompt",

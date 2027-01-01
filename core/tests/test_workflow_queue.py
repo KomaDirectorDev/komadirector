@@ -190,7 +190,11 @@ def make_core(tmp_path: Path, *plugins: object, registry: pl.PluginRegistry | No
             real(event)
 
         state.events.publish = publish  # type: ignore[method-assign]
-        response = client.post("/project/open", json={"folder": str(folder)})
+        response = client.post(
+            "/project/open",
+            json={"folder": str(folder)},
+            headers={"X-Project-Opening": state.current_opening()},
+        )
         assert response.status_code == 200, response.text
         yield Core(state, client, folder, events)
 

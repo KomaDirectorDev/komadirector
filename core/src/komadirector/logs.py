@@ -337,6 +337,21 @@ def cap(text: str, limit: int = MAX_RECORD_CHARS) -> str:
     return text if len(text) <= limit else text[:limit] + "… (truncated)"
 
 
+OUTSIDE_MAX_CHARS = 80
+"""How many characters of a value from outside the core `outside` keeps."""
+
+
+def outside(value: object, limit: int = OUTSIDE_MAX_CHARS) -> str:
+    """A value from outside the core (a store's answer, a pack's content), safe to show in a message.
+
+    It is redacted whole, quoted and escaped as Python writes it (no control characters, line breaks or
+    direction marks; printable text of any language stays readable), then cut to `limit` characters.
+    A log line still carries such a value at debug level only, unless it names what the request is about.
+    """
+    text = repr(redact(value)) if isinstance(value, str) else redact(repr(value))
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
 # -------------------------------------------------------------------------------- diagnostic mode
 
 _TRUE = {"1", "true", "yes", "on"}

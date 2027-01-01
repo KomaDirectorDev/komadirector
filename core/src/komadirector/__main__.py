@@ -5,7 +5,8 @@ serve    Run the local API. The shell starts this as the core sidecar.
            users can see in the process list). If unset, a token is generated and printed in the
            ready line (development only). The variable is removed from this process's environment
            once read, so the processes the core starts (plugins, the assistant's agent) never inherit it.
-         - Binds 127.0.0.1 only. --port 0 (default) picks a free port.
+         - Binds 127.0.0.1 only. --port 0 (default) picks a free port that browsers do not
+           refuse (ports.py); any other port is used as given.
          - --untitled opens a project before announcing readiness (the desktop app's launch): an
            untitled project with content left behind, else the last saved project unless the
            app setting `project.reopenLast` is false, else an untitled one. If that fails the
@@ -71,7 +72,7 @@ log = logging.getLogger("komadirector")
 def _serve(args: argparse.Namespace) -> None:
     import uvicorn
 
-    from . import __version__, logs
+    from . import __version__, logs, ports
     from .api import API_VERSION, ApiConfig, create_app, new_token
 
     token, generated = _take_token(new_token)
@@ -88,8 +89,11 @@ def _serve(args: argparse.Namespace) -> None:
     # The real environment variables present now win over saved and handed-over values.
     app.state.core.connections  # noqa: B018
 
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.bind((HOST, args.port))
+    try:
+        sock = ports.bind_port(HOST, args.port)
+    except ports.NoUsablePortError as e:
+        log.error("the core cannot start: no usable port (%s)", type(e).__name__)
+        raise SystemExit(f"the core cannot start: {e}") from None
     port = sock.getsockname()[1]
     app.state.core.assistant.base_url = f"http://{HOST}:{port}"
     if args.untitled:

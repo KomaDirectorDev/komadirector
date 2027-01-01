@@ -1018,3 +1018,27 @@ def test_a_remote_error_body_is_redacted_whole_or_left_out() -> None:
     long = httpx.Response(500, content=b"y" * 4090 + b"remote-echo-token-0013")
     assert "remote-echo" not in remote._read_capped_error(long)
     assert "not shown" in remote._read_capped_error(long)
+
+
+def test_outside_values_are_one_short_readable_line() -> None:
+    assert logs.outside("generate.other") == "'generate.other'"
+    assert logs.outside("생성.漫画-é") == "'생성.漫画-é'"
+    assert logs.outside("a\r\nb\x1b\x00\x85\u2028\u202e\ud800") == r"'a\r\nb\x1b\x00\x85\u2028\u202e\ud800'"
+    assert logs.outside(["a\nb", 1]) == r"['a\nb', 1]"
+    assert logs.outside(None) == "None"
+    exact = "x" * (logs.OUTSIDE_MAX_CHARS - 2)
+    assert logs.outside(exact) == f"'{exact}'"
+    cut = logs.outside(exact + "x")
+    assert len(cut) == logs.OUTSIDE_MAX_CHARS and cut.endswith("...")
+    assert len(logs.outside("\n" * 5000, 20)) == 20
+
+
+def test_outside_values_are_redacted_before_they_are_cut() -> None:
+    """A value cut first would keep the start of a secret that redaction no longer recognises."""
+    secret = "outside-registered-value-0123456789"
+    logs.register_secret(secret, scope="outside-test")
+    try:
+        for value in ("x" * 60 + secret, ["x" * 60 + secret]):
+            assert "outside-reg" not in logs.outside(value)
+    finally:
+        logs.release_secrets("outside-test")

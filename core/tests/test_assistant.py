@@ -16,6 +16,7 @@ import httpx
 import pytest
 import recorded_core
 from acp.schema import PermissionOption, ToolCallUpdate
+from agent_wait import Late, step_in_log, wait_for_agent
 from approval_world import issued, world_of
 from child_state import stop_child
 from core_record import LateWatch, agent_stacks, core_log_tail, core_stacks
@@ -72,14 +73,7 @@ class Core:
         return dict(r.json())
 
     def until(self, what: str, done: Callable[[dict[str, Any]], bool], timeout: float = 60) -> dict[str, Any]:
-        deadline = time.monotonic() + timeout
-        while True:
-            s = self.status()
-            if done(s):
-                return s
-            if time.monotonic() > deadline:
-                raise AssertionError(f"timed out waiting for {what}: {json.dumps(s)[:2000]}")
-            time.sleep(0.1)
+        return wait_for_agent(self.status, what, done, timeout, step_in_log(self.logs), pause=0.1)
 
     def scoped(self) -> dict[str, str]:
         """The open project's X-Project-Session and the core's current mode revision, as the UI sends
@@ -134,24 +128,25 @@ class Core:
         The same start then goes on until `give_up` seconds, so the failure says whether the agent was
         ready late or not at all, and what the core and the agent did when the limit was over.
         """
-        start = time.monotonic()
-        stacks = ""
-        while True:
-            s = self.status()
-            took = time.monotonic() - start
-            if s["state"] == "ready" and not stacks:
-                return s
-            if stacks and (s["state"] != "starting" or took > give_up):
-                how = "READY LATE" if s["state"] == "ready" else "NOT READY"
-                raise AssertionError(
-                    f"{how}: the agent after {took:.1f} s: {json.dumps(s)[:2000]}\n"
-                    f"{stacks}\n{core_log_tail(self.logs)}"
-                )
-            if not stacks and limit_over(took):
-                stacks = f"{core_stacks(self.record)}\n{agent_stacks(self.record)}"
-                if after_stacks is not None:
-                    after_stacks()
-            time.sleep(0.1)
+
+        def at_limit() -> str:
+            stacks = f"{core_stacks(self.record)}\n{agent_stacks(self.record)}"
+            if after_stacks is not None:
+                after_stacks()
+            return stacks
+
+        late = Late(
+            at_limit, give_up, lambda s: s["state"] == "starting", at_end=lambda: core_log_tail(self.logs)
+        )
+        return wait_for_agent(
+            self.status,
+            "agent that is ready",
+            lambda s: s["state"] == "ready",
+            limit_over,
+            step_in_log(self.logs),
+            pause=0.1,
+            late=late,
+        )
 
     def prompt(
         self,

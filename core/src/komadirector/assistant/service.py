@@ -32,7 +32,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum, StrEnum
 from pathlib import Path
@@ -121,6 +121,12 @@ SLOW_PROMPT_S = 5.0
 
 SLOW_START_S = 20.0
 """An agent that takes longer than this to be ready is logged as a warning."""
+
+SLOW_SAVE_S = 5.0
+"""Saving a conversation, or waiting for the save lock, for longer than this is logged as a warning."""
+
+SLOW_ANSWER_S = 20.0
+"""A message that the agent has sent no update for after this time is logged as a warning."""
 
 MAX_DETAIL_CHARS = 40_000
 """Longest approval detail shown in full. The agent's own permission requests can be longer; then the
@@ -704,7 +710,114 @@ class _StartTimer:
             "assistant thread %d: agent still not ready after %.0f s: %s",
             self._instance,
             SLOW_START_S,
-            ", ".join([*self._done, f"now {self._step}"]),
+            self.so_far(),
+        )
+
+    def so_far(self) -> str:
+        """The steps that ended, with their times, and the present one."""
+        return ", ".join([*self._done, f"now {self._step}"] if self._watch is not None else self._done)
+
+
+class _SaveTimer:
+    """Logs how long one save of a conversation took, by step.
+
+    Usually one debug line. Over `SLOW_SAVE_S` it is a warning, and another one is written while the save
+    is still not done, so a disk that never answers leaves its step in the log too. Only the thread's
+    number, what the save followed and times are logged. `next` is called by the thread that saves.
+    """
+
+    def __init__(self, instance: int, after: str) -> None:
+        self._instance, self._after = instance, after
+        self._start = self._step_start = time.monotonic()
+        self._step = "waiting for a free thread"
+        self._done: list[str] = []
+        self._watch: asyncio.TimerHandle | None = None
+        self._warned = False
+        """The warning was given: the last line is one too. The timer may fire a little early, so the
+        whole time alone does not say it."""
+
+    def __enter__(self) -> _SaveTimer:
+        self._watch = asyncio.get_running_loop().call_later(SLOW_SAVE_S, self._still_saving)
+        return self
+
+    def next(self, step: str) -> None:
+        """The step so far ended; the save goes on with `step`."""
+        now_ = time.monotonic()
+        self._done.append(f"{self._step} {now_ - self._step_start:.2f} s")
+        self._step, self._step_start = step, now_
+
+    def __exit__(self, *exc: object) -> None:
+        if self._watch is not None:
+            self._watch.cancel()
+        self.next("")
+        took = time.monotonic() - self._start
+        log.log(
+            logging.WARNING if self._warned or took > SLOW_SAVE_S else logging.DEBUG,
+            "assistant thread %d: save after %s took %.2f s: %s",
+            self._instance,
+            self._after,
+            took,
+            ", ".join(self._done),
+        )
+
+    def _still_saving(self) -> None:
+        self._warned = True
+        log.warning(
+            "assistant thread %d: save after %s still not done after %.0f s: now %s",
+            self._instance,
+            self._after,
+            SLOW_SAVE_S,
+            self._step,
+        )
+
+
+class _TurnTimer:
+    """Logs how long the agent took for one message: until its first update, and until the turn ended.
+
+    Both count from the moment the message was queued. A turn may take long, so only a late first update
+    is a warning; it is logged once while nothing has come yet, and again with the turn's end. Only the
+    thread's number and times are logged.
+    """
+
+    def __init__(self, instance: int, queued: float) -> None:
+        self._instance, self._start = instance, queued
+        self._first: float | None = None
+        self._watch: asyncio.TimerHandle | None = None
+        self._warned = False
+        """As in `_SaveTimer`: the warning was given, so the last line is one too."""
+
+    def __enter__(self) -> _TurnTimer:
+        left = max(0.0, self._start + SLOW_ANSWER_S - time.monotonic())
+        self._watch = asyncio.get_running_loop().call_later(left, self._still_nothing)
+        return self
+
+    def update(self) -> None:
+        """The agent sent an update or asked for a permission."""
+        if self._first is None:
+            self._first = time.monotonic() - self._start
+            if self._watch is not None:
+                self._watch.cancel()
+
+    def __exit__(self, kind: type[BaseException] | None, *exc: object) -> None:
+        if self._watch is not None:
+            self._watch.cancel()
+        took = time.monotonic() - self._start
+        quiet = took if self._first is None else self._first
+        log.log(
+            logging.WARNING if self._warned or quiet > SLOW_ANSWER_S else logging.DEBUG,
+            "assistant thread %d: turn %s after %.2f s: %s",
+            self._instance,
+            "ended" if kind is None else "broken off",
+            took,
+            "no update" if self._first is None else f"first update after {self._first:.2f} s",
+        )
+
+    def _still_nothing(self) -> None:
+        self._warned = True
+        log.warning(
+            "assistant thread %d: no update from the agent %.0f s after its message",
+            self._instance,
+            SLOW_ANSWER_S,
         )
 
 
@@ -906,6 +1019,17 @@ class AssistantThread:
     """True while the agent replays a loaded session: its updates are already in the transcript."""
     closing: bool = False
     """Its ACP shutdown was claimed (`shutdown`): it runs once whoever asks."""
+    start_timer: _StartTimer | None = None
+    """How far its agent's start came."""
+    start_save: asyncio.Task[None] | None = None
+    """The save beside the start of a continued conversation; kept here so that it is not collected."""
+    queued: float = 0.0
+    """When the message the agent works on, or will next, was queued (`time.monotonic`)."""
+    turn: _TurnTimer | None = None
+    """The turn that runs now."""
+    messages: int = 0
+    """How many messages of the user's it accepted: a save clears the unsaved mark only when it wrote
+    all of them (`_write_record`)."""
 
 
 _STALE = object()
@@ -1831,7 +1955,7 @@ class AssistantService:
         ended = plan.resume if plan.from_ended else None
         # Hold `_saving` when continuing a conversation so a late save cannot slip between checking
         # whether the conversation is live and writing its file.
-        save_guard = self._saving if resume is not None else contextlib.nullcontext()
+        save_guard = self._save_lock("a start") if resume is not None else contextlib.nullcontext()
         with save_guard:
             if resume is not None and plan.project is not None and self.history is not None:
                 fresh, exists = self.history.read_for_save(plan.project, resume.id)
@@ -2026,12 +2150,14 @@ class AssistantService:
                     mentions=[label for label, _ in mentions],
                     client_id=client_id,
                 )
+                target.messages += 1
                 if self.history is not None and self._project is not None and self._thread_id is not None:
                     self._unsaved[target.instance] = self._project
                 self._plan_id = None
                 self._request = text
                 self._set_state("busy", "working")
                 assert target.prompts is not None
+                target.queued = time.monotonic()
                 _on_loop(target.loop, target.prompts.put_nowait, (text, blocks))
             log.info("assistant message queued for thread %d", target.instance)
 
@@ -2044,7 +2170,7 @@ class AssistantService:
                 await commit(commit_now)
             else:
                 commit_now()
-        await asyncio.to_thread(self._save_thread, target)
+        await self._save_beside_loop(target, "a message")
 
     def cancel_target(self) -> tuple[Any, str] | None:
         """What `cancel_session` acts on, taken now (under the caller's opening check).
@@ -2673,7 +2799,9 @@ class AssistantService:
             ],
         )
         failure = None
-        timer = _StartTimer(thread.instance)
+        drain: asyncio.Task[None] | None = None
+        closing = asyncio.Event()
+        timer = thread.start_timer = _StartTimer(thread.instance)
         try:
             # The agent inherits the user's environment: it reads its own API keys and login from there.
             # The app's secrets and the core's tokens are left out.
@@ -2684,13 +2812,16 @@ class AssistantService:
                 proc,
             ):
                 log.info("assistant agent started: %s (pid %s)", Path(exe).name, proc.pid)
-                drain = asyncio.create_task(self._drain(proc.stderr, f"acp:{Path(exe).stem}"))
+                drain = asyncio.create_task(self._drain(proc.stderr, f"acp:{Path(exe).stem}", closing))
                 exited = asyncio.create_task(proc.wait())
                 try:
                     await self._session(thread, conn, exited, cwd, mcp, timer)
                 finally:
                     timer.ended()  # before the process is closed: that is not part of the start
-                    drain.cancel()
+                    # Its stderr is still read while the process is closed: asyncio tells the end of a
+                    # process only once its pipes are closed. With a full one that nobody reads, every step of
+                    # the closing waits for its limit.
+                    closing.set()
                     exited.cancel()
             log.info("assistant agent stopped")
         except asyncio.CancelledError:
@@ -2702,6 +2833,8 @@ class AssistantService:
             self._note_failed_load(thread)
         finally:
             timer.ended()  # the process could not be started
+            if drain is not None:
+                drain.cancel()
             thread.conn = None
             thread.session_id = None
             self._agent_ended(thread, failure)
@@ -2795,10 +2928,10 @@ class AssistantService:
             if self._thread_id is not None:
                 self._failed_loads.pop(self._thread_id, None)
             self._agent_options = _agent_options(options)
-        await asyncio.to_thread(self._save_thread, thread)
-        with self._lock:
-            if not self._owns(thread):
-                return
+            # Ready does not wait for the save: the save lock is one for all conversations, and each save
+            # takes the thread as it is by then. If the thread ends first, its record is saved instead.
+            if self._goes_to_history():
+                thread.start_save = asyncio.create_task(self._save_start(thread))
             self._set_state("ready", thread=thread)
         timer.ready()
         first = True
@@ -2826,28 +2959,32 @@ class AssistantService:
             blocks.append(TextContentBlock(type="text", text=text))
             blocks.extend(images)
             first = False
-            try:
-                result = await self._race(conn.prompt(session_id=session_id, prompt=blocks), exited, None)
-            except RequestError as e:
-                # The agent answered the turn with an error (no model access, bad request, ...): the
-                # session itself is still alive, so report it and wait for the next message.
-                await self._settle_updates()
-                self._finish_open_tools(thread, cancelled=True)
-                detail = f"{e} ({e.code})"
-                if e.data:
-                    detail += "\n" + _short(e.data, 1500)
-                self._new("notice", thread, title="The agent reported an error", text=detail)
-            else:
-                await self._settle_updates()
-                self._finish_open_tools(thread, cancelled=result.stop_reason == "cancelled")
-                if result.stop_reason != "end_turn":
-                    self._new("notice", thread, title="Turn ended", text=f"stop reason: {result.stop_reason}")
+            with _TurnTimer(thread.instance, thread.queued) as thread.turn:
+                try:
+                    result = await self._race(conn.prompt(session_id=session_id, prompt=blocks), exited, None)
+                except RequestError as e:
+                    # The agent answered the turn with an error (no model access, bad request, ...): the
+                    # session itself is still alive, so report it and wait for the next message.
+                    await self._settle_updates()
+                    self._finish_open_tools(thread, cancelled=True)
+                    detail = f"{e} ({e.code})"
+                    if e.data:
+                        detail += "\n" + _short(e.data, 1500)
+                    self._new("notice", thread, title="The agent reported an error", text=detail)
+                else:
+                    await self._settle_updates()
+                    self._finish_open_tools(thread, cancelled=result.stop_reason == "cancelled")
+                    if result.stop_reason != "end_turn":
+                        self._new(
+                            "notice", thread, title="Turn ended", text=f"stop reason: {result.stop_reason}"
+                        )
+            thread.turn = None
             self._check_project_file(thread)  # reads the project outside this service's lock
             with self._lock:
                 if not self._owns(thread):
                     continue  # a retired thread's turn ended: nothing of it is shown
                 self._open_stream = None
-            await asyncio.to_thread(self._save_thread, thread)
+            await self._save_beside_loop(thread, "a turn")
             with self._lock:
                 if not self._owns(thread):
                     continue
@@ -2935,15 +3072,54 @@ class AssistantService:
         )
         return session.session_id, getattr(session, "config_options", None)
 
-    def _save_thread(self, thread: AssistantThread) -> None:
+    @contextlib.contextmanager
+    def _save_lock(self, who: str) -> Iterator[None]:
+        """Hold `_saving`; a wait over `SLOW_SAVE_S` is logged, once while it lasts and once at its end."""
+        start = time.monotonic()
+        if not self._saving.acquire(timeout=SLOW_SAVE_S):
+            log.warning("assistant: %s still waiting for the save lock after %.0f s", who, SLOW_SAVE_S)
+            self._saving.acquire()
+            log.warning("assistant: %s got the save lock after %.2f s", who, time.monotonic() - start)
+        try:
+            yield
+        finally:
+            self._saving.release()
+
+    async def _save_beside_loop(self, thread: AssistantThread, after: str) -> None:
+        """Save the thread in a pool thread (`_save_thread`), and log how long that took.
+
+        A thread with nothing to save waits for nothing: neither for a pool thread nor for the lock,
+        which a slow save of another conversation may hold. What it gets to save later, a message, asks
+        for its own save.
+        """
+        with self._lock:
+            if not self._owns(thread) or not self._goes_to_history():
+                return
+        with _SaveTimer(thread.instance, after) as timer:
+            await asyncio.to_thread(self._save_thread, thread, timer)
+
+    async def _save_start(self, thread: AssistantThread) -> None:
+        """Save a continued conversation beside its start. Nobody waits for it, so its error is logged."""
+        try:
+            await self._save_beside_loop(thread, "its start")
+        except Exception as e:  # the next turn, or the thread's end, saves it
+            log.warning(
+                "assistant thread %d: save at its start failed (%s)", thread.instance, logs.describe_error(e)
+            )
+            logs.log_error_detail(log, e)
+
+    def _save_thread(self, thread: AssistantThread, timer: _SaveTimer) -> None:
         """Keeps the thread in app data once the user has sent a message (`history.py`); only the
         current, live thread's view is its own to keep. A failure is tried again after the turn, after
         the next one and when the thread ends."""
+        timer.next("waiting for the save lock")
         with self._saving:
+            timer.next("writing")
             while True:
                 with self._lock:
                     record = self._thread_record() if self._owns(thread) else None
-                if record is None or not self._write_record(thread, record):
+                    messages = thread.messages
+                if record is None or not self._write_record(thread, record, messages):
                     return
                 with self._lock:
                     if not self._owns(thread) or self._project == Path(record.project):
@@ -2953,7 +3129,7 @@ class AssistantService:
 
     def _save_retired(self, thread: AssistantThread) -> None:
         """Keeps a retired thread's record without overwriting a live or newer conversation."""
-        with self._saving:
+        with self._save_lock(f"thread {thread.instance}"):
             with self._lock:
                 record = thread.record
             if record is None:
@@ -3310,8 +3486,12 @@ class AssistantService:
                     self._unsaved.pop(t.instance, None)
         log.info("assistant history: cancelled pending late save(s) for deleted conversation")
 
-    def _write_record(self, thread: AssistantThread, record: ThreadRecord) -> bool:
+    def _write_record(self, thread: AssistantThread, record: ThreadRecord, messages: int) -> bool:
         """Under `_saving`: write `record` to its project's history; False when it could not be.
+
+        `messages` is the thread's count when `record` was taken. The unsaved mark is cleared only when
+        no message came since and the project is still in the folder written to: else the user's last
+        words are in no file there yet, and the save that brings them may fail.
 
         Never raises: the message was accepted, whatever happens to its file.
         """
@@ -3325,8 +3505,8 @@ class AssistantService:
             )
             return False
         with self._lock:
-            # Also right when a message came since: the project now has a file with the user's words.
-            self._unsaved.pop(thread.instance, None)
+            if thread.messages == messages and self._unsaved.get(thread.instance) == Path(record.project):
+                self._unsaved.pop(thread.instance)
         return True
 
     def holds_unsaved(self, folder: Path) -> bool:
@@ -3384,15 +3564,42 @@ class AssistantService:
             raise AssistantError(f"the agent exited (code {exited.result()})")
         raise AssistantError("the agent did not answer in time")
 
-    async def _drain(self, stream: asyncio.StreamReader | None, source: str) -> None:
+    async def _drain(
+        self, stream: asyncio.StreamReader | None, source: str, closing: asyncio.Event | None = None
+    ) -> None:
+        """Read the agent's stderr to its end, keeping and logging its lines (nothing once `closing`).
+
+        A line over the stream's limit is dropped piece by piece as it comes and noted once, by its length,
+        when it ends: the agent must never block on a pipe that nobody reads.
+        """
         if stream is None:
             return
-        while line := await stream.readline():
-            text = line.decode("utf-8", "replace").rstrip()
+
+        def keep(text: str) -> None:
+            if closing is not None and closing.is_set():
+                return
             # The tail becomes the "Agent stopped" notice, which the thread keeps: redacted (and
             # unparseable lines as notes) as it is kept, like every child tail.
             logs.keep_child_line(self._stderr, text)
             logs.log_child_line(log, source, text)
+
+        dropped, last = 0, b""  # bytes of the present line, when it is too long, and the end of them
+        ended = False
+        while not ended:
+            try:
+                line = await stream.readuntil(b"\n")
+            except asyncio.LimitOverrunError as e:
+                piece = await stream.readexactly(e.consumed)  # in the buffer already
+                dropped, last = dropped + len(piece), piece[-1:]
+                continue
+            except asyncio.IncompleteReadError as e:
+                line, ended = e.partial, True
+            if dropped:
+                size = dropped + len(line) - len(last + line) + len((last + line).rstrip(b"\r\n"))
+                keep(f"(a line of {size} bytes, not logged)")
+                dropped = 0
+            elif line:
+                keep(line.decode("utf-8", "replace").rstrip())
 
     # -------------------------------------------------------------- agent → client
 
@@ -3400,6 +3607,8 @@ class AssistantService:
         with self._lock:
             if not self._owns(thread):
                 return  # a retired thread's output never reaches the current view
+            if thread.turn is not None:
+                thread.turn.update()
             if thread.loading:
                 return  # the replay of a loaded session: the transcript already holds it
             self._apply_update(thread, update)
@@ -3475,6 +3684,8 @@ class AssistantService:
         if retired:
             # A stopped or retired thread asks nobody: its requests are refused.
             return permission_response(permission_option(options, False))
+        if thread.turn is not None:
+            thread.turn.update()
         action = permission_action(tool_call, allow)
         if action == "refuse":
             # The user answers the agent's requests one at a time (`decide`), so an agent that offers no
