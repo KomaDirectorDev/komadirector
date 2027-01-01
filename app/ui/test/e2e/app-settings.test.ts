@@ -220,6 +220,12 @@ for (const name of browserNames) {
       const unlisted = await runKeyCheck(env, UNLISTED);
       assert.equal(unlisted.state, "failed");
       assert.match(unlisted.error ?? "", /GEMINI_API_KEY is not set/);
+      // The core adds this only for a process started while it had the key: a process still running
+      // from before the key was saved would fail without it.
+      assert.match(
+        unlisted.error ?? "",
+        /has a value for GEMINI_API_KEY, but does not pass it to this plugin\..*"secretEnv" in key-check-unlisted\.plugin\.json/,
+      );
 
       // Nothing secret in the app's files, the project or the page log.
       const files = await filesUnder(path.join(env.work, "config"));
