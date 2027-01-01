@@ -1,8 +1,9 @@
 // Per-cut preprocessing pipeline in Arrange (FR-11):
-// add/remove/reorder steps, run pipeline into derived/, preserve originals, toggle Source ⇄ result.
+// add/remove/reorder steps, run pipeline into derived/, preserve originals, toggle Source ⇄ result,
+// and the confirmation dialog for a step on a workflow pack that came with the project.
 import { call } from "@komadirector/core-client";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
@@ -89,6 +90,54 @@ for (const name of browserNames) {
       await page.getByTestId("preprocess-toggle-view").click();
       await page.getByTestId("preview-mode").filter({ hasText: "Result (derived)" }).waitFor();
       assert.equal(await previewImg.getAttribute("data-derived"), "true");
+    });
+
+    test("a run with an unconfirmed pack opens its confirmation dialog, and runs nothing", async () => {
+      // A project received from someone else: the pack's files are there, and nobody confirmed them here.
+      const received = "preprocess.received";
+      const { folder, project } = await call(env.client.api.GET("/project"));
+      const pack = path.join(folder, "workflows", "preprocess-received");
+      await mkdir(pack, { recursive: true });
+      const graph = { 1: { class_type: "EmptyLatentImage", inputs: { width: 64, height: 64, batch_size: 1 } } };
+      const mapping = {
+        schema_version: 1, id: received, version: "1.0.0", role: "preprocess", name: "Received", description: "A test pack.",
+      };
+      await writeFile(path.join(pack, "workflow.json"), JSON.stringify(graph));
+      await writeFile(path.join(pack, "mapping.json"), JSON.stringify(mapping));
+      const cut = project.cuts[1]!;
+      await call(env.client.api.PUT("/cuts/{cut_id}/preprocess", {
+        params: { path: { cut_id: cut.id } },
+        body: { steps: ["preprocess.fake-tone", received].map((pluginId) => ({ pluginId, settings: {}, enabled: true })) },
+      }));
+      await call(env.client.api.POST("/project/open", { body: { folder } }));
+      const jobs = async () => (await call(env.client.api.GET("/jobs"))).jobs.filter((job) => job.tag.includes(cut.id));
+      const trusted = async () =>
+        (await call(env.client.api.GET("/plugins/{plugin_id}/trust", { params: { path: { plugin_id: received } } }))).trusted;
+      assert.equal(await trusted(), false);
+
+      await page.getByTestId("workspace-arrange").click();
+      await page.locator(`[data-testid=cut-cell][data-cut-id="${cut.id}"]`).click();
+      await page.locator(`[data-testid=preprocess-step][data-plugin-id="${received}"]`).waitFor();
+      await page.locator(`[data-testid=preprocess-plugin-select] option[value="${received}"]`).waitFor({ state: "attached" });
+
+      const dialog = page.getByTestId("plugin-trust-dialog");
+      await page.getByTestId("preprocess-run").click();
+      await dialog.waitFor({ timeout: 15_000 });
+      assert.match((await dialog.textContent()) ?? "", /preprocess\.received/);
+      assert.match((await page.getByTestId("preprocess-error").textContent()) ?? "", /has not been confirmed/);
+      assert.deepEqual(await jobs(), [], "the step before it did not run either");
+      await page.getByTestId("trust-cancel-btn").click();
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(await trusted(), false);
+
+      await page.getByTestId("preprocess-run").click();
+      await page.getByTestId("trust-confirm-btn").click({ timeout: 15_000 });
+      await dialog.waitFor({ state: "detached", timeout: 15_000 });
+      assert.equal(await trusted(), true);
+      const answer = page.waitForResponse((r) => r.url().includes("/preprocess/run") && r.request().method() === "POST");
+      await page.getByTestId("preprocess-run").click();
+      assert.equal((await answer).status(), 200);
+      assert.equal(await dialog.count(), 0);
     });
   });
 }

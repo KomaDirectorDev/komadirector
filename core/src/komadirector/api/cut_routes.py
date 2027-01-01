@@ -45,6 +45,7 @@ from .route_support import (
     note_effects,
     project_changed,
     project_view,
+    require_confirmed,
 )
 from .state import (
     CoreState,
@@ -270,9 +271,11 @@ def create_router(state: CoreState) -> APIRouter:
                 return PreprocessRunResult(project=view, jobs=[])
             validated: list[tuple[pl.Plugin, dict[str, Any], BaseModel]] = []
             for step in enabled_steps:
-                plugin = state.plugins.get(step.plugin_id)
-                if plugin is None:
+                entry = state.plugins.get_entry(step.plugin_id)
+                if entry is None:
                     raise PluginNotFoundError(f"no plugin {step.plugin_id!r}")
+                plugin = entry.plugin
+                require_confirmed(state, entry)  # every step, before the first one runs
                 if pl.Role(plugin.role) is not pl.Role.PREPROCESS:
                     raise JobError(f"{step.plugin_id} is a {plugin.role} plugin, expected preprocess")
                 try:
@@ -298,9 +301,11 @@ def create_router(state: CoreState) -> APIRouter:
             tag = f"preprocess {cut_id} ({step_idx + 1}/{total})"
             try:
                 with state.project() as cur:
-                    live_plugin = state.plugins.get(step.plugin_id)
-                    if live_plugin is None:
+                    live = state.plugins.get_entry(step.plugin_id)
+                    if live is None:
                         raise PluginNotFoundError(f"no plugin {step.plugin_id!r}")
+                    live_plugin = live.plugin
+                    require_confirmed(state, live)  # the pack may have changed since the route checked it
                     if pl.Role(live_plugin.role) is not pl.Role.PREPROCESS:
                         raise JobError(
                             f"{step.plugin_id} is a {live_plugin.role} plugin, expected preprocess"

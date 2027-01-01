@@ -48,6 +48,7 @@ class Mutation:
 WQ = "tests/test_workflow_queue.py"
 AQ = "tests/test_assistant_queue.py"
 PC = "tests/test_pack_confirmation.py"
+RC = "tests/test_run_confirmation.py"
 
 
 MUTATIONS = [
@@ -491,6 +492,22 @@ MUTATIONS = [
         "            return True",
         "without_its_grant",
         test_file=PC,
+    ),
+    Mutation(
+        "every preprocess step is checked before the first one runs",
+        "api/cut_routes.py",
+        "                require_confirmed(state, entry)",
+        "                pass",
+        "an_earlier_step_does_not_run",
+        test_file=RC,
+    ),
+    Mutation(
+        "a preprocess step is checked again as it starts",
+        "api/cut_routes.py",
+        "                    require_confirmed(state, live)",
+        "                    pass",
+        "changed_while_the_one_before_ran",
+        test_file=RC,
     ),
     Mutation(
         "an answer's hashes are compared with the approved ones",
