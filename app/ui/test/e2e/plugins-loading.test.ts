@@ -7,16 +7,21 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import type { Page } from "playwright-core";
-import { BROWSERS, browserNames, leavePage, openUi, projectWithCuts, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, browserNames, leavePage, openAssistantDock, openUi, projectWithCuts, saveOnFailure, startEnv, unrouteAndWait } from "./harness.ts";
 
 let current: Page | undefined;
 afterEach(saveOnFailure(() => current, "plugins-loading"));
 
+/** The assistant's agents that come from a plugin. */
+const AGENTS = ["Antigravity (agy)", "Claude Code", "Codex"];
+const LOADING = "Loading plugins…";
 const NONE = /\bno\b[^.]*\bplugins?\b|not installed|none ready/i;
 
-/** The texts on the page about plugins that are missing or on their way; an option of a select counts. */
-async function pluginTexts(page: Page): Promise<string[]> {
-  const texts = await page.locator("p, span, option").evaluateAll((els) => els
+/** The texts in the surface `area` about plugins that are missing or on their way; an option of a select counts. */
+async function pluginTexts(page: Page, area: string): Promise<string[]> {
+  const surface = page.getByTestId(area);
+  await surface.waitFor();
+  const texts = await surface.locator("p, span, option").evaluateAll((els) => els
     .filter((el) => el.childElementCount === 0 && (el instanceof HTMLOptionElement ? el.parentElement! : el).getClientRects().length > 0)
     .map((el) => el.textContent!.trim()));
   return texts.filter((text) => NONE.test(text) || /loading plugins|could not be read/i.test(text));
@@ -33,10 +38,11 @@ for (const name of browserNames) {
         const page = await openUi(browser, env);
         current = page;
 
-        /** Each place: how to get there, and what it says when the list is there and has no plugin for it. */
-        const places: { place: string; go: () => Promise<void>; none: string[] }[] = [
+        /** Each place: how to get there, its surface, and what it says when the list is there and has no plugin for it. */
+        const places: { place: string; area: string; go: () => Promise<void>; none: string[]; waits?: string[] }[] = [
           {
             place: "Export",
+            area: "timeline-export",
             go: async () => {
               await page.getByTestId("workspace-timeline").click();
               await page.getByTestId("timeline-export").waitFor();
@@ -45,6 +51,7 @@ for (const name of browserNames) {
           },
           {
             place: "Fill",
+            area: "fill-workspace",
             go: async () => {
               await page.getByTestId("workspace-fill").click();
               await page.getByTestId("fill-advanced-toggle").click();
@@ -54,6 +61,7 @@ for (const name of browserNames) {
           },
           {
             place: "Preprocessing",
+            area: "preprocess-panel",
             go: async () => {
               await page.getByTestId("workspace-arrange").click();
               const back = page.getByTestId("back-to-grid");
@@ -65,6 +73,7 @@ for (const name of browserNames) {
           },
           {
             place: "Page view",
+            area: "split-side-panel",
             go: async () => {
               await page.evaluate((file) => {
                 const driver = (globalThis as unknown as { __komaDirectorMockDriver: { stubOpenDialog(paths: string[]): void } }).__komaDirectorMockDriver;
@@ -76,7 +85,17 @@ for (const name of browserNames) {
             none: ["No segment plugin available."],
           },
           {
+            place: "Assistant",
+            area: "assistant-agent-select",
+            go: async () => {
+              if (!(await page.getByTestId("assistant-dock").isVisible())) await openAssistantDock(page);
+            },
+            waits: [LOADING, ...AGENTS.map((agent) => `${agent} — ${LOADING}`)],
+            none: AGENTS.map((agent) => `${agent} — Plugin not installed`),
+          },
+          {
             place: "Settings, Agents",
+            area: "settings-agents",
             go: async () => {
               await page.getByTestId("settings-button").click();
               await page.getByTestId("settings-nav-agents").click();
@@ -86,6 +105,7 @@ for (const name of browserNames) {
           },
           {
             place: "Settings, Default plugins",
+            area: "settings-default-plugins",
             go: async () => {
               await page.getByTestId("settings-nav-plugins").click();
               await page.getByTestId("settings-default-plugins").waitFor();
@@ -94,6 +114,7 @@ for (const name of browserNames) {
           },
           {
             place: "Settings, Connections",
+            area: "settings-connections",
             go: async () => {
               await page.getByTestId("settings-nav-connections").click();
               const check = page.getByTestId("service-gemini-check");
@@ -124,21 +145,21 @@ for (const name of browserNames) {
             await held;
             await route.fulfill(fulfilEmpty);
           });
-          for (const { place, go } of places) {
+          for (const { place, area, go, waits = [LOADING] } of places) {
             await go();
-            const texts = await pluginTexts(page);
+            const texts = await pluginTexts(page, area);
             assert.deepEqual(texts.filter((text) => NONE.test(text)), [], `${place} before the list`);
-            assert.ok(texts.includes("Loading plugins…"), `${place} says what it waits for: ${texts.join(" | ")}`);
+            for (const text of waits) assert.ok(texts.includes(text), `${place} says "${text}": ${texts.join(" | ")}`);
           }
           // It arrives, and has no plugin. The last place shows it without being opened again.
           release();
           await page.getByTestId("service-gemini-check").and(page.locator(":enabled")).waitFor();
           await page.getByTestId("settings-dialog").getByRole("button", { name: "Done" }).click();
-          for (const { place, go, none } of places) {
+          for (const { place, area, go, none } of places) {
             await go();
-            const texts = await pluginTexts(page);
+            const texts = await pluginTexts(page, area);
             for (const text of none) assert.ok(texts.includes(text), `${place} says "${text}": ${texts.join(" | ")}`);
-            assert.ok(!texts.includes("Loading plugins…"), `${place} waits no more`);
+            assert.deepEqual(texts.filter((text) => text.includes(LOADING)), [], `${place} waits no more`);
           }
         } finally {
           await unrouteAndWait(page, release);
@@ -149,7 +170,7 @@ for (const name of browserNames) {
           await load((route) => route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ type: "InternalError", message: "broken" }) }));
           await places[0]!.go();
           await page.getByTestId("timeline-export").getByText("The list of plugins could not be read.").waitFor();
-          assert.deepEqual((await pluginTexts(page)).filter((text) => NONE.test(text)), []);
+          assert.deepEqual((await pluginTexts(page, "timeline-export")).filter((text) => NONE.test(text)), []);
         } finally {
           await unrouteAndWait(page);
         }
