@@ -6,7 +6,7 @@ import { call } from "@komadirector/core-client";
 import assert from "node:assert/strict";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { Browser, Page, Request, Route } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, projectWithCuts, saveOnFailure, settleGapClassification, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, openUi, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
 
 const LIMIT = { timeout: 90_000 };
 const NOT_APPLIED = "Not applied yet, so not saved: the intent (Save intent)";
@@ -85,7 +85,9 @@ for (const name of browserNames) {
       await page.waitForFunction((last) => document.querySelector("[data-testid=project-name]")?.textContent !== last, before);
       await page.getByTestId("workspace-fill").click();
       await page.getByTestId("fill-workspace").waitFor();
-      await settleGapClassification(env);
+      // Not `settleGapClassification`: it clears the finished jobs in the core, and the answer to the page's own request
+      // for the classification can come after that. The page then lists a job that is over, and Close asks about it.
+      await settleShownGap(env, page);
       await show("advanced");
       if (action === "evaluate") {
         const [cutA, cutB] = (await call(env.client.api.GET("/project"))).project.cuts;
@@ -139,7 +141,7 @@ for (const name of browserNames) {
         await saveIntent().click();
         await savedIs([], "and can be saved");
         await saveIntent().and(page.locator(":disabled")).waitFor();
-        await settleGapClassification(env); // no job is left for the next test
+        await settleShownGap(env, page); // no job is left for the next test
         await arrange();
         assert.equal(await leftOrStopped(), "left");
       });
@@ -215,7 +217,7 @@ for (const name of browserNames) {
       }
       await gaps().nth(0).click();
       assert.equal(await camera().inputValue(), "");
-      await settleGapClassification(env);
+      await settleShownGap(env, page);
     });
 
     test("a second action that ends without a save leaves the mark of the first", LIMIT, async () => {
@@ -236,7 +238,7 @@ for (const name of browserNames) {
         await unrouteAndWait(page, goOn);
       }
       assert.equal(await camera().inputValue(), "");
-      await settleGapClassification(env);
+      await settleShownGap(env, page);
     });
 
     for (const ends of ["saves", "fails"] as const)
@@ -278,7 +280,7 @@ for (const name of browserNames) {
         } finally {
           await unrouteAndWait(page, goOn);
         }
-        if (ends === "saves") return settleGapClassification(env); // no job is left for the next test
+        if (ends === "saves") return settleShownGap(env, page); // no job is left for the next test
         await arrange();
         assert.equal(await leftOrStopped(), "left");
         assert.deepEqual(await saved(), ["pan"]);
@@ -304,7 +306,7 @@ for (const name of browserNames) {
       assert.deepEqual(await saved(), ["zoom"]);
       assert.equal(puts, 1);
       assert.equal(await camera().inputValue(), "zoom");
-      await settleGapClassification(env);
+      await settleShownGap(env, page);
     });
 
     test("a check that is never answered does not keep the user in, and saves nothing in the next project", LIMIT, async () => {
