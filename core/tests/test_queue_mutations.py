@@ -486,6 +486,14 @@ MUTATIONS = [
         test_file=PC,
     ),
     Mutation(
+        "an Apply asks whether the user saw it",
+        "api/workflow_routes.py",
+        "unseen = None if state.seen_by_user() else _EDIT_UNSEEN",
+        "unseen = None",
+        "an_edit_the_user_saw_on_no_card or whole_graph",
+        test_file=PC,
+    ),
+    Mutation(
         "an assistant request without a grant is not the user's",
         "api/state.py",
         "            return not scope.assistant",

@@ -79,7 +79,7 @@ def require_confirmed(state: CoreState, entry: pl.Registered) -> None:
         raise pl.ProjectPluginUntrustedError(
             f"{role_desc} and has not been confirmed on this machine yet. "
             f"Contents: {safety.summary}. "
-            f"Confirm it via POST /plugins/{plugin.id}/trust before running."
+            "It has to be confirmed in the app before it runs; starting the job again does not help."
         )
 
 

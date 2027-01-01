@@ -204,6 +204,35 @@ async function turn(page: Page, text: string): Promise<string> {
   return (await entries(page, "agent").last().textContent()) ?? "";
 }
 
+/** Writes a pack into the project folder as if it had come with the project; its hashes, as the core computes them. */
+async function receivePack(folder: string, id: string, workflow: unknown, mapping: unknown): Promise<{ wfHash: string; mpHash: string }> {
+  const wfBytes = Buffer.from(`${JSON.stringify(workflow, null, 2)}\n`, "utf8");
+  const mpBytes = Buffer.from(`${JSON.stringify(mapping, null, 2)}\n`, "utf8");
+  const wfHash = `sha256:${createHash("sha256").update(wfBytes).digest("hex")}`;
+  const mpHash = `sha256:${createHash("sha256").update(mpBytes).digest("hex")}`;
+  const packDir = path.join(folder, "workflows", id); // the folder is named like the id
+  const at = "2026-12-14T00:00:00Z";
+  await mkdir(packDir, { recursive: true });
+  await writeFile(path.join(packDir, "workflow.json"), wfBytes);
+  await writeFile(path.join(packDir, "mapping.json"), mpBytes);
+  await writeFile(
+    path.join(packDir, "meta.json"),
+    JSON.stringify({
+      schema_version: 1,
+      pack_id: id,
+      slug: id,
+      origin: "bundled",
+      origin_pack_id: id,
+      active: true,
+      current_revision: "r0001",
+      created_at: at,
+      updated_at: at,
+      revisions: [{ id: "r0001", parent: null, created_at: at, workflow_hash: wfHash, mapping_hash: mpHash, note: "Received pack" }],
+    }),
+  );
+  return { wfHash, mpHash };
+}
+
 for (const name of browserNames) {
   describe(`workflow editing UI (${name})`, () => {
     let comfy: { url: string; close(): Promise<void> };
@@ -367,39 +396,7 @@ for (const name of browserNames) {
       );
       const modifiedWorkflow = structuredClone(pack.workflow) as Record<string, { inputs: Record<string, unknown> }>;
       modifiedWorkflow["6"]!.inputs.steps = 18;
-      const wfBytes = Buffer.from(`${JSON.stringify(modifiedWorkflow, null, 2)}\n`, "utf8");
-      const mpBytes = Buffer.from(`${JSON.stringify(pack.mapping, null, 2)}\n`, "utf8");
-      const wfHash = `sha256:${createHash("sha256").update(wfBytes).digest("hex")}`;
-      const mpHash = `sha256:${createHash("sha256").update(mpBytes).digest("hex")}`;
-
-      const packDir = path.join(proj.folder, "workflows", "generate-comfyui-t2i");
-      await mkdir(packDir, { recursive: true });
-      await writeFile(path.join(packDir, "workflow.json"), wfBytes);
-      await writeFile(path.join(packDir, "mapping.json"), mpBytes);
-      await writeFile(
-        path.join(packDir, "meta.json"),
-        JSON.stringify({
-          schema_version: 1,
-          pack_id: "generate.comfyui-t2i",
-          slug: "generate-comfyui-t2i",
-          origin: "bundled",
-          origin_pack_id: "generate.comfyui-t2i",
-          active: true,
-          current_revision: "r0001",
-          created_at: "2026-12-14T00:00:00Z",
-          updated_at: "2026-12-14T00:00:00Z",
-          revisions: [
-            {
-              id: "r0001",
-              parent: null,
-              created_at: "2026-12-14T00:00:00Z",
-              workflow_hash: wfHash,
-              mapping_hash: mpHash,
-              note: "Received pack",
-            },
-          ],
-        }),
-      );
+      const { wfHash, mpHash } = await receivePack(proj.folder, "generate.comfyui-t2i", modifiedWorkflow, pack.mapping);
 
       // Reopen the project so the core discovers the untrusted project-local override.
       // Fill starts over for the new opening, the chosen plugin included. A choice made before that is lost
@@ -455,6 +452,79 @@ for (const name of browserNames) {
         if (i === 59) throw new Error(`expected generate.comfyui-t2i job to succeed (before=${beforeJobs}, jobs=${JSON.stringify(jobs)})`);
         await page.waitForTimeout(200);
       }
+    });
+
+    test("after an edit in Auto the user confirms the pack once, in Fill and in Arrange", async () => {
+      const PACKS = ["generate.comfyui-t2i", "preprocess.mine"] as const;
+      const [GENERATE, PREPROCESS] = PACKS;
+      const { folder, project } = await call(env.client.api.GET("/project"));
+      const pack = await call(env.client.api.GET("/plugins/{plugin_id}/workflow", { params: { path: { plugin_id: GENERATE } } }));
+      const mapping = {
+        schema_version: 1, id: PREPROCESS, version: "1.0.0", role: "preprocess", name: "Mine", description: "A test pack.", outputs: { nodes: ["8"] },
+      };
+      await receivePack(folder, PREPROCESS, pack.workflow, mapping);
+      await call(env.client.api.POST("/project/open", { body: { folder } }));
+      const cut = project.cuts[0]!;
+      await call(env.client.api.PUT("/cuts/{cut_id}/preprocess", {
+        params: { path: { cut_id: cut.id } },
+        body: { steps: [{ pluginId: PREPROCESS, settings: {}, enabled: true }] },
+      }));
+      const trust = (plugin_id: string) => call(env.client.api.GET("/plugins/{plugin_id}/trust", { params: { path: { plugin_id } } }));
+      const { workflowHash, mappingHash } = await trust(PREPROCESS);
+      await call(env.client.api.POST("/plugins/{plugin_id}/trust", { params: { path: { plugin_id: PREPROCESS } }, body: { workflowHash, mappingHash } }));
+      for (const id of PACKS) assert.equal((await trust(id)).trusted, true, `${id} is confirmed before the edit`);
+
+      // The assistant edits both packs in Auto: no card is shown, and its answers say what is left to do.
+      if (!(await page.getByTestId("assistant-input").isVisible())) await page.getByTestId("assistant-indicator").click();
+      await page.getByTestId("assistant-input").fill("hello");
+      await page.getByTestId("assistant-input").press("Enter");
+      await entries(page, "agent").first().waitFor({ timeout: 30_000 });
+      await idle(page);
+      await page.getByTestId("assistant-mode").selectOption("auto");
+      for (let i = 0; i < 50 && (await call(env.client.api.GET("/assistant"))).mode !== "auto"; i++) await page.waitForTimeout(100);
+      for (const plugin_id of PACKS) {
+        const ops = [{ op: "set_input", node_id: "6", input: "steps", value: 31 }];
+        const staged = JSON.parse((await turn(page, `tool validate_workflow_edit ${JSON.stringify({ plugin_id, ops })}`)).replace(/^result:\s*/, ""));
+        assert.equal(staged.ok, true, JSON.stringify(staged));
+        const args = { plugin_id, proposal_id: staged.proposalId, workflow_hash: staged.workflowHash, mapping_hash: staged.mappingHash };
+        const reply = await turn(page, `tool apply_workflow_edit ${JSON.stringify(args)}`);
+        assert.match(reply, /edited without being shown on a card; confirm it before it runs/);
+        assert.match(reply, /the user has to confirm it in the app first/);
+        assert.equal(await page.getByTestId("approval-allow").count(), 0); // and nobody had to answer one
+        assert.equal((await trust(plugin_id)).trusted, false);
+      }
+      await page.getByTestId("assistant-indicator").click();
+
+      const dialog = page.getByTestId("plugin-trust-dialog");
+      const runsOf = async (id: string) => (await call(env.client.api.GET("/jobs"))).jobs.filter((job) => job.pluginId === id);
+      const confirmed = async (id: string) => {
+        await dialog.waitFor({ timeout: 15_000 });
+        assert.equal(await page.getByTestId("trust-plugin-id").textContent(), id);
+        assert.deepEqual(await runsOf(id), [], "nothing ran before the answer");
+        await page.getByTestId("trust-confirm-btn").click();
+        await dialog.waitFor({ state: "detached", timeout: 15_000 });
+      };
+
+      await page.getByTestId("workspace-fill").click();
+      await page.getByTestId("generate-plugin-select").selectOption(GENERATE);
+      await page.getByTestId("fill-untrusted-review").waitFor({ timeout: 15_000 });
+      await page.getByTestId("generate-btn").click();
+      await confirmed(GENERATE);
+      await page.getByTestId("fill-untrusted-review").waitFor({ state: "detached", timeout: 15_000 });
+      await page.getByTestId("generate-btn").click();
+      for (let i = 0; i < 75 && !(await runsOf(GENERATE)).some((job) => job.state === "succeeded"); i++) await page.waitForTimeout(200);
+      assert.deepEqual((await runsOf(GENERATE)).map((job) => job.state), ["succeeded"]);
+
+      await page.getByTestId("workspace-arrange").click();
+      await page.locator(`[data-testid=cut-cell][data-cut-id="${cut.id}"]`).click();
+      await page.locator(`[data-testid=preprocess-step][data-plugin-id="${PREPROCESS}"]`).waitFor();
+      await page.getByTestId("preprocess-run").click();
+      await confirmed(PREPROCESS);
+      const answer = page.waitForResponse((r) => r.url().includes("/preprocess/run") && r.request().method() === "POST");
+      await page.getByTestId("preprocess-run").click();
+      assert.equal((await answer).status(), 200); // admitted; the ComfyUI plugin itself has no preprocess role
+      assert.equal((await runsOf(PREPROCESS)).length, 1);
+      assert.equal(await dialog.count(), 0);
     });
   });
 }

@@ -235,7 +235,8 @@ class Grant:
     on_card: bool = False
     """The user saw this call on a card and allowed it there (also with Always allow as the answer). False
     when the core issued the grant without asking: a mode, or an Always allow given for an earlier call.
-    Only the core sets it; a new pack is trusted only with it (`CoreState.seen_by_user`)."""
+    Only the core sets it; an edited or new workflow pack is trusted only with it
+    (`CoreState.seen_by_user`)."""
 
 
 class Authorization(Enum):

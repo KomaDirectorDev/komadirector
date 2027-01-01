@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from mcp.server.mcpserver.exceptions import ToolError
 from test_approval_rules import Desk
 from test_plugin_binding import Pack
 from test_project_opening import AUTH, TOKEN
@@ -29,6 +30,7 @@ from komadirector.project.errors import ProjectWriteError
 
 RECEIVED, BASE, NEW = "generate.received", "generate.base", "generate.mine"
 NOTE = "was not confirmed before this edit; confirm it before it runs"
+UNSEEN = "was edited without being shown on a card; confirm it before it runs"
 CREATED = "was created without being shown on a card; confirm it before it runs"
 
 
@@ -136,24 +138,107 @@ def test_an_approved_edit_does_not_confirm_a_received_pack(
     assert room.ran == [77]
 
 
-@pytest.mark.parametrize("mode", MODES)
-def test_an_edit_of_a_confirmed_pack_stays_confirmed(room: Room, mode: str) -> None:
-    room.confirm()
-    room.desk.mode(mode)
-    written = room.edit()
-    assert not any(NOTE in line for line in written["diff"])
-    assert room.trusted() and room.job() == "ran"
-
-
-@pytest.mark.parametrize("mode", MODES)
-def test_the_first_edit_of_a_built_in_pack_is_confirmed(room: Room, mode: str) -> None:
-    room.desk.mode(mode)
-    written = room.edit(BASE)
-    assert not any(NOTE in line for line in written["diff"])
-    assert room.trusted(BASE) and room.job(BASE) == "ran"
-    room.edit(BASE, 78)  # the project's own copy by now
-    assert room.trusted(BASE) and room.job(BASE) == "ran"
+@pytest.mark.parametrize("pack", [RECEIVED, BASE])
+def test_an_edit_allowed_on_its_card_keeps_a_pack_confirmed(room: Room, pack: str) -> None:
+    """A confirmed pack, and the first and second edit of a built-in one (then the project's own copy)."""
+    if pack == RECEIVED:
+        room.confirm()
+    for steps in (77, 78):
+        written = room.edit(pack, steps)
+        assert written["confirmation"] is None
+        assert not any("confirm it" in line for line in written["diff"])
+        assert room.trusted(pack) and room.job(pack) == "ran"
     assert room.ran == [77, 78]
+
+
+def test_the_card_answered_with_always_allow_counts_for_its_own_edit_only(
+    room: Room, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    user = room.desk.user
+
+    def always(method: str, path: str, body: Any = None) -> Any:
+        if path.startswith("/assistant/approvals/"):
+            body = {**body, "always": True}
+        return user(method, path, body)
+
+    room.confirm()
+    with room.desk.service._lock:
+        room.desk.service._mode = "manual"
+    monkeypatch.setattr(Pack, "network", False, raising=False)
+    monkeypatch.setattr(room.desk, "user", always)
+    room.edit()
+    assert room.desk.service._entries[-1].status == "always" and room.trusted()
+    room.edit(steps=78)
+    assert room.desk.service._entries[-1].status == "auto" and not room.trusted()
+
+
+@pytest.mark.parametrize("pack", [RECEIVED, BASE])
+@pytest.mark.parametrize("mode", ["auto", "always"])
+def test_an_edit_the_user_saw_on_no_card_is_not_confirmed(
+    room: Room, mode: str, pack: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A confirmed and a built-in pack alike: the edit is written, and the user is asked before it runs."""
+    caplog.set_level("INFO", logger="komadirector")
+    if pack == RECEIVED:
+        room.confirm()
+    before = room.records()
+    room.desk.mode(mode)
+    written = room.edit(pack)
+    assert room.desk.service._entries[-1].status == "auto"
+    assert room.saved[pack]["1"]["inputs"]["steps"] == 77
+
+    assert not room.trusted(pack) and room.records() == before
+    assert room.job(pack) == "ProjectPluginUntrustedError" and room.ran == []
+    assert any(UNSEEN in line for line in written["diff"])
+    record = room.desk.user("GET", "/assistant/records")["records"][-1]
+    assert any(UNSEEN in line for line in record["workflowDiff"])
+    assert "written but not trusted: it was edited without" in caplog.text
+
+    room.desk.mode("manual")
+    with room.desk.service._lock:
+        room.desk.service._always_tools = set()
+    again = room.edit(pack, 78)  # allowed on a card, which shows this change and not the one before it
+    assert any(NOTE in line for line in again["diff"]) and not room.trusted(pack)
+    room.confirm(pack)
+    assert room.job(pack) == "ran" and room.ran == [78]
+
+
+def test_a_whole_graph_put_into_a_built_in_pack_is_not_confirmed(room: Room) -> None:
+    """An edit may replace everything, also by the graph of a pack nobody confirmed."""
+    room.desk.mode("auto")
+    graph = json.loads(room.desk.call("read_workflow_pack", plugin_id=RECEIVED))["workflow"]
+    staged = json.loads(room.desk.call("validate_workflow_edit", plugin_id=BASE, workflow=graph))
+    hashes = {"workflow_hash": staged["workflowHash"], "mapping_hash": staged["mappingHash"]}
+    room.desk.call("apply_workflow_edit", plugin_id=BASE, proposal_id=staged["proposalId"], **hashes)
+    assert room.saved[BASE]["1"]["inputs"]["steps"] == 66
+    assert not room.trusted(BASE) and room.job(BASE) == "ProjectPluginUntrustedError"
+    assert room.ran == []
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_the_tools_tell_the_agent_that_the_user_has_to_confirm(
+    room: Room, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """In the tool's answer, and in the refusal of a job: it tells the user instead of trying again."""
+    room.desk.mode(mode)
+    for written in (room.edit(), *([_create(room, monkeypatch)] if mode != "manual" else [])):
+        assert "user has to confirm" in written["confirmation"]
+        assert "do not start" in written["confirmation"]
+    room.desk.mode("manual")
+    ends = {"after": room.desk.ids[0], "before": room.desk.ids[1]}
+    with pytest.raises(ToolError, match=r"confirmed in the app.*again does not help"):
+        room.desk.call("generate_candidates", plugin_id=RECEIVED, **ends)
+    assert room.ran == []
+
+
+def test_an_edit_back_to_what_the_user_confirmed_needs_no_question(room: Room) -> None:
+    """The record is there already, so the note does not ask for it again."""
+    room.confirm()  # 66
+    room.desk.mode("auto")
+    assert any(UNSEEN in line for line in room.edit()["diff"])
+    back = room.edit(steps=66)
+    assert back["confirmation"] is None and not any("confirm it" in line for line in back["diff"])
+    assert room.trusted()
 
 
 def test_a_received_pack_over_a_built_in_one_is_not_the_built_in_one(room: Room) -> None:

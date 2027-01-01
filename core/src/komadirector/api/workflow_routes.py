@@ -26,9 +26,9 @@ only through `logs.outside`.
 Trust: only an Apply or Create into the project folder records trust, for the hashes the request
 approved. An Apply does so only when the pack it edits needs no confirmation: a pack of the project must be
 trusted with exactly the hashes the edit was validated against and is written over (`_base_confirmed`).
-Otherwise the edit is written, the pack stays unconfirmed and the change's note says so. A Create does so
-only when the user made it in the app or allowed it on its card (`CoreState.seen_by_user`): a pack that the
-assistant created without a card (Auto, Always allow) is written and stays unconfirmed. A write to a
+And both an Apply and a Create do so only when the user made the change in the app or allowed it on its card
+(`CoreState.seen_by_user`), not when the assistant made it without one (Auto, an earlier Always allow).
+Otherwise the pack is written, stays unconfirmed and the change's note says why. A write to a
 remote store records none, in its answer or in an outcome lookup: a remote's hashes are its own word, also
 those of its validation, and a trust record counts for any project-folder pack with that id and those
 hashes. A result with other hashes than the approved ones is an unknown outcome.
@@ -375,6 +375,7 @@ def _base_confirmed(state: CoreState, plugin: object, plugin_id: str, base: pl.W
 
 
 _EDIT_UNCONFIRMED = "was not confirmed before this edit"
+_EDIT_UNSEEN = "was edited without being shown on a card"
 _CREATE_UNSEEN = "was created without being shown on a card"
 
 
@@ -385,17 +386,21 @@ def _trust_written(
 
     `unconfirmed` says why the write confirms nothing, so that nothing is recorded: the edit was made to a
     pack the user has not confirmed (`_base_confirmed`; an approved edit does not confirm the rest of the
-    pack), or the user did not see the new pack (`CoreState.seen_by_user`). None: record it.
+    pack), or the user did not see the change (`CoreState.seen_by_user`). None: record it.
 
     The pack is written by now, so a trust that cannot be stored does not fail the request: the
     pack stays unconfirmed, and the user is asked before it runs.
 
     Returns:
-        What to add to the change's note: that the pack was not confirmed, else nothing.
+        What to add to the change's note: why the pack has to be confirmed, else nothing (also when the
+        user had confirmed exactly this content before).
     """
     if pl.runner_of(plugin) == pl.REMOTE or pl.workflow_target(plugin) is not None:
         return []
     if unconfirmed is not None:
+        after = (written.after_workflow_hash or "", written.after_mapping_hash or "")
+        if state.trust.is_trusted(written.plugin_id, *after):
+            return []
         log.info("workflow pack %s written but not trusted: it %s", outside(written.plugin_id), unconfirmed)
         return [f"The pack {unconfirmed}; confirm it before it runs"]
     if written.after_workflow_hash and written.after_mapping_hash:
@@ -568,8 +573,9 @@ def create_router(state: CoreState) -> APIRouter:
                 operation_key=key,
             ),
         )
+        unseen = None if state.seen_by_user() else _EDIT_UNSEEN
         untrusted = _trust_written(
-            state, plugin, written, unconfirmed=None if confirmed else _EDIT_UNCONFIRMED
+            state, plugin, written, unconfirmed=unseen if confirmed else _EDIT_UNCONFIRMED
         )
         log.info("workflow edit applied to %s", outside(written.plugin_id))
         written = _refresh(state, plugin, folder, written)

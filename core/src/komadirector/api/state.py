@@ -1099,8 +1099,9 @@ class CoreState:
         """Whether the user made the current request in the app, or allowed this very call on its card.
 
         A grant the core issued without a card (a permission mode, an earlier Always allow) is not
-        seen. Taken only from the request's authorization and the core's own grant, never from a field
-        of the request. Without either (no scope, an assistant request without a grant): False.
+        seen, so a workflow pack written with it is not trusted. Taken only from the request's
+        authorization and the core's own grant, never from a field of the request. Without either
+        (no scope, an assistant request without a grant): False.
         """
         scope = request_scope.get()
         if scope is None:
