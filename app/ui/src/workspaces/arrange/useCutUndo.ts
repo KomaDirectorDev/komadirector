@@ -8,7 +8,7 @@ import { type EditCommand, disabledEditItems, doneText, editShortcut, isTextFiel
 /**
  * Undoes or redoes the next step of the cuts of `project`, as it is shown. It does nothing without one, and while a
  * removal, move, Undo or Redo is on its way: nothing waits, so nothing runs later than the user meant. A step that cannot
- * run says why in Arrange.
+ * run is not sent; Arrange says why.
  */
 export function useRunCutStep(project: ProjectView | null | undefined): (command: EditCommand) => void {
   const { mutateAsync } = useCutSteps();
@@ -20,6 +20,11 @@ export function useRunCutStep(project: ProjectView | null | undefined): (command
       return;
     }
     const { opening, revision } = project;
+    if (step.blocked !== null) {
+      console.info(`arrange: ${command} of the cuts not sent: the step is blocked`);
+      useCutUndoState.setState({ problem: { opening, revision, text: step.blocked } });
+      return;
+    }
     useCutUndoState.setState({ problem: null });
     // Not `mutate` with callbacks: they are not called when Arrange is left before the answer.
     mutateAsync({ command, step: step.step, opening }).then(

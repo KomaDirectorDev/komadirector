@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { Browser, Locator, Page } from "playwright-core";
-import { BROWSERS, type Env, browserNames, openUi, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
+import { BROWSERS, type Env, browserNames, fetchRoute, openUi, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 type Driver = { clickMenu(command: string, opening?: string): void; readonly disabledMenu: readonly string[] };
 type WithDriver = { __komaDirectorMockDriver: Driver };
@@ -371,6 +371,62 @@ for (const name of browserNames) {
       await shown(["c001", "c002", "c003", "c004", "c005"]);
     });
 
+    test("fast moves reach the core one after the other, and Undo does nothing until the last is over", async () => {
+      const start = await project();
+      const moves: number[] = [];
+      page.on("request", (request) => {
+        if (request.url().endsWith("/cuts/move")) moves.push((request.postDataJSON() as { index: number }).index);
+      });
+      const sent = sentSteps();
+      const first = await hold("**/cuts/move");
+      const drawn = (id: string) => page.locator(`[data-testid=cut-cell][data-index="0"][data-cut-id="${id}"]`).waitFor();
+      await cell(0).click();
+      await page.keyboard.press("Alt+End");
+      await first.sent;
+      await drawn("c002");
+      await page.keyboard.press("Alt+Home");
+      await drawn("c001");
+      await settled();
+      assert.deepEqual(moves, [5], "the second move waits");
+      await pressInVain("undo");
+      const second = await hold("**/cuts/move");
+      first.release();
+      await second.sent;
+      await pressInVain("undo");
+      second.release();
+      await menuOff(["edit.redo"]);
+      assert.deepEqual(moves, [5, 0]);
+      await shown(["c001", "c002", "c003", "c004", "c005"]);
+      await projectIs(start, "the last move counts");
+      assert.deepEqual(sent, []);
+      await page.keyboard.press("Control+z");
+      await shown(["c002", "c003", "c004", "c005", "c001"]);
+    });
+
+    test("the late answer of a removal leaves the notice of the removal after it", async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      releasers.push(release);
+      await page.route("**/cuts/delete", async (route) => {
+        const response = await fetchRoute(route); // the core has done it; only the answer is late
+        await gate;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      await cell(0).click();
+      await page.keyboard.press("Delete");
+      await count(4); // told by the core's event
+      await cell(0).click();
+      await cell(1).click({ modifiers: ["Shift"] });
+      await page.keyboard.press("Delete");
+      await settled();
+      release();
+      await count(2);
+      await settled();
+      await notice().filter({ hasText: "Removed 2 cuts" }).waitFor({ timeout: 10_000 });
+      await page.getByTestId("removal-undo").click();
+      await count(4);
+    });
+
     test("a press between the answer and its drawing never asks for a step that is over", async () => {
       await cell(0).click();
       await page.keyboard.press("Delete");
@@ -566,8 +622,10 @@ for (const name of browserNames) {
       await menuOff(["edit.undo", "edit.redo"]);
       await notice().waitFor({ state: "detached" });
       const before = await project();
+      const sent = sentSteps();
       await page.keyboard.press("Control+z");
       await problem("cuts were added or removed since");
+      assert.deepEqual(sent, [], "a step that is shown as blocked is not sent");
       assert.deepEqual(await project(), before);
 
       await call(env.client.api.POST("/cuts/import/undo", { body: { ids: added.cuts.map((cut) => cut.id), restoreBlank: false } }));

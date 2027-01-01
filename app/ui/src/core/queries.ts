@@ -788,6 +788,8 @@ export function inOpening(opening: string): { headers: Record<string, string> } 
 
 /** Marks the removals, moves, Undos and Redos of the cuts, so that `useCutChanges` sees them on their way. */
 const CUT_CHANGE = ["cut-change"];
+/** Moves and removals reach the core in the order they were made. One that waits for its turn is on its way too. */
+const CUT_ORDER = { id: "cut-order" };
 
 /**
  * Whether a removal, move, Undo or Redo of the cuts is on its way: `underWay` as last drawn, and `isUnderWay` right now
@@ -945,6 +947,7 @@ export function useProjectActions() {
     }),
     move: useMutation({
       mutationKey: CUT_CHANGE,
+      scope: CUT_ORDER,
       mutationFn: ({ opening, ...body }: InOpening<{ ids: string[]; index: number }>) => call(client.api.POST("/cuts/move", { body, ...inOpening(opening) })),
       // Show the new order at once; the core's answer replaces it (or the refetch restores it on failure).
       onMutate: async ({ ids, index, opening }) => {
@@ -969,6 +972,7 @@ export function useProjectActions() {
     }),
     remove: useMutation({
       mutationKey: CUT_CHANGE,
+      scope: CUT_ORDER,
       mutationFn: ({ ids, opening }: InOpening<{ ids: string[] }>) => call(client.api.POST("/cuts/delete", { body: { ids }, ...inOpening(opening) })),
       onMutate: started,
       onSuccess: (view, vars, context) => {
