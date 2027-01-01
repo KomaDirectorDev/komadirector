@@ -749,7 +749,7 @@ def test_prompt_failure_after_entry_still_fails_request(app: App, monkeypatch: p
     instead of returning 204 so the UI keeps the draft named and in the box."""
     app.start_session()
 
-    def boom(_thread: Any) -> None:
+    def boom(*_: Any) -> None:
         raise RuntimeError("save thread crashed")
 
     monkeypatch.setattr(app.assistant, "_save_thread", boom)

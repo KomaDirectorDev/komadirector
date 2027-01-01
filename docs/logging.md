@@ -180,7 +180,8 @@ the process plugins' stderr and the tail kept to explain a process death, the re
 non-JSON lines it prints on stdout) and the tail that becomes its job error, the ACP job helpers' agent stderr, the
 assistant agent's stderr, the waifu2x executable's stderr in its probe and job failure text, and the core's own stderr
 in the shell's `core failed` line. Left out:
-- a line longer than 16,000 characters: `(a line of N characters, not logged)`;
+- a line longer than 16,000 characters: `(a line of N characters, not logged)`; one of the assistant agent over 64 KiB
+  is not even held in memory, so its note has the bytes: `(a line of N bytes, not logged)`;
 - a continuation line, whatever came before it: a line that starts with a space or a tab, or that has a carriage
   return followed by one (a folded header value whose header was on an earlier line):
   `(a continuation line, not logged)`. Python tracebacks' indented frame lines are left out with them; the exception
@@ -197,6 +198,9 @@ In code:
   written, not when it was built. `logs.log_child_line()` does this for child stderr. `logs.describe_error(e)` gives the
   error type for the default record; `logs.log_error_detail(log, e)` writes the message as a separate raw record. Take
   a failure's category where it is caught (`type(e).__name__`), never by searching its message.
+  `logs.outside(value)` makes a short value from outside (an id or role a remote store or a pack chose) safe to name in
+  a message: redacted, quoted, escaped and cut to 80 characters, with printable text of any language kept readable. Use
+  it in error texts and `debug` lines; at `info` and above only for the id the request itself is about.
 - **Shell:** `DiagnosticMode` in `diagnostic.ts` (`diagnostic()` in `main.ts`); `rendererRecord()` and
   `consoleSource()` in `log.ts`; `childText()` in `redact.ts`; `CoreProcess.failure` in `core.ts` gives the core's
   failure category.
