@@ -287,6 +287,7 @@ When the core runs a preview job (`POST /jobs` with `stage: "preview"`), it over
 - The user sets the value without touching the environment: the app settings dialog (Settings → Connections) stores it encrypted and the core puts it in its own environment under that name. A real environment variable set when the core started wins. A plugin that runs in the core's process reads it from `os.environ`.
 - **A process plugin gets a credential the app manages only when its manifest lists the name in `secretEnv`** (Section 7.1). These are `GEMINI_API_KEY` and `KOMADIRECTOR_COMFYUI_TOKEN`, whether the user entered the value in the app or set the variable outside it. Declaring an `EnvVarName` setting is not enough, and neither is a name in a job's settings. All other variables of the user's environment still reach your plugin.
 - **Never put service/API endpoint URLs in settings**. Settings are saved into project run records and can be reused when opening someone else's project; an untrusted project must never be able to redirect your API key to another host. Pass endpoint URLs via the plugin constructor or a dedicated environment variable instead.
+- **The name of an environment variable decides which secret is sent.** Mark such a setting as `EnvVarName`: "Reuse settings" of a saved run then keeps the user's own name instead of the one saved in the project.
 
 ---
 

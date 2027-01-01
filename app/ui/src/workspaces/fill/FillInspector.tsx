@@ -9,7 +9,7 @@ import { ModelLicence } from "../../plugins/ModelLicence.tsx";
 import { PluginUnavailable } from "../../plugins/PluginUnavailable.tsx";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
 import { missingPluginText, type Plugin } from "../../plugins/model.ts";
-import { normalizeSettingsSchema, pruneHiddenValues, type SettingsIssue } from "../../plugins/settingsSchema.ts";
+import { normalizeSettingsSchema, pruneHiddenValues, reusedRunSettings, type SettingsIssue } from "../../plugins/settingsSchema.ts";
 import { LEAVE_TIMEOUT_MS } from "../../frame/leaving.ts";
 import { useUi } from "../../state/ui.ts";
 import { applyTracker, usePluginWork, useProjectDraft } from "../../state/projectDrafts.ts";
@@ -943,10 +943,11 @@ export function FillInspector({
     const targetPlugin = matched ?? genPlugin;
     if (matched) setSelectedGenId(matched.id);
     if (targetPlugin) {
-      const hidden = normalizeSettingsSchema(targetPlugin.settingsSchema, targetPlugin.capabilities).hiddenFields;
+      const normalized = normalizeSettingsSchema(targetPlugin.settingsSchema, targetPlugin.capabilities);
+      const key = settingsSchemaSignature(targetPlugin);
       setSettingsByPlugin((prev) => ({
         ...prev,
-        [settingsSchemaSignature(targetPlugin)]: pruneHiddenValues(run.settings, hidden),
+        [key]: reusedRunSettings(run.settings, prev[key] ?? defaultSettingsOf(targetPlugin), normalized),
       }));
     }
     if (run.seed !== null) setSeedText(String(run.seed));

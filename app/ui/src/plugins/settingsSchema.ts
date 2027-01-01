@@ -339,6 +339,24 @@ export function pruneHiddenValues(
   return pruneObject(values, new Set(hiddenFields), "");
 }
 
+/**
+ * The settings of a saved run for the settings form, without the names of environment variables.
+ *
+ * A run is saved in the project, which may come from someone else. The name decides which value is sent to
+ * the plugin's service, so a setting that is or contains one keeps the user's `current` value.
+ */
+export function reusedRunSettings(
+  saved: Record<string, unknown>,
+  current: Record<string, unknown>,
+  { hiddenFields, envVarFields }: Pick<NormalizedSettingsSchema, "hiddenFields" | "envVarFields">,
+): Record<string, unknown> {
+  // Whole top-level settings: a name inside a list or a map has no path of its own in the saved values.
+  const own = new Set(envVarFields.map((field) => field.split(".", 1)[0]!));
+  const pick = (values: Record<string, unknown>, mine: boolean) =>
+    Object.fromEntries(Object.entries(values).filter(([key]) => own.has(key) === mine));
+  return pruneHiddenValues({ ...pick(saved, false), ...pick(current, true) }, hiddenFields);
+}
+
 /** Maps core/Pydantic validation issues into an RJSF `ErrorSchema` tree. */
 export function issuesToExtraErrors(issues: readonly SettingsIssue[]): ErrorSchema {
   const root: JsonObject = {};

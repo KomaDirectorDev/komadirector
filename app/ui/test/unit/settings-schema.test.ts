@@ -5,6 +5,7 @@ import {
   issuesToExtraErrors,
   normalizeSettingsSchema,
   pruneHiddenValues,
+  reusedRunSettings,
 } from "../../src/plugins/settingsSchema.ts";
 import { settingsValidator as validator } from "../../src/plugins/validator.ts";
 
@@ -220,6 +221,49 @@ test("pruneHiddenValues removes top-level and nested hidden keys without mutatin
     nested: { keep: 1 },
   });
   assert.equal(input.mask_feather, 8);
+});
+
+test("reusedRunSettings takes no name of an environment variable from a saved run", () => {
+  const envVar = { type: "string", "x-komadirector": "env-var" };
+  const service = { type: "object", properties: { token_env: envVar, region: { type: "string" } } };
+  const normalized = normalizeSettingsSchema(
+    {
+      type: "object",
+      properties: {
+        steps: { type: "integer" },
+        api_key_env: envVar,
+        other_key_env: { anyOf: [envVar, { type: "null" }], default: null },
+        service,
+        services: { type: "array", items: service },
+        gated: { type: "integer", "x-komadirector": { capability: "mask" } },
+      },
+    },
+    [],
+  );
+  const saved = deepFreeze({
+    steps: 30,
+    api_key_env: "SAVED_A",
+    other_key_env: "SAVED_B",
+    service: { token_env: "SAVED_C", region: "x" },
+    services: [{ token_env: "SAVED_D", region: "x" }],
+    gated: 1,
+  });
+  const current = deepFreeze({
+    steps: 20,
+    api_key_env: "MINE",
+    service: { token_env: "MINE_TOO", region: "y" },
+    services: [],
+    gated: 2,
+  });
+  assert.deepEqual(reusedRunSettings(saved, current, normalized), {
+    steps: 30,
+    api_key_env: "MINE",
+    service: { token_env: "MINE_TOO", region: "y" },
+    services: [],
+  });
+  // Nothing of the user's own: the setting is left out, and the plugin's default applies.
+  assert.deepEqual(reusedRunSettings(saved, {}, normalized), { steps: 30 });
+  assert.equal(saved.api_key_env, "SAVED_A");
 });
 
 test("issuesToExtraErrors maps field, nested, array, and root errors into RJSF ErrorSchema", () => {
