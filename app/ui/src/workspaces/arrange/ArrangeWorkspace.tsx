@@ -76,6 +76,13 @@ export function ArrangeWorkspace({ project }: { project: ProjectView }) {
   }, [undoDone, order, setSelection]);
   const removal = removalToNotice(project, useCutUndoState((s) => s.dismissed));
   const dismissRemoval = useCutUndoState((s) => s.dismiss);
+  const [undoingRemoval, setUndoingRemoval] = useState<string | null>(null);
+  /** The Undo of the notice: of its own removal only, so a second click never takes back the change before it. */
+  const undoRemoval = async (step: string) => {
+    setUndoingRemoval(step);
+    await runCutStep("undo", step);
+    setUndoingRemoval((current) => (current === step ? null : current));
+  };
   // The notice whose Undo is under way: only its own button waits, never a later project's.
   const [undoing, setUndoing] = useState<typeof notice>(null);
   // Undo an import: remove its cuts and bring back the blank cut it replaced. The core refuses it
@@ -227,7 +234,7 @@ export function ArrangeWorkspace({ project }: { project: ProjectView }) {
           <div className="banner" role="status" data-testid="removal-notice">
             <p>
               {removedText(removal)}{" "}
-              <button type="button" data-testid="removal-undo" onClick={() => runCutStep("undo")}>
+              <button type="button" data-testid="removal-undo" disabled={undoingRemoval === removal.step} onClick={() => void undoRemoval(removal.step)}>
                 Undo
               </button>{" "}
               <button type="button" data-testid="removal-dismiss" onClick={() => dismissRemoval(removal.step)}>

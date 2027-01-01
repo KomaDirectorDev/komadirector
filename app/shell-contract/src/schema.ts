@@ -303,7 +303,7 @@ export const events = {
   "file.drop": z.object({ paths: z.array(AbsolutePath).min(1) }),
   /**
    * A menu click. `opening`: the opening the core had announced when it was clicked; the UI ignores
-   * a project command whose opening is not the one it shows.
+   * a `project.` or `edit.` command whose opening is not the one it shows.
    */
   "menu.command": z.object({ command: MenuCommand, opening: Opening.optional() }),
   /**

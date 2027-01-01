@@ -8,7 +8,7 @@ import { after, afterEach, before, beforeEach, describe, test } from "node:test"
 import type { Browser, Locator, Page } from "playwright-core";
 import { BROWSERS, type Env, browserNames, openUi, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
-type Driver = { clickMenu(command: string): void; readonly disabledMenu: readonly string[] };
+type Driver = { clickMenu(command: string, opening?: string): void; readonly disabledMenu: readonly string[] };
 type WithDriver = { __komaDirectorMockDriver: Driver };
 
 for (const name of browserNames) {
@@ -130,7 +130,7 @@ for (const name of browserNames) {
       await projectIs(start, "after Ctrl+Z");
     });
 
-    test("several steps go back and forth with the keys, also pressed faster than the core answers", async () => {
+    test("several steps go back and forth with the keys", async () => {
       const states = [await project()];
       await cell(0).click();
       await page.keyboard.press("Alt+End");
@@ -265,6 +265,203 @@ for (const name of browserNames) {
       held.fail();
       await notSent;
       assert.deepEqual(await project(), moved);
+    });
+
+    /** Counts what the page sends to the core for Undo and Redo from here on. */
+    const sentSteps = () => {
+      const sent: string[] = [];
+      page.on("request", (request) => {
+        const step = /\/cuts\/(undo|redo)$/.exec(new URL(request.url()).pathname)?.[1];
+        if (step && request.method() === "POST") sent.push(step);
+      });
+      return sent;
+    };
+    /** Waits until the page says that it did not send a step. */
+    const notSent = (command: string) =>
+      page.waitForEvent("console", { predicate: (message) => message.text().includes(`${command} of the cuts not sent`), timeout: 10_000 });
+
+    test("the very first removal: an Undo pressed while it is on its way waits for it", async () => {
+      const start = await project();
+      const sent = sentSteps();
+      const held = await hold("**/cuts/delete");
+      await cell(0).click();
+      await page.keyboard.press("Delete");
+      await held.sent;
+      await page.keyboard.press("Control+z");
+      await page.waitForTimeout(200);
+      assert.deepEqual(sent, [], "the Undo waits");
+      held.release();
+      await page.getByTestId("cut-grid-status").filter({ hasText: "Undone: 1 cut is back." }).waitFor({ timeout: 10_000 });
+      await projectIs(start, "after the Undo");
+      assert.deepEqual(sent, ["undo"]);
+    });
+
+    test("a Redo pressed while the Undo before it is on its way waits for it", async () => {
+      await cell(0).click();
+      await page.keyboard.press("Delete");
+      await count(4);
+      const removed = await project();
+      const sent = sentSteps();
+      const held = await hold("**/cuts/undo");
+      await page.keyboard.press("Control+z");
+      await held.sent;
+      await page.keyboard.press("Control+y");
+      held.release();
+      await page.getByTestId("cut-grid-status").filter({ hasText: "Done again: 1 cut is removed." }).waitFor({ timeout: 10_000 });
+      await projectIs(removed, "after the Redo");
+      assert.deepEqual(sent, ["undo", "redo"]);
+    });
+
+    test("presses while an Undo is on its way are one step each, in their order", async () => {
+      const start = await project();
+      await cell(0).click();
+      await page.keyboard.press("Alt+End");
+      await shown(["c002", "c003", "c004", "c005", "c001"]);
+      const moved = await project();
+      await cell(1).click();
+      await page.keyboard.press("Delete");
+      await count(4);
+      const sent = sentSteps();
+      const held = await hold("**/cuts/undo");
+      await page.keyboard.press("Control+z");
+      await held.sent;
+      await page.keyboard.press("Control+z");
+      await page.keyboard.press("Control+Shift+z");
+      held.release();
+      await page.getByTestId("cut-grid-status").filter({ hasText: "Done again: the new order of the cuts." }).waitFor({ timeout: 10_000 });
+      await projectIs(moved, "after two times Undo and a Redo");
+      assert.deepEqual(sent, ["undo", "undo", "redo"]);
+      await page.keyboard.press("Control+z");
+      await projectIs(start, "and one more Undo");
+    });
+
+    test("when the request it waits for fails, an Undo or Redo does nothing", async () => {
+      const sent = sentSteps();
+      let held = await hold("**/cuts/delete");
+      await cell(0).click();
+      await page.keyboard.press("Delete");
+      await held.sent;
+      let dropped = notSent("undo");
+      await page.keyboard.press("Control+z");
+      held.fail();
+      await dropped;
+      assert.deepEqual(sent, []);
+
+      // With a step on both sides: neither a Redo nor a second Undo may act after an Undo that failed.
+      await page.keyboard.press("Alt+End");
+      await shown(["c002", "c003", "c004", "c005", "c001"]);
+      await cell(1).click();
+      await page.keyboard.press("Delete");
+      await count(4);
+      await page.keyboard.press("Control+z");
+      await count(5);
+      await menuOff([]);
+      const now = await project();
+      for (const [key, command] of [["Control+y", "redo"], ["Control+z", "undo"]] as const) {
+        sent.length = 0;
+        held = await hold("**/cuts/undo");
+        await page.keyboard.press("Control+z");
+        await held.sent;
+        dropped = notSent(command);
+        await page.keyboard.press(key);
+        held.fail();
+        await dropped;
+        assert.deepEqual(sent, ["undo"], `${command} after the failed Undo`);
+        assert.deepEqual(await project(), now);
+      }
+      await page.keyboard.press("Control+y"); // a new press acts again
+      await count(4);
+    });
+
+    test("the notice undoes its own removal only, however often its Undo is clicked", async () => {
+      await cell(0).click();
+      await page.keyboard.press("Alt+End");
+      await shown(["c002", "c003", "c004", "c005", "c001"]);
+      const moved = await project();
+      await cell(0).click();
+      await page.keyboard.press("Delete");
+      await count(4);
+      const button = page.getByTestId("removal-undo");
+      const sent = sentSteps();
+      let held = await hold("**/cuts/undo");
+      // Twice before the page is drawn again, as a fast double click can.
+      await button.evaluate((el) => {
+        (el as HTMLButtonElement).click();
+        (el as HTMLButtonElement).click();
+      });
+      await held.sent;
+      assert.equal(await button.isDisabled(), true, "it is used");
+      // One that fails can be tried again.
+      held.fail();
+      await problem("");
+      await page.waitForFunction(() => document.querySelector<HTMLButtonElement>("[data-testid=removal-undo]")?.disabled === false, undefined, { timeout: 10_000 });
+      assert.deepEqual(sent, ["undo"]);
+
+      held = await hold("**/cuts/undo");
+      const second = notSent("undo");
+      await button.evaluate((el) => {
+        (el as HTMLButtonElement).click();
+        (el as HTMLButtonElement).click();
+      });
+      await held.sent;
+      held.release();
+      await second;
+      await notice().waitFor({ state: "detached" });
+      await projectIs(moved, "the move before the removal stays");
+      assert.deepEqual(sent, ["undo", "undo"], "the failed one and the one that ran");
+    });
+
+    test("an Edit command of the menu for another opening is not run, and says so", async () => {
+      const opening = (await call(env.client.api.GET("/project"))).opening;
+      await cell(0).click();
+      await page.keyboard.press("Delete");
+      await count(4);
+      const removed = await project();
+      const sent = sentSteps();
+      const menu = (command: string, of: string) =>
+        page.evaluate(([c, o]) => (globalThis as unknown as WithDriver).__komaDirectorMockDriver.clickMenu(c!, o), [command, of]);
+      const says = (text: string) => page.getByTestId("command-not-run").filter({ hasText: text }).waitFor({ timeout: 10_000 });
+      await menu("edit.undo", "previous-opening");
+      await says("Undo did not run: the open project had just changed.");
+      await menu("edit.undo", opening);
+      await count(5);
+      await menuOff(["edit.undo"]);
+      await menu("edit.redo", "previous-opening");
+      await says("Redo did not run: the open project had just changed.");
+      await menu("edit.redo", opening);
+      await count(4);
+      await projectIs(removed, "after the two that were meant for it");
+      assert.deepEqual(sent, ["undo", "redo"]);
+    });
+
+    test("while the page still reads the project, the Edit menu undoes the text of a field", async () => {
+      const opening = (await call(env.client.api.GET("/project"))).opening;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      releasers.push(release);
+      // A page of its own: a reload could be held back, because the other page may still save which workspace it shows.
+      page = await page.context().newPage();
+      await page.addInitScript((core) => {
+        (globalThis as { __komaDirectorMock?: unknown }).__komaDirectorMock = { core };
+      }, env.client.endpoint);
+      await page.route("**/project", async (route) => {
+        await gate;
+        await route.continue();
+      });
+      await page.goto(`${env.origin}/`);
+      await page.getByTestId("core-state").filter({ hasText: /^ready$/ }).waitFor();
+      await page.evaluate(() => {
+        const field = document.createElement("input");
+        field.id = "typed";
+        document.body.append(field);
+        field.focus();
+      });
+      await menuOff([]);
+      await page.keyboard.insertText("abc");
+      await page.evaluate((o) => (globalThis as unknown as WithDriver).__komaDirectorMockDriver.clickMenu("edit.undo", o), opening);
+      await page.waitForFunction(() => document.querySelector<HTMLInputElement>("#typed")?.value === "", undefined, { timeout: 10_000 });
+      assert.equal(await page.getByTestId("command-not-run").count(), 0);
+      assert.equal(await page.getByTestId("cut-count").count(), 0, "the project was not read before");
     });
 
     test("other work in between stays; cuts that came in between are a reason not to undo", async () => {

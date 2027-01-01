@@ -59,7 +59,10 @@ def redo_blocked(op: OpenProject, work: Mapping[str, str] | None = None) -> str 
     now = cut_work(op.project) if work is None else work
     cuts = {cut.id: cut for cut in op.project.cuts}
     if any(cuts[cut.id] != cut or now.get(cut.id) != step.work.get(cut.id) for cut in step.removed.cuts):
-        return "Cannot redo: a cut it would remove, or a gap beside it, was changed since"
+        return (
+            "Cannot redo: a cut it would remove, or a gap beside it, was changed since, "
+            "by an edit or by a rebuild of the timeline"
+        )
     return None
 
 

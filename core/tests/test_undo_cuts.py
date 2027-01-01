@@ -407,25 +407,78 @@ def test_an_undo_is_refused_when_the_build_that_moved_keys_showed_other_images(k
     refused(op, undo_last, "the timeline was rebuilt or has other items since")
 
 
-def test_removed_keys_come_back_as_they_were_and_a_build_moving_them_is_no_newer_work(
-    keyed: pj.OpenProject,
-) -> None:
+def test_removed_keys_come_back_as_they_were(keyed: pj.OpenProject) -> None:
     op = keyed
     before = op.project
     cuts.delete(op, ["c003"])
-    after = op.project
     timeline_ops.build_timeline(op)
-    assert op.project == after
     undo_last(op)
     same(op, before)
+
+
+def test_redo_sees_a_key_time_saved_without_a_timeline(keyed: pj.OpenProject) -> None:
+    op = keyed
+    op.replace(op.project.model_copy(update={"timeline": []}))
+    cuts.delete(op, ["c003"])
+    undo_last(op)
+    gaps.set_key_time(op, "k0001", 5)  # a build would move 3 and 5 to the same place
+    refused(op, redo_last, "changed since")
+
+
+def test_a_build_that_moves_returned_keys_does_not_stand_in_the_way_of_redo(keyed: pj.OpenProject) -> None:
+    op = keyed
+    cuts.delete(op, ["c003"])
+    undo_last(op)
     timeline_ops.build_timeline(op)
     assert key_times(op) == PLACED
-    redo_last(op)  # the build changed the offsets, not the user
+    redo_last(op)
     assert ids(op) == ["c001", "c002", "c004", "c005"] and op.project.keys == []
     undo_last(op)
-    assert key_times(op) == PLACED  # and the newest offsets come back
+    assert key_times(op) == PLACED  # the newest offsets come back
     gaps.set_key_time(op, "k0001", 9)
-    refused(op, redo_last, "changed since")  # this one is the user's
+    refused(op, redo_last, "changed since")
+
+
+def test_a_build_does_not_hide_a_change_the_user_made_before_it(keyed: pj.OpenProject) -> None:
+    op = keyed
+    op.replace(op.project.model_copy(update={"timeline": []}))
+    cuts.delete(op, ["c003"])
+    undo_last(op)
+    gaps.set_key_time(op, "k0001", 5)
+    timeline_ops.build_timeline(op)
+    assert key_times(op) == PLACED
+    refused(op, redo_last, "changed since")
+
+
+def test_a_build_that_also_drops_an_edit_stands_in_the_way_of_redo(keyed: pj.OpenProject) -> None:
+    op = keyed
+    at = next(i for i, item in enumerate(op.project.timeline) if item.ref == "gaps/x/5.png")
+    timeline_ops.edit_item(op, at, "gaps/x/5.png", {"durationFrames": 40})
+    cuts.delete(op, ["c003"])
+    undo_last(op)
+    timeline_ops.build_timeline(op)
+    assert key_times(op) == PLACED
+    assert not any(item.edited for item in op.project.timeline)
+    refused(op, redo_last, "a rebuild of the timeline")
+
+
+def test_a_build_that_cannot_be_saved_leaves_the_steps(
+    keyed: pj.OpenProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    op = keyed
+    cuts.delete(op, ["c003"])
+    undo_last(op)
+    steps = op.history
+
+    def full(*_: object) -> str:
+        raise ProjectWriteError("disk full")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "save", full)
+        with pytest.raises(ProjectWriteError):
+            timeline_ops.build_timeline(op)
+    assert op.history == steps
+    redo_last(op)
 
 
 def test_a_named_key_cannot_take_the_id_of_a_removed_one(keyed: pj.OpenProject) -> None:

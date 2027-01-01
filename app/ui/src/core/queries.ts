@@ -786,14 +786,15 @@ export function inOpening(opening: string): { headers: Record<string, string> } 
   return { headers: openingHeader(opening) };
 }
 
-/** Removals, moves, Undo and Redo of the cuts run one after the other, so an Undo means the change just asked for. */
+/** Removals, moves, Undo and Redo of the cuts run one after the other, each on what the one before it left. */
 const CUT_STEPS = { id: "cut-steps" };
 const cutChangeFailed = () => useCutUndoState.setState((s) => ({ failed: s.failed + 1 }));
 
 /**
- * Undo or Redo the next step of the cuts, once the changes asked for before it are in. It answers with the step and the
- * project, or null when it has nothing to do any more: another project is shown, there is no step, or a change asked for
- * before it failed (`failed`, the count when the user acted), so the next step is an older one than the user meant.
+ * Undo or Redo the next step of the cuts, once the changes, Undos and Redos asked for before it are over. Which step that
+ * is shows only then. With `only` it runs that step and no other. It answers with the step and the project, or null when
+ * it has nothing to do: another project is shown, there is no such step, or something asked for before it failed
+ * (`failed`, the count when the user acted), so the next step is not the one the user meant.
  */
 export function useCutSteps() {
   const client = useCoreClient();
@@ -802,10 +803,10 @@ export function useCutSteps() {
   const { started, done } = projectAnswers(queryClient, core);
   return useMutation({
     scope: CUT_STEPS,
-    mutationFn: async ({ command, opening, failed }: InOpening<{ command: EditCommand; failed: number }>) => {
+    mutationFn: async ({ command, opening, failed, only }: InOpening<{ command: EditCommand; failed: number; only?: string | undefined }>) => {
       const now = queryClient.getQueryData<ProjectView | null>(keys.project(core));
       const step = now?.opening === opening ? now[command] : null;
-      if (!step || useCutUndoState.getState().failed !== failed) {
+      if (!step || (only !== undefined && step.step !== only) || useCutUndoState.getState().failed !== failed) {
         console.info(`arrange: ${command} of the cuts not sent: the step it was asked for is not there`);
         return null;
       }
@@ -819,7 +820,10 @@ export function useCutSteps() {
       if (ran) done(ran, vars, context);
     },
     // Refused or not answered: the steps shown may be old.
-    onError: () => queryClient.invalidateQueries({ queryKey: keys.project(core) }),
+    onError: () => {
+      cutChangeFailed();
+      return queryClient.invalidateQueries({ queryKey: keys.project(core) });
+    },
   });
 }
 

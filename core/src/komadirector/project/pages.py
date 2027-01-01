@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageChops, ImageDraw, ImageOps
 
-from . import timing
 from .cuts import MAX_IMAGE_BYTES, _check_index, _commit, _next_ids, sniff_format, untouched_blank_cut
 from .errors import ProjectError
 from .gaps import clear_computed_classes
@@ -337,15 +336,10 @@ def cut_work(project: Project) -> dict[str, str]:
 
     It is another one as soon as a gap beside the cut, a key in such a gap, or an edited timeline
     item of the cut or of such a gap changes. What the app makes by itself does not count: a
-    computed gap class, the automatic values of the timeline, and the offset to which a build moves a
-    key that is too early (`timing.fit_key_times`). Preprocessing steps are not in it.
+    computed gap class, and the automatic values of the timeline. Preprocessing steps are not in it.
     """
-    placed = {key.id: key for key in project.keys}
-    for gap in project.gaps if placed else ():
-        if timing.gap_has_timed_keys(gap, placed):
-            placed = timing.fit_key_times(gap, placed, timing.image_frames(project.settings.fps))
     keys_in: dict[str, list[Key]] = defaultdict(list)
-    for key in placed.values():
+    for key in project.keys:
         if key.parent_gap_id is not None:
             keys_in[key.parent_gap_id].append(key)
     edits: dict[str, list[str]] = defaultdict(list)

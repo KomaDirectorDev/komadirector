@@ -5,15 +5,18 @@ import { type ProjectView, useCutSteps } from "../../core/queries.ts";
 import { useUi } from "../../state/ui.ts";
 import { type EditCommand, disabledEditItems, doneText, editShortcut, isTextField, useCutUndoState } from "./cutUndo.ts";
 
-/** Undoes or redoes the next step of the cuts of `project`. A step that cannot run says why in Arrange. */
-export function useRunCutStep(project: ProjectView | null | undefined): (command: EditCommand) => void {
+/**
+ * Undoes or redoes the next step of the cuts of `project`: the one there is when all that was asked for before is over.
+ * With `only`, that step or none. Settles when it is over; a step that cannot run says why in Arrange.
+ */
+export function useRunCutStep(project: ProjectView | null | undefined): (command: EditCommand, only?: string) => Promise<void> {
   const { mutateAsync } = useCutSteps();
-  return useCallback((command) => {
+  return useCallback(async (command, only) => {
     if (!project) return;
     const { opening } = project;
     useCutUndoState.setState({ problem: null });
     // Each call handles its own end: several presses can be on their way.
-    mutateAsync({ command, opening, failed: useCutUndoState.getState().failed }).then(
+    await mutateAsync({ command, opening, failed: useCutUndoState.getState().failed, only }).then(
       (ran) => {
         if (!ran) return;
         useCutUndoState.setState({ done: { text: doneText(command, ran.step), back: command === "undo" ? ran.step.cuts : [] } });
@@ -57,7 +60,8 @@ export function useEditCommands(project: ProjectView | null | undefined, off: bo
     // A text field undoes its own text, and a part of the page with its own history has taken the key already.
     if (command === null || event.defaultPrevented || isTextField(document.activeElement) || blocked()) return;
     event.preventDefault();
-    if (!event.repeat && project?.[command]) run(command); // holding the key down takes back one step
+    // Also without a step now: the change or Undo on its way can bring one. Holding the key down takes back one step.
+    if (!event.repeat) void run(command);
   });
   useEffect(() => {
     const listener = (event: KeyboardEvent) => onKey(event);
@@ -67,7 +71,7 @@ export function useEditCommands(project: ProjectView | null | undefined, off: bo
   const onMenu = (command: EditCommand) => {
     // `execCommand` is the only way for a page to undo in a field what the browser itself would undo there.
     if (isTextField(document.activeElement)) document.execCommand(command);
-    else if (!blocked() && project?.[command]) run(command);
+    else if (!blocked()) void run(command);
   };
   return { onMenu, disabled: disabledEditItems({ inText: false, gridShown, project }) };
 }

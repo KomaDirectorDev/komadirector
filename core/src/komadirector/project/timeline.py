@@ -46,6 +46,7 @@ from .model import (
     TimelineItem,
     retime_items,
 )
+from .pages import cut_work
 from .store import OpenProject
 
 log = logging.getLogger(__name__)
@@ -361,7 +362,12 @@ def build_timeline(op: OpenProject) -> TimelineBuild:
     placed = _placed_keys(op.project)
     saved_keys = [placed[key.id] for key in op.project.keys]
     moved = sum(new != old for new, old in zip(saved_keys, op.project.keys, strict=True))
+    project = op.project
     changed = _save_timeline(op, timeline, saved_keys)
+    if moved and op.history.redo:
+        # Only the offsets that this build gives its keys: a Redo of a removal is not refused for them.
+        placed_only = project.model_copy(update={"keys": saved_keys})
+        op.history = op.history.keys_placed(cut_work(project), cut_work(placed_only))
     if moved:
         log.info("timeline build moved %d keys to make room for the images before them", moved)
     return TimelineBuild(changed, dropped)

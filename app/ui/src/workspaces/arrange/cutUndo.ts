@@ -85,7 +85,7 @@ interface CutUndoState {
   problem: { opening: string; revision: number; text: string } | null;
   /** The last step that ran here. */
   done: StepDone | null;
-  /** Removals and moves that failed: an Undo asked for right after one must not take back the change before it. */
+  /** Removals, moves, Undos and Redos that failed: an Undo or Redo asked for before the failure was known does nothing. */
   failed: number;
   dismiss(step: string): void;
 }

@@ -103,6 +103,24 @@ class CutHistory:
         """After the newest undone step was made again as `step`."""
         return CutHistory((*self.undo, step)[-MAX_STEPS:], self.redo[:-1])
 
+    def keys_placed(self, before: Mapping[str, str], after: Mapping[str, str]) -> CutHistory:
+        """After a build moved keys: where a step for Redo knew the work on a cut, it knows it still.
+
+        `before` and `after` are `pages.cut_work` without and with the new offsets, and nothing else
+        changed. A cut whose work had changed already keeps its old marker, so its Redo stays refused.
+        """
+        redo = tuple(
+            dataclasses.replace(
+                step,
+                work={
+                    cut_id: after.get(cut_id, mark) if before.get(cut_id) == mark else mark
+                    for cut_id, mark in step.work.items()
+                },
+            )
+            for step in self.redo
+        )
+        return dataclasses.replace(self, redo=redo)
+
     def files(self) -> set[str]:
         """The project-relative files that an Undo would bring back into use: cleanup keeps them."""
         return {path for step in self.undo for path in step.files()}

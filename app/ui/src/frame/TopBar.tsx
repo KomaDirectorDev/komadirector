@@ -1,5 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { CoreConnection } from "../core/useCore.ts";
+import { OPENING_UNKNOWN } from "../core/projectScope.ts";
 import { type ProjectView, useSetting, useSettings, useShownOpening } from "../core/queries.ts";
 import { SettingsDialogBody, type SettingsSection } from "../settings/SettingsDialog.tsx";
 import { type AppInfo, MENU_DISABLED_AT_START, getShell } from "../shell/index.ts";
@@ -9,7 +10,7 @@ import { useEditCommands, watchTextFocus } from "../workspaces/arrange/useCutUnd
 import type { Dock } from "../assistant/useDock.ts";
 import { Indicators } from "./Indicators.tsx";
 import { renderedProject, type useProjectCommands } from "./projectCommands.ts";
-import type { ProjectCommand } from "./notRun.ts";
+import type { OpeningCommand } from "./notRun.ts";
 import { REOPEN_LAST_KEY, isReopenLast } from "./resume-model.ts";
 import { type SaveMenuItem, disabledMenuCommands, isSaveShortcut } from "./saveCommands.ts";
 import { saveAsProgressText, useSaveAsState } from "./saveAsState.ts";
@@ -125,14 +126,16 @@ export function TopBar({ project, core, commands, dock }: {
   }, [themeReady, theme]);
 
   // The shell's menu reports clicks with the opening the core had announced; the UI decides what they do. A
-  // project command for another opening than the one shown was clicked while the screen was behind (or is
+  // project command, or Undo and Redo, for another opening than the one shown was clicked while the screen was behind (or is
   // delivered late): it is never applied to what is shown now, and the user is told.
   const shownOpening = useShownOpening();
   const { onMenu: onEditMenu, disabled: disabledEdits } = useEditCommands(project, installingUpdate);
   const onMenu = useEffectEvent((command: string, opening: string | undefined) => {
     if (installingUpdate) return;
-    if (command.startsWith("project.") && opening !== undefined && opening !== shownOpening) {
-      commands.refuseForOtherProject(command as ProjectCommand, opening);
+    // Before the first read answers no project is shown, so Undo and Redo can only mean the text of a field.
+    const named = command.startsWith("project.") || (command.startsWith("edit.") && shownOpening !== OPENING_UNKNOWN);
+    if (named && opening !== undefined && opening !== shownOpening) {
+      commands.refuseForOtherProject(command as OpeningCommand, opening);
       return;
     }
     if (command === "project.new") void commands.newProject();
