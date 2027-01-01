@@ -33,21 +33,23 @@ def _root_gap_around(project: Project, index: int) -> Gap | None:
 def _follow_timeline(project: Project, root: Gap, keys: Mapping[str, Key], empty: Set[int]) -> dict[str, Key]:
     """The keys of `root` whose offsets change, now that the items `empty` have one frame instead of none.
 
-    A key that was where the saved timeline played it stays with its image, so its offset is the start the
-    image really has now. A key that was not (made or moved after the last build) keeps its offset.
+    A key that the saved timeline plays at its offset moves with its item. That item is found by the key's
+    place in the gap tree, never by its image, which can occur more than once: the gap is laid out again as
+    the build did, and the images up to the key must be those of the timeline. Any other key keeps its
+    offset: one without an offset, and one that was made or moved after the last build.
     """
     refs = [item.ref for item in project.timeline]
     first, end = refs.index(root.after) + 1, refs.index(root.before)
-    items = project.timeline[first:end]
-    frames = [item.duration_frames for item in items]
-    saved = [0 if first + i in empty else count for i, count in enumerate(frames)]
-    # Start in the saved timeline -> start now, by image. Of equal ones the last is the key: it has frames.
-    starts = {
-        (item.ref, old): new
-        for item, old, new in zip(
-            items, accumulate(saved, initial=0), accumulate(frames, initial=0), strict=False
-        )
-    }
+    now = [item.duration_frames for item in project.timeline[first:end]]
+    saved = [0 if first + i in empty else count for i, count in enumerate(now)]
+    places: dict[str, tuple[int, int]] = {}  # key -> its item's start in the saved timeline, and now
+    starts = zip(refs[first:end], accumulate(saved, initial=0), accumulate(now, initial=0), strict=False)
+    layout = timing.layout_timed_gap(root, root.after, sum(saved), keys)
+    for spec, (ref, old, new) in zip(layout, starts, strict=False):
+        if spec.ref != ref:
+            break  # not built like this: from here on no place is certain
+        if spec.key_id is not None:
+            places[spec.key_id] = old, new
     changed: dict[str, Key] = {}
 
     def walk(gap: Gap, old_start: int, new_start: int) -> None:
@@ -55,9 +57,10 @@ def _follow_timeline(project: Project, root: Gap, keys: Mapping[str, Key], empty
         key = keys.get(split[0].before) if split is not None else None
         if split is None or key is None:
             return
-        old = old_start + key.time_frames
-        new = starts.get((key.source, old), new_start + key.time_frames)
-        if new - new_start != key.time_frames:
+        old, new = old_start + key.time_frames, new_start + key.time_frames
+        played, plays = places.get(key.id, (None, new))
+        if played == old and plays != new:
+            new = plays
             changed[key.id] = key.model_copy(update={"time_frames": new - new_start})
         walk(split[0], old_start, new_start)
         walk(split[1], old, new)
@@ -66,12 +69,19 @@ def _follow_timeline(project: Project, root: Gap, keys: Mapping[str, Key], empty
     return changed
 
 
+def _with_keys(project: Project, keys: Mapping[str, Key]) -> Project:
+    """`project` with `keys`, after the whole check of the loader (ValidationError when it fails)."""
+    update = {"keys": [keys[key.id] for key in project.keys]}
+    return Project.model_validate(project.model_copy(update=update).to_json_dict())
+
+
 def repair_zero_frames(doc: dict[str, Any]) -> Project | None:
     """Open `doc`, a document of the current version, with one frame for each image that has 0.
 
     Every such item must be an image in a gap with a timed key, and nothing else may be wrong. The keys
-    after such an image move with it, so their offsets agree with the repaired timeline. All other
-    durations, edits, images and texts stay as they are.
+    after such an image move with it, so their offsets agree with the repaired timeline. If the loader
+    refuses that, the keys get the smallest offsets that fit instead, as a build places them
+    (`timing.fit_key_times`). All other durations, edits, images and texts stay as they are.
 
     Args:
         doc: The migrated content of `project.json`; it is not changed.
@@ -98,16 +108,27 @@ def repair_zero_frames(doc: dict[str, Any]) -> Project | None:
     try:
         project = Project.model_validate({**doc, "timeline": filled})
         keys = {key.id: key for key in project.keys}
-        placed = dict(keys)
+        followed = dict(keys)
+        fitted = keys
         for index in empty:
             gap = _root_gap_around(project, index)
             if gap is None or not timing.gap_has_timed_keys(gap, keys):
                 return None
-            placed.update(_follow_timeline(project, gap, keys, set(empty)))
-        moved = sum(placed[key_id] != key for key_id, key in keys.items())
-        update = {"keys": list(placed.values())}
-        repaired = Project.model_validate(project.model_copy(update=update).to_json_dict())
+            followed.update(_follow_timeline(project, gap, keys, set(empty)))
+            fitted = timing.fit_key_times(gap, fitted, timing.image_frames(project.settings.fps))
+        try:
+            rule, placed = "timeline", followed
+            repaired = _with_keys(project, placed)
+        except ValidationError:
+            rule, placed = "smallest offset", fitted
+            repaired = _with_keys(project, placed)
     except ValidationError:
         return None
-    log.warning("project repaired while opening: %d images had 0 frames, %d keys moved", len(empty), moved)
+    moved = sum(placed[key_id] != key for key_id, key in keys.items())
+    log.warning(
+        "project repaired while opening: %d images had 0 frames, %d keys moved (rule: %s)",
+        len(empty),
+        moved,
+        rule,
+    )
     return repaired

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import random
 from collections.abc import Callable, Iterator
@@ -15,7 +16,7 @@ from PIL import Image
 
 from komadirector import project as pj
 from komadirector.api import ApiConfig, create_app
-from komadirector.project import cuts, gaps, pages, store, timing
+from komadirector.project import cuts, gaps, pages, repair, store, timing
 from komadirector.project.model import Gap, Key, ProjectSettings, Run
 from komadirector.project.timeline import (
     build_timeline,
@@ -375,7 +376,7 @@ def test_project_saved_with_zero_frames_opens_repaired(
     assert again.project == op.project  # the image gets its frame and the key the offset that fits
     assert (op.folder / pj.PROJECT_FILE).read_bytes() == raw  # opening changes no file
     assert [p.name for p in op.folder.iterdir() if p.is_file()] == [pj.PROJECT_FILE]
-    assert "1 images had 0 frames, 1 keys moved" in caplog.text
+    assert "1 images had 0 frames, 1 keys moved (rule: timeline)" in caplog.text
     again.save()
     assert pj.open_project(op.folder).project == again.project
     assert not build_timeline(again).changed
@@ -454,45 +455,86 @@ def test_repair_keeps_the_offset_of_a_key_that_was_not_built_yet(
     assert key_times(pj.open_project(op.folder)) == {"k0001": 2, "k0002": 9}
 
 
+def test_repair_leaves_an_untimed_key_whose_image_occurs_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The image of 0 frames is also the source of a key without an offset: the key is not that item."""
+    op = make_project(tmp_path)
+    a, b, c = IMAGES[:3]
+    with monkeypatch.context() as patch:
+        save_like_the_old_build(patch)
+        gaps.set_chosen(op, "c001", "c002", [a, b, c])
+        gaps.accept_key(op, "c001", "c002", c, time_frames=1)
+        gaps.set_chosen(op, "k0001", "c002", [b])
+        gaps.accept_key(op, "k0001", "c002", b)
+        build_timeline(op)
+    assert [frames for _, frames in durations(op)[1:4]] == [1, 0, 15]
+    again = pj.open_project(op.folder)
+    assert key_times(again) == {"k0001": 2, "k0002": 0}
+    check_layout(again)
+    again.save()
+    build_timeline(reopened(again))
+
+
+def test_repair_uses_the_smallest_offsets_when_the_loader_refuses_the_exact_one(
+    old_project: pj.OpenProject, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    op = old_project
+    damaged(op, _as_the_old_build_saved({"k0001": 1}, {IMAGES[1]: 0}))
+    broken = op.project.keys[0].model_copy(update={"time_frames": -1})
+    monkeypatch.setattr(repair, "_follow_timeline", lambda *args: {"k0001": broken})
+    with caplog.at_level("WARNING"):
+        assert pj.open_project(op.folder).project == op.project
+    assert "(rule: smallest offset)" in caplog.text
+
+
+def check_layout(op: pj.OpenProject) -> None:
+    """The first gap plays exactly what its keys' offsets say: the same images, each from the same frame."""
+    root = op.project.gaps[0]
+    bounds = timing.root_gap_slice(op.project, root.after, root.before)
+    assert bounds is not None
+    shown = [(item.ref, item.duration_frames) for item in op.project.timeline[bounds[0] : bounds[1]]]
+    keys = {key.id: key for key in op.project.keys}
+    span = sum(frames for _, frames in shown)
+    layout = timing.layout_timed_gap(root, root.after, span, keys)
+    assert [(spec.ref, spec.duration_frames) for spec in layout] == shown
+
+
 @pytest.mark.parametrize("seed", range(12))
 def test_any_project_of_the_old_build_is_repaired_so_that_keys_and_timeline_agree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int
 ) -> None:
+    """Few images, so that the same one is often in several gaps; keys with and without an offset."""
     rng = random.Random(seed)
     repaired = 0
-    for round_ in range(8):
+    for round_ in range(16):
         op = make_project(tmp_path / str(round_), fps=rng.choice([2, 10, 30]))
         with monkeypatch.context() as patch:
             save_like_the_old_build(patch)
-            gaps.set_chosen(op, "c001", "c002", rng.sample(IMAGES, rng.randint(2, 4)))
-            build_timeline(op)
-            for _ in range(rng.randint(1, 4)):
-                leaves = [g for g in op.project.all_gaps() if not g.children]
-                gap = rng.choice(leaves)
-                used = {ref for g in op.project.all_gaps() for ref in g.chosen}
-                free = [ref for ref in IMAGES if ref not in used]
-                if not gap.chosen and free:
-                    chosen = rng.sample(free, rng.randint(1, min(3, len(free))))
-                    gaps.set_chosen(op, gap.after, gap.before, chosen)
-                    gap = next(
-                        g for g in op.project.all_gaps() if (g.after, g.before) == (gap.after, gap.before)
-                    )
-                span = timing.known_gap_span(op.project, gap)
-                if gap.chosen and span is not None and span > 1:
-                    time = min(rng.choice([1, 2, rng.randint(1, span)]), span - 1)
-                    gaps.accept_key(op, gap.after, gap.before, rng.choice(gap.chosen), time_frames=time)
-                build_timeline(op)
+            for _ in range(rng.randint(1, 5)):
+                leaves = [(g.after, g.before) for g in op.project.all_gaps() if not g.children]
+                pair = rng.choice(leaves) if leaves else ("c001", "c002")
+                gaps.set_chosen(op, *pair, rng.sample(IMAGES[:5], rng.randint(1, 4)))
+                gap = gaps.find_gap(op.project, *pair)
+                assert gap is not None
+                with contextlib.suppress(gaps.GapError):  # the image is a key already, or there is no room
+                    time = rng.choice([None, 1, 2, rng.randint(1, 20)])
+                    gaps.accept_key(op, *pair, rng.choice(gap.chosen), time_frames=time)
+                if rng.random() < 0.5:
+                    build_timeline(op)
                 if not all(frames for _, frames in durations(op)):
                     break  # the old core refused most further changes of such a project
+            build_timeline(op)
         if all(frames for _, frames in durations(op)):
             continue
         repaired += 1
         again = pj.open_project(op.folder)
         assert durations(again) == [(ref, frames or 1) for ref, frames in durations(op)]
-        check_keys_match_timeline(again)
+        check_layout(again)
         again.save()
         again = reopened(again)
-        assert not build_timeline(again).changed
+        untimed = 0 in key_times(again).values()  # a build still has to place such keys
+        assert build_timeline(again).changed == untimed
     assert repaired
 
 
