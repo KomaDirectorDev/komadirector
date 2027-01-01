@@ -267,7 +267,7 @@ export function GapWorkbench({ pair, positions, project, prompts }: {
                 />
               </label>
             </div>
-            <div className="pane-frame single onion-wrap" data-testid="onion-frame">
+            <div className="pane-frame single" data-testid="onion-frame">
               <StageImage
                 source={onionBase === "a" ? cutASource : cutBSource}
                 cssWidth={640}
