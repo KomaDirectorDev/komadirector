@@ -15,7 +15,7 @@ from PIL import Image
 
 from komadirector import project as pj
 from komadirector.api import ApiConfig, create_app
-from komadirector.project import cuts, gaps, pages, timing
+from komadirector.project import cuts, gaps, pages, store, timing
 from komadirector.project.model import Gap, Key, ProjectSettings, Run
 from komadirector.project.timeline import (
     build_timeline,
@@ -412,6 +412,88 @@ def test_repair_after_the_cuts_moved_and_the_image_was_removed(old_project: pj.O
     assert dict(durations(again))[IMAGES[1]] == 1
     build_timeline(again)
     reopened(again)
+
+
+def save_like_the_old_build(patch: pytest.MonkeyPatch) -> None:
+    """Build and save as before #127: keys are not moved and a save checks nothing."""
+    patch.setattr(timing, "fit_key_times", lambda gap, keys, default_frames: dict(keys))
+    patch.setattr(store, "_check_opens", lambda doc: None)
+
+
+def test_repair_keeps_a_key_after_a_nested_one_where_the_timeline_plays_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    op = make_project(tmp_path)
+    a, b, c, d, e = IMAGES[:5]
+    with monkeypatch.context() as patch:
+        save_like_the_old_build(patch)
+        gaps.set_chosen(op, "c001", "c002", [a, b, c])
+        build_timeline(op)
+        gaps.accept_key(op, "c001", "c002", c, time_frames=12)
+        gaps.set_chosen(op, "c001", "k0001", [d, e])
+        gaps.accept_key(op, "c001", "k0001", e, time_frames=1)
+        build_timeline(op)
+    assert [frames for _, frames in durations(op)[1:6]] == [1, 0, 0, 11, 15]
+    again = pj.open_project(op.folder)
+    assert [frames for _, frames in durations(again)[1:6]] == [1, 1, 1, 11, 15]
+    # The outer key had room, but two frames came before it: it moves with its image.
+    assert key_times(again) == {"k0001": 14, "k0002": 3}
+    check_keys_match_timeline(again)
+    again.save()
+    reopened(again)
+    assert not build_timeline(again).changed
+
+
+def test_repair_keeps_the_offset_of_a_key_that_was_not_built_yet(
+    old_project: pj.OpenProject,
+) -> None:
+    op = old_project
+    gaps.set_chosen(op, "k0001", "c002", [IMAGES[3]])
+    gaps.accept_key(op, "k0001", "c002", IMAGES[3], time_frames=9)
+    damaged(op, _as_the_old_build_saved({"k0001": 1}, {IMAGES[1]: 0}))
+    assert key_times(pj.open_project(op.folder)) == {"k0001": 2, "k0002": 9}
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_any_project_of_the_old_build_is_repaired_so_that_keys_and_timeline_agree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    rng = random.Random(seed)
+    repaired = 0
+    for round_ in range(8):
+        op = make_project(tmp_path / str(round_), fps=rng.choice([2, 10, 30]))
+        with monkeypatch.context() as patch:
+            save_like_the_old_build(patch)
+            gaps.set_chosen(op, "c001", "c002", rng.sample(IMAGES, rng.randint(2, 4)))
+            build_timeline(op)
+            for _ in range(rng.randint(1, 4)):
+                leaves = [g for g in op.project.all_gaps() if not g.children]
+                gap = rng.choice(leaves)
+                used = {ref for g in op.project.all_gaps() for ref in g.chosen}
+                free = [ref for ref in IMAGES if ref not in used]
+                if not gap.chosen and free:
+                    chosen = rng.sample(free, rng.randint(1, min(3, len(free))))
+                    gaps.set_chosen(op, gap.after, gap.before, chosen)
+                    gap = next(
+                        g for g in op.project.all_gaps() if (g.after, g.before) == (gap.after, gap.before)
+                    )
+                span = timing.known_gap_span(op.project, gap)
+                if gap.chosen and span is not None and span > 1:
+                    time = min(rng.choice([1, 2, rng.randint(1, span)]), span - 1)
+                    gaps.accept_key(op, gap.after, gap.before, rng.choice(gap.chosen), time_frames=time)
+                build_timeline(op)
+                if not all(frames for _, frames in durations(op)):
+                    break  # the old core refused most further changes of such a project
+        if all(frames for _, frames in durations(op)):
+            continue
+        repaired += 1
+        again = pj.open_project(op.folder)
+        assert durations(again) == [(ref, frames or 1) for ref, frames in durations(op)]
+        check_keys_match_timeline(again)
+        again.save()
+        again = reopened(again)
+        assert not build_timeline(again).changed
+    assert repaired
 
 
 def _zero_cut(doc: dict[str, Any]) -> None:

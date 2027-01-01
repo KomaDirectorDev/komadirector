@@ -242,8 +242,8 @@ the change fails with an error and the last saved file stays.
 
 Opening refuses a damaged `project.json`, with one exception. Older versions could save an image with
 `durationFrames` 0 when a key was too early for the images before it. Such a project is repaired in memory:
-each image of 0 frames in a gap with a timed key gets one frame, and the keys of that gap move as a build moves
-them. All other durations, edits, images and texts stay. The result must pass the whole check of the loader, and
+each image of 0 frames in a gap with a timed key gets one frame, and the keys after it move with their images, so
+that every key's offset agrees with the repaired timeline. All other durations, edits, images and texts stay. The result must pass the whole check of the loader, and
 0 frames anywhere else are still refused. As with a migration, the file changes only on the next write and no
 backup copy is made.
 
