@@ -47,6 +47,7 @@ class Mutation:
 
 WQ = "tests/test_workflow_queue.py"
 AQ = "tests/test_assistant_queue.py"
+PC = "tests/test_pack_confirmation.py"
 
 
 MUTATIONS = [
@@ -449,6 +450,23 @@ MUTATIONS = [
         "    if pl.runner_of(plugin) == pl.REMOTE:",
         "either_marker_of_a_remote_store",
         test_file=WQ,
+    ),
+    Mutation(
+        "an edit confirms no received pack",
+        "api/workflow_routes.py",
+        "    if entry.source is not pl.Source.PROJECT:\n        return True",
+        "    if True:\n        return True",
+        "does_not_confirm_a_received_pack or over_a_built_in_one",
+        test_file=PC,
+    ),
+    Mutation(
+        "the pack before the edit is judged, not the one after it",
+        "api/workflow_routes.py",
+        "_base_confirmed(state, plugin, plugin_id, proposal.base)",
+        "_base_confirmed(state, plugin, plugin_id, pl.WorkflowBase("
+        "workflow_hash=proposal.workflow_hash, mapping_hash=proposal.mapping_hash))",
+        "an_edit_of_a_confirmed_pack",
+        test_file=PC,
     ),
     Mutation(
         "an answer's hashes are compared with the approved ones",

@@ -24,9 +24,12 @@ default-level logs, and so does the id a provider's validation gives a new pack.
 only through `logs.outside`.
 
 Trust: only an Apply or Create into the project folder records trust, for the hashes the request
-approved. A write to a remote store records none, in its answer or in an outcome lookup: a remote's hashes
-are its own word, also those of its validation, and a trust record counts for any project-folder pack
-with that id and those hashes. A result with other hashes than the approved ones is an unknown outcome.
+approved. An Apply does so only when the pack it edits needs no confirmation: a pack of the project must be
+trusted with exactly the hashes the edit was validated against and is written over (`_base_confirmed`).
+Otherwise the edit is written, the pack stays unconfirmed and the change's note says so. A write to a
+remote store records none, in its answer or in an outcome lookup: a remote's hashes are its own word, also
+those of its validation, and a trust record counts for any project-folder pack with that id and those
+hashes. A result with other hashes than the approved ones is an unknown outcome.
 """
 
 from __future__ import annotations
@@ -353,8 +356,29 @@ def _note(state: CoreState, request: Request, written: pl.WorkflowWriteResult, d
     note_effects(state, request, note)
 
 
-def _trust_written(state: CoreState, plugin: object, written: pl.WorkflowWriteResult) -> list[str]:
+def _base_confirmed(state: CoreState, plugin: object, plugin_id: str, base: pl.WorkflowBase) -> bool:
+    """Whether the pack an Apply edits may run without a question: call in the slot, before the write.
+
+    A pack that is not the project's own (built-in, or the user's) needs no confirmation. One of the
+    project needs a trust record for exactly `base`. The write is made only over `base`, compared under
+    the store's lock, so the pack judged here is the one that is edited. Anything unclear counts as not
+    confirmed: another plugin under the id, missing hashes, records that cannot be read.
+    """
+    entry = state.plugins.get_entry(plugin_id)
+    if entry is None or entry.plugin is not plugin:
+        return False
+    if entry.source is not pl.Source.PROJECT:
+        return True
+    return state.trust.is_trusted(plugin_id, base.workflow_hash or "", base.mapping_hash or "")
+
+
+def _trust_written(
+    state: CoreState, plugin: object, written: pl.WorkflowWriteResult, *, confirmed: bool
+) -> list[str]:
     """Trust what an Apply or Create wrote into the project folder; a remote store's pack never.
+
+    `confirmed` False: the edit was made to a pack the user has not confirmed (`_base_confirmed`). An
+    approved edit does not confirm the rest of the pack, so nothing is recorded.
 
     The pack is written by now, so a trust that cannot be stored does not fail the request: the
     pack stays unconfirmed, and the user is asked before it runs.
@@ -364,6 +388,12 @@ def _trust_written(state: CoreState, plugin: object, written: pl.WorkflowWriteRe
     """
     if pl.runner_of(plugin) == pl.REMOTE or pl.workflow_target(plugin) is not None:
         return []
+    if not confirmed:
+        log.info(
+            "workflow pack %s edited but not trusted: it was not confirmed before the edit",
+            outside(written.plugin_id),
+        )
+        return ["The pack was not confirmed before this edit; confirm it before it runs"]
     if written.after_workflow_hash and written.after_mapping_hash:
         try:
             state.trust.trust(written.plugin_id, written.after_workflow_hash, written.after_mapping_hash)
@@ -515,6 +545,7 @@ def create_router(state: CoreState) -> APIRouter:
         except pl.WorkflowEditError:
             state.release_grant()
             raise
+        confirmed = _base_confirmed(state, plugin, plugin_id, proposal.base)
         written = _write(
             state,
             plugin,
@@ -533,7 +564,7 @@ def create_router(state: CoreState) -> APIRouter:
                 operation_key=key,
             ),
         )
-        untrusted = _trust_written(state, plugin, written)
+        untrusted = _trust_written(state, plugin, written, confirmed=confirmed)
         log.info("workflow edit applied to %s", outside(written.plugin_id))
         written = _refresh(state, plugin, folder, written)
         _note(state, request, written, [*proposal.diff.lines, *untrusted])
@@ -609,7 +640,8 @@ def create_router(state: CoreState) -> APIRouter:
                 operation_key=key,
             ),
         )
-        untrusted = _trust_written(state, provider, written)
+        # the whole pack is the approved proposal, and it replaces none (`WorkflowBase.absent`)
+        untrusted = _trust_written(state, provider, written, confirmed=True)
         log.info("workflow pack %s created", outside(written.plugin_id))
         written = _refresh(state, provider, folder, written)
         _note(state, request, written, [*proposal.diff.lines, *untrusted])
