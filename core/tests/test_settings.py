@@ -694,27 +694,36 @@ def test_manual_is_enforced_while_windows_refuses_to_replace_the_settings(
         service._opening, service._token, service._state = "o", "agent-token", "ready"
         service._thread = AssistantThread("o", 1, token="agent-token")
     change = {"order": ["c1", "c0"]}
-    by_auto, _ = asyncio.run(service.request_grant("reorder_cuts", change))
+    by_auto, _ = asyncio.run(asyncio.wait_for(service.request_grant("reorder_cuts", change), 30))
     assert by_auto is not None and service.grant_info(by_auto) is not None
 
-    # Only the clock of the retries: sleeping moves it, and notes the mode in force meanwhile.
+    # Only the clock of the retries: sleeping moves it.
     now = 0.0
-    meanwhile: set[str] = set()
 
     def sleep(seconds: float) -> None:
         nonlocal now
         now += seconds
-        meanwhile.add(service.status(entries=False).mode)
 
     monkeypatch.setattr(fileio, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
     path = state.settings.path
     body = {"mode": "manual"} if route == "/assistant/mode" else "manual"
+    at_each_try: list[tuple[str, bool]] = []  # the mode, and whether Auto's grant still counts
     with refused(path, monkeypatch):
+        refusing = os.replace
+
+        def replace(src: Any, dst: Any) -> None:
+            if Path(dst) == path:
+                kept = service.grant_info(by_auto) is not None
+                at_each_try.append((service.status(entries=False).mode, kept))
+            refusing(src, dst)
+
+        monkeypatch.setattr(os, "replace", replace)
         r = client.put(route, json=body, headers=AUTH)
     assert now >= fileio.REPLACE_RETRY_SECONDS
     assert r.status_code == 500, r.text
     assert "manual is in force, but settings.json could not be written" in r.json()["error"]["message"]
-    assert meanwhile == {"manual"}
+    assert at_each_try[0] == ("manual", False)  # before anything was refused
+    assert set(at_each_try) == {("manual", False)}
     assert client.get("/assistant", headers=AUTH).json()["mode"] == "manual"
     assert client.get("/settings", headers=AUTH).json()["values"][st.ASSISTANT_MODE_KEY] == "manual"
     assert service._session_choice == "manual"
@@ -722,13 +731,13 @@ def test_manual_is_enforced_while_windows_refuses_to_replace_the_settings(
     assert [p.name for p in path.parent.glob(".settings.*")] == []
 
     async def next_change() -> str | None:
-        asked = asyncio.create_task(service.request_grant("reorder_cuts", change))
-        async with asyncio.timeout(30):
+        async with asyncio.timeout(30):  # to the end of the request
+            asked = asyncio.create_task(service.request_grant("reorder_cuts", change))
             while not asked.done() and service._entries[-1].status != "pending":
                 await asyncio.sleep(0.01)
-        assert not asked.done(), "the change did not ask"
-        service.decide(service._entries[-1].id, False, thread_instance=1)
-        return (await asked)[0]
+            assert not asked.done(), "the change did not ask"
+            service.decide(service._entries[-1].id, False, thread_instance=1)
+            return (await asked)[0]
 
     assert service.grant_info(by_auto) is None
     assert asyncio.run(next_change()) is None

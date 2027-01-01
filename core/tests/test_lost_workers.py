@@ -47,7 +47,11 @@ COVERAGE = ("--cov=measured", "--cov=never_imported")
 
 
 def run_inner(folder: Path, *options: str, lose: str = "") -> tuple[int, str]:
-    """Run two passing tests in their own pytest and return its exit code and its output."""
+    """Run two passing tests in their own pytest and return its exit code and its output.
+
+    A parallel run is skipped where pytest-xdist is not installed."""
+    if "-n" in options:
+        pytest.importorskip("xdist")
     (folder / "conftest.py").write_text(CONFTEST, encoding="utf-8")
     (folder / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     (folder / "measured.py").write_text("def one():\n    return 1\n", encoding="utf-8")

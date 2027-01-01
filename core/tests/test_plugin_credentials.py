@@ -208,34 +208,38 @@ def test_close_keeps_credentials_while_an_older_process_reader_runs(tmp_path: Pa
     The grandchild holds the pipe until this test hangs up on it, however slowly the processes start. It
     ends with this test in any case: a listener that is gone ends its connection too."""
     (tmp_path / "holder.py").write_text(HOLDER_PLUGIN, encoding="utf-8")
-    with socket.create_server(("127.0.0.1", 0)) as holder:
-        plugin = ProcessPlugin(
-            Manifest(
-                id="preprocess.fake-holder",
-                runner="process",
-                target="holder.py:Plugin",
-                env={"HOLDER_AUTH": "h0lderC4", "HOLDER_PORT": str(holder.getsockname()[1])},
-                secret_env=["HOLDER_AUTH"],
-            ),
-            tmp_path,
-        )
-        registry = pl.PluginRegistry()
-        registry.load_builtin([lambda: [plugin]])
-        queue = JobQueue(registry, limits={"cpu": 1, "gpu": 1})
-        image = tmp_path / "input.bin"
-        image.write_bytes(b"abc")
-        job = pl.PreprocessInput(image=image)
-        first = queue.submit(plugin.id, job, output_root=tmp_path / "runs", seed=1)
-        assert queue.wait(first.id, 60).state is JobState.FAILED  # it died; its stderr lives on
-        assert plugin.health().status is pl.HealthStatus.OK  # a second process
+    holder = socket.create_server(("127.0.0.1", 0))
+    plugin = ProcessPlugin(
+        Manifest(
+            id="preprocess.fake-holder",
+            runner="process",
+            target="holder.py:Plugin",
+            env={"HOLDER_AUTH": "h0lderC4", "HOLDER_PORT": str(holder.getsockname()[1])},
+            secret_env=["HOLDER_AUTH"],
+        ),
+        tmp_path,
+    )
+    try:
+        with holder:
+            registry = pl.PluginRegistry()
+            registry.load_builtin([lambda: [plugin]])
+            queue = JobQueue(registry, limits={"cpu": 1, "gpu": 1})
+            image = tmp_path / "input.bin"
+            image.write_bytes(b"abc")
+            job = pl.PreprocessInput(image=image)
+            first = queue.submit(plugin.id, job, output_root=tmp_path / "runs", seed=1)
+            assert queue.wait(first.id, 60).state is JobState.FAILED  # it died; its stderr lives on
+            assert plugin.health().status is pl.HealthStatus.OK  # a second process
+            plugin.close()
+            assert logs.redact("late h0lderC4") == f"late {REDACTED}"  # still registered: the old reader runs
+            holder.settimeout(60)
+            holder.accept()[0].close()  # hang up: the grandchild prints its line and ends
+    finally:
+        plugin.close()  # the second process, when an assertion failed before its close
+        deadline = time.monotonic() + 20
+        while any(t.is_alive() for t in plugin._producers) and time.monotonic() < deadline:
+            time.sleep(0.1)
         plugin.close()
-        assert logs.redact("late h0lderC4") == f"late {REDACTED}"  # still registered: the old reader runs
-        holder.settimeout(60)
-        holder.accept()[0].close()  # hang up: the grandchild prints its line and ends
-    deadline = time.monotonic() + 20
-    while any(t.is_alive() for t in plugin._producers) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    plugin.close()
     assert logs.redact("h0lderC4") == "h0lderC4"  # released: no reader is left
 
 
