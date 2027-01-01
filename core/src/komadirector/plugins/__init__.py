@@ -77,6 +77,7 @@ from .contract import (
 from .describe import (
     PluginFacts,
     default_settings,
+    env_var_settings,
     schema_names_secret,
     schema_requires_external,
     settings_schema,
@@ -254,6 +255,7 @@ __all__ = [
     "close_entries",
     "default_settings",
     "discover",
+    "env_var_settings",
     "is_workflow_editable",
     "load_render_timeline",
     "model_licence",

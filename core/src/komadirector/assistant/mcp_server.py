@@ -22,6 +22,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
+from ..plugins.describe import env_var_settings
 from ..project.cuts import CutError, folder_images, zip_images
 from ..project.gaps import end_image
 from ..project.generation import generation_input, saved_intent
@@ -87,8 +88,10 @@ INSTRUCTIONS = (
     "get_project first: it gives cut and key ids and the gap tree. import_cuts brings images in as cuts "
     "(files, a folder or a zip by absolute path); no tool removes cuts. list_plugins describes every setting "
     "(meaning, range, default); get_gap gives the settings of a gap's recent runs, so a request like "
-    "'the same as last time but less noise' changes only that setting. set_intent stores what the author "
-    "wants in a gap (description, timed steps, camera, keep, avoid); generate and prompt tools pass it on "
+    "'the same as last time but less noise' changes only that setting. It leaves out settings that name an "
+    "environment variable (settingsLeftOut): do not set one unless the user gives you the name. "
+    "set_intent stores what the author wants in a gap (description, timed steps, "
+    "camera, keep, avoid); generate and prompt tools pass it on "
     "to the plugin. Changing tools wait for the user's "
     "approval, and every change is recorded with the user's request."
 )
@@ -320,6 +323,16 @@ def _parameters(schema: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _without_key_names(schema: Any, settings: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Settings of a saved run without those that may hold the name of an environment variable.
+
+    A run is saved in the project, which may come from someone else, and the agent repeats what it reads:
+    the name decides which secret is sent. Returns the other settings, and the names of those left out.
+    """
+    hidden = env_var_settings(schema, settings)
+    return {k: v for k, v in settings.items() if k not in hidden}, sorted(hidden)
+
+
 def _plugin_info(p: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": p["id"],
@@ -454,6 +467,14 @@ def build_server(api: CoreApi) -> MCPServer:
             return None
         return run
 
+    async def settings_schema(plugin_id: str) -> Any:
+        """The plugin's settings schema; None, which tells nothing, for one the core does not know."""
+        try:
+            plugin = await api.request("GET", f"/plugins/{quote(plugin_id, safe='')}")
+        except CoreRefusal:
+            return None
+        return plugin.get("settingsSchema") if isinstance(plugin, dict) else None
+
     # -------------------------------------------------------------- read
 
     @server.tool(
@@ -468,23 +489,32 @@ def build_server(api: CoreApi) -> MCPServer:
     @server.tool(
         description=(
             "One gap in detail: prompt, negative prompt, intent, candidates, chosen images, child gaps, "
-            f"and its {RECENT_RUNS} most recent runs with run id, plugin, seed and full settings. Use it to "
-            "repeat or adjust an earlier run."
+            f"and its {RECENT_RUNS} most recent runs with run id, plugin, seed and settings. Use it to "
+            "repeat or adjust an earlier run. settingsLeftOut lists settings whose values are not shown, "
+            "because they are or may hold the name of an environment variable."
         )
     )
     async def get_gap(after: str, before: str) -> str:
         _, gap = await find_gap(after, before)
         out = _gap_summary(gap, after, before)
         recent = []
+        schemas: dict[str, Any] = {}
         for run in gap.get("runs", [])[-RECENT_RUNS:]:
             run_id = _run_id(run)
             full = await full_run(run_id)
+            plugin_id = str(run.get("plugin")).rsplit("@", 1)[0]
+            if plugin_id not in schemas:
+                schemas[plugin_id] = await settings_schema(plugin_id)
+            settings, left_out = _without_key_names(
+                schemas[plugin_id], (full or {}).get("settings", run.get("settings", {}))
+            )
             recent.append(
                 {
                     "run": run_id,
                     "plugin": run.get("plugin"),
                     "seed": run.get("seed"),
-                    "settings": (full or {}).get("settings", run.get("settings", {})),
+                    "settings": settings,
+                    **({"settingsLeftOut": left_out} if left_out else {}),
                     "outputs": run.get("outputs", []),
                 }
             )
@@ -507,7 +537,8 @@ def build_server(api: CoreApi) -> MCPServer:
     @server.tool(
         description=(
             "Compare two runs (run ids from get_gap or get_project) and report what differs: plugin, "
-            "seed, prompt and each setting that changed."
+            "seed, prompt and each setting that changed. settingsLeftOut lists changed settings whose values "
+            "are not shown, because they are or may hold the name of an environment variable."
         )
     )
     async def compare_runs(run_a: str, run_b: str) -> str:
@@ -522,8 +553,13 @@ def build_server(api: CoreApi) -> MCPServer:
             if name not in ("cut_a", "cut_b") and inputs_a.get(name) != inputs_b.get(name):
                 out.setdefault("input", {})[name] = {"a": inputs_a.get(name), "b": inputs_b.get(name)}
         diff = settings_diff(a.get("settings"), b.get("settings"))
-        out["settings"] = {k: {"a": v.before, "b": v.after} for k, v in diff.items()}
+        hidden = set()
+        for run in (a, b):
+            hidden.update(_without_key_names(await settings_schema(str(run.get("pluginId"))), diff)[1])
+        out["settings"] = {k: {"a": v.before, "b": v.after} for k, v in diff.items() if k not in hidden}
         out["same"] = len(out) == 3 and not diff
+        if hidden:
+            out["settingsLeftOut"] = sorted(hidden)
         return json.dumps(out, ensure_ascii=False)
 
     @server.tool(description="Changes made with these tools in this project: tool, request, settings diff.")
