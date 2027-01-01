@@ -20,6 +20,7 @@ from __future__ import annotations
 import importlib.metadata
 import importlib.util
 import logging
+import os
 import sys
 import threading
 import traceback
@@ -302,7 +303,7 @@ class PluginRegistry:
         folder = Path(folder)
         if not folder.is_dir():
             return
-        loaded: list[Path] = []  # the files and packages whose code ran here, also when it failed
+        loaded: list[Path] = []  # the files and packages, also those that failed to load
         declared: list[ExternalPlugin] = []
         for path in sorted(folder.iterdir()):
             if path.name.startswith((".", "_")):
@@ -331,7 +332,7 @@ class PluginRegistry:
                     )
                 continue
             self.add_provided(provided, Source.FOLDER, origin)
-        _warn_of_targets_loaded_here(loaded, declared)
+        _warn_of_targets_loaded_here(folder, loaded, declared)
 
     def _load_manifest(self, path: Path) -> ExternalPlugin | None:
         """Register the plugin a manifest declares and return it; None when the manifest is broken."""
@@ -546,40 +547,66 @@ def _log_problem(what: str, problem: LoadProblem) -> None:
     log.warning("%s: %s", Path(problem.origin).name, problem.error, extra={"raw": True})
 
 
-def _warn_of_targets_loaded_here(loaded: Iterable[Path], declared: Iterable[ExternalPlugin]) -> None:
-    """Log one warning for each loaded file or package that is also the target of a process plugin.
+def _warn_of_targets_loaded_here(
+    folder: Path, loaded: Sequence[Path], declared: Iterable[ExternalPlugin]
+) -> None:
+    """Log one warning for each file or package loaded here that is also a process plugin's target.
+
+    It compares text only, so a target on a slow drive delays nothing, and a failure never ends discovery.
 
     Args:
-        loaded: The files and package folders whose code ran in the core.
-        declared: The plugins of the manifests in the same folder.
+        folder: The plugin folder.
+        loaded: The files and package folders of `folder` that the core loaded, or tried to.
+        declared: The plugins of the manifests in `folder`.
     """
     from .runners import ProcessPlugin  # imported here so plugin processes stay light
 
-    targets: list[tuple[str, Path]] = []
-    for plugin in declared:
-        if isinstance(plugin, ProcessPlugin):
-            try:
-                target = plugin.local_target()
-                if target is not None:
-                    targets.append((plugin.id, target.resolve()))
-            except (OSError, ValueError, RuntimeError) as e:  # a path the system refuses, a loop of links
-                log.warning("plugin %s: its target cannot be looked up (%s)", plugin.id, type(e).__name__)
-    for path in loaded:
-        ids = sorted({plugin_id for plugin_id, target in targets if _is_or_contains(path, target)})
-        if ids:
+    try:
+        ids: dict[Path, set[str]] = {}
+        for plugin in declared:
+            if isinstance(plugin, ProcessPlugin):
+                # `plugin.folder` is `folder` with its links resolved: an absolute target may use either.
+                entry = _entry_of_target(plugin.manifest.target or "", (folder, plugin.folder), loaded)
+                if entry is not None:
+                    ids.setdefault(entry, set()).add(plugin.id)
+        for entry, names in ids.items():
             log.warning(
-                "plugin %s: the code of its target %s also runs in the core, where it can read every "
-                "credential the app manages; start the file or folder name with `_` or keep it outside the "
-                "plugins folder, and change `target` in the manifest to match",
-                ", ".join(ids),
-                path.name,
+                "plugin %s: discovery also loads %s, the file or package of its target, in the core, where "
+                "its code can read the credentials the app manages; start the file or folder name with `_` or "
+                "keep it outside the plugins folder, and change `target` in the manifest to match",
+                ", ".join(sorted(names)),
+                entry.name,
             )
+    except Exception as e:
+        log.warning("cannot check which process plugins the core loads too (%s)", type(e).__name__)
 
 
-def _is_or_contains(path: Path, target: Path) -> bool:
-    """Whether the file or package folder `path` is `target` (resolved) or holds it."""
-    resolved = path.resolve()
-    return target == resolved or resolved in target.parents
+def _entry_of_target(target: str, folders: Iterable[Path], loaded: Sequence[Path]) -> Path | None:
+    """The entry of `loaded` that a manifest's target names or lies in, by its text alone.
+
+    A target that reaches the entry through a link, or by another spelling than the system's case rules
+    make equal (`os.path.normcase`), is not found and goes without a warning.
+    """
+    from .host import split_target  # imported here: the host imports this module
+
+    spec, _, is_file = split_target(target)
+    for folder in folders:
+        path = _comparable(folder, spec)
+        for entry in loaded:
+            own = _comparable(folder, entry.name)
+            if path == own or path.startswith(own + os.sep):
+                return entry
+    if is_file or not all(part.isidentifier() for part in spec.split(".")):
+        return None
+    # A module: its process looks in the manifest's folder first, there for a package before a file.
+    top = spec.split(".", 1)[0]
+    by_name = {entry.name: entry for entry in loaded}
+    return by_name.get(top) or by_name.get(f"{top}.py")
+
+
+def _comparable(folder: Path, name: str) -> str:
+    """`name` in `folder` (or an absolute `name`) as text that is equal for equal paths."""
+    return os.path.normcase(os.path.abspath(os.path.join(folder, name)))
 
 
 def close_entries(entries: Iterable[Registered]) -> None:

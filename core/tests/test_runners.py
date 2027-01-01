@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 import threading
@@ -20,6 +21,7 @@ from komadirector import plugins as pl
 from komadirector.api import ApiConfig, create_app
 from komadirector.api.state import CoreState
 from komadirector.jobs import JobInfo, JobQueue, JobState
+from komadirector.plugins import registry as registry_module
 from komadirector.plugins.registry import _import_file
 from komadirector.plugins.runners import (
     ExternalPlugin,
@@ -576,12 +578,12 @@ PLUGINS = [Plugin, Other]
 
 
 def discover_warnings(caplog: pytest.LogCaptureFixture, folder: Path) -> tuple[list[str], list[str]]:
-    """Discovers `folder`; returns the warnings about code that also runs in the core, and the ids."""
+    """Discovers `folder`; returns the warnings about targets that the core loads too, and the ids."""
     caplog.clear()
     with caplog.at_level("WARNING", logger="komadirector"):
         registry = pl.discover(entry_points=False, folders=[folder])
     try:
-        warnings = [r.getMessage() for r in caplog.records if "also runs in the core" in r.getMessage()]
+        warnings = [r.getMessage() for r in caplog.records if "the app manages" in r.getMessage()]
         return warnings, [entry.plugin.id for entry in registry.entries()]
     finally:
         registry.close()
@@ -664,11 +666,105 @@ def test_two_manifests_for_one_file_give_one_warning(
 def test_a_target_whose_import_fails_in_the_core_is_warned_about(
     plugin_folder: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Its code ran up to the failed import, for example of a package only its own environment has."""
+    """The core does load it, for example up to the import of a package only its own environment has."""
     (plugin_folder / "fake_tool.py").write_text("raise ImportError('needs torch')\n", encoding="utf-8")
     write_process_manifest(plugin_folder, "fake_tool.py")
     warnings, _ = discover_warnings(caplog, plugin_folder)
     assert len(warnings) == 1 and "needs torch" not in warnings[0]
+
+
+def test_the_warning_does_not_claim_that_the_code_ran(
+    plugin_folder: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    (plugin_folder / "fake_tool.py").write_text("def broken(:\n", encoding="utf-8")
+    write_process_manifest(plugin_folder, "fake_tool.py")
+    warnings, _ = discover_warnings(caplog, plugin_folder)
+    assert len(warnings) == 1
+    assert "discovery also loads fake_tool.py" in warnings[0] and "runs" not in warnings[0]
+
+
+@pytest.mark.parametrize(
+    ("target", "present"),
+    [("tool.py", "tool/__init__.py"), ("tool.extra.py:Plugin", "tool.py"), ("sub/tool", "tool.py")],
+)
+def test_a_missing_target_file_is_not_taken_for_a_module_of_a_similar_name(
+    plugin_folder: Path, caplog: pytest.LogCaptureFixture, target: str, present: str
+) -> None:
+    (plugin_folder / present).parent.mkdir(exist_ok=True)
+    (plugin_folder / "fake_tool.py").rename(plugin_folder / present)
+    write_process_manifest(plugin_folder, target)
+    assert discover_warnings(caplog, plugin_folder) == ([], ["preprocess.fake-tool"])
+
+
+def test_a_module_target_means_the_package_when_a_file_has_the_same_name(
+    plugin_folder: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """As Python's import does."""
+    make_package(plugin_folder)
+    (plugin_folder / "toolkit.py").write_text("PLUGINS = []\n", encoding="utf-8")
+    write_process_manifest(plugin_folder, "toolkit:PLUGINS")
+    warnings, _ = discover_warnings(caplog, plugin_folder)
+    assert len(warnings) == 1 and "toolkit.py" not in warnings[0]
+
+
+def during_the_check(
+    monkeypatch: pytest.MonkeyPatch, around: Callable[[Callable[[], None], list[ExternalPlugin]], None]
+) -> None:
+    """Has `around` run the check for targets the core loads too; it gets the check and the plugins."""
+    check: Callable[..., None] = registry_module._warn_of_targets_loaded_here
+
+    def wrapped(*args: Any) -> None:
+        around(lambda: check(*args), args[-1])
+
+    monkeypatch.setattr(registry_module, "_warn_of_targets_loaded_here", wrapped)
+
+
+def test_the_check_for_loaded_targets_does_not_touch_the_file_system(
+    plugin_folder: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A target on a slow drive must not delay discovery."""
+    touched: list[str] = []
+
+    def around(check: Callable[[], None], declared: list[ExternalPlugin]) -> None:
+        def recorded(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
+            def call(*args: Any, **kwargs: Any) -> Any:
+                touched.append(name)
+                return real(*args, **kwargs)
+
+            return call
+
+        with monkeypatch.context() as m:
+            for owner, name in ((os, "stat"), (os, "lstat"), (os, "scandir"), (os.path, "realpath")):
+                m.setattr(owner, name, recorded(name, getattr(owner, name)))
+            check()
+
+    during_the_check(monkeypatch, around)
+    write_process_manifest(plugin_folder, "fake_tool.py", "a")
+    write_process_manifest(plugin_folder, f"{(tmp_path / 'far' / 'x.py').as_posix()}:Plugin", "b", "fake-b")
+    write_process_manifest(plugin_folder, "installed.plugin:Plugin", "c", "fake-c")
+    warnings, _ = discover_warnings(caplog, plugin_folder)
+    assert touched == []
+    assert len(warnings) == 1
+
+
+def test_a_failure_of_the_check_for_loaded_targets_does_not_end_discovery(
+    plugin_folder: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def around(check: Callable[[], None], declared: list[ExternalPlugin]) -> None:
+        manifests = [plugin.manifest for plugin in declared]
+        for plugin in declared:
+            del plugin.manifest
+        try:
+            check()
+        finally:
+            for plugin, manifest in zip(declared, manifests, strict=True):
+                plugin.manifest = manifest
+
+    during_the_check(monkeypatch, around)
+    write_process_manifest(plugin_folder, "fake_tool.py")
+    warnings, ids = discover_warnings(caplog, plugin_folder)
+    assert warnings == [] and ids == ["preprocess.fake-tool"]
+    assert any("(AttributeError)" in r.getMessage() for r in caplog.records)
 
 
 def test_no_warning_when_the_core_does_not_load_the_target(

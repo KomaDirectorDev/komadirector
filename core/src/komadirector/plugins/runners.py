@@ -663,29 +663,6 @@ class ProcessPlugin(ExternalPlugin):
         proc = self._proc
         return proc is not None and proc.poll() is None
 
-    def local_target(self) -> Path | None:
-        """Return the file or package folder the manifest's `target` names, as the plugin's process finds it.
-
-        Returns:
-            Its path; None when there is none, for example for a module installed in the plugin's own
-            environment. A module counts when it lies in the manifest's folder, because the process
-            looks for modules there first.
-        """
-        from .host import _is_windows_drive, _split_drive  # the process's own reading of a target
-
-        target = self.manifest.target or ""
-        spec = (_split_drive(target) if _is_windows_drive(target) else target.partition(":"))[0]
-        path = self.folder / spec
-        if path.exists():
-            return path
-        name = spec.split(".", 1)[0]
-        if not _MODULE_NAME.fullmatch(name):
-            return None
-        if (self.folder / name / "__init__.py").is_file():
-            return self.folder / name
-        module = self.folder / f"{name}.py"
-        return module if module.is_file() else None
-
     def _command(self) -> list[str]:
         python = self.manifest.python or sys.executable
         if self.manifest.python and not Path(python).is_absolute() and ("/" in python or "\\" in python):
@@ -1315,9 +1292,6 @@ def sanitize_reply(message: dict[str, Any]) -> dict[str, Any]:
             value["issues"] = [_issue(i) for i in issues] if isinstance(issues, list) else []
         out["value"] = value
     return out
-
-
-_MODULE_NAME = re.compile(r"[^\W\d]\w*")
 
 
 def _looks_like_module(target: str) -> bool:
