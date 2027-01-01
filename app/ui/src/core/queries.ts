@@ -656,12 +656,14 @@ export function useRevertWorkflow() {
 }
 
 /** Inspect a project-local workflow pack's safety report and trust status. */
+/** What the user confirms of a workflow pack; asked again at each opening of the dialog (`isFetchedAfterMount`). */
 export function usePluginTrust(pluginId: string | null) {
   const client = useCoreClient();
   return useQuery({
     queryKey: keys.pluginTrust(coreKey(client), pluginId ?? ""),
     queryFn: () => call(client.api.GET("/plugins/{plugin_id}/trust", { params: { path: { plugin_id: pluginId! } } })),
     enabled: pluginId !== null,
+    refetchOnMount: "always",
   });
 }
 

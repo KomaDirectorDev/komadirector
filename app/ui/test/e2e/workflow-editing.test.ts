@@ -260,6 +260,28 @@ async function editInAuto(page: Page, env: Env, pluginId: string, steps: number)
   await page.getByTestId("assistant-indicator").click();
 }
 
+const ALEFS = "\u05d0\u05d0\u05d0";
+const BETS = "\u05d1\u05d1\u05d1";
+/** A setting with two right-to-left values, side by side in its line. */
+const RIGHT_TO_LEFT = {
+  op: "set_parameter",
+  name: "mood",
+  spec: { type: "enum", title: "Mood", description: "Mood", default: ALEFS, choices: [ALEFS, BETS], targets: [{ node: "8", input: "filename_prefix" }] },
+};
+
+/** Whether the first of the two values is also shown first. */
+const inOrder = (line: Locator): Promise<boolean> =>
+  line.evaluate((el, values) => {
+    const text = el.firstChild as Text;
+    const [first, second] = values.map((value) => {
+      const range = document.createRange();
+      range.setStart(text, text.data.indexOf(value));
+      range.setEnd(text, text.data.indexOf(value) + value.length);
+      return range.getBoundingClientRect();
+    });
+    return first!.top === second!.top ? first!.right <= second!.left : first!.top < second!.top;
+  }, [ALEFS, BETS]);
+
 for (const name of browserNames) {
   describe(`workflow editing UI (${name})`, () => {
     let comfy: { url: string; close(): Promise<void> };
@@ -332,6 +354,7 @@ for (const name of browserNames) {
           },
           { op: "set_input", node_id: "1", input: "ckpt_name", value: "animagine.safetensors" },
           { op: "set_input", node_id: "3", input: "text", value: LONG_TEXT },
+          RIGHT_TO_LEFT,
           {
             op: "set_parameter",
             name: "checkpoint",
@@ -381,6 +404,8 @@ for (const name of browserNames) {
       for (const part of [long, page.getByTestId("assistant-log")]) {
         assert.equal(await part.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
       }
+
+      assert.equal(await inOrder(page.getByTestId("workflow-approval-diff").locator("li").filter({ hasText: BETS })), true);
 
       // The agent's note is labelled as the agent's, outside the core's words.
       assert.match((await page.getByTestId("workflow-approval-agent").textContent()) ?? "", /Written by the agent.*Add LineArt/s);
@@ -620,6 +645,90 @@ for (const name of browserNames) {
         await page.locator("[data-testid=mask-invert]:enabled").click();
       });
       await page.getByTestId("mask-editor").waitFor({ state: "detached" });
+    });
+
+    test("the confirmation dialog confirms only the pack it showed", async () => {
+      const ID = "generate.changing";
+      const params = { path: { plugin_id: ID } };
+      const { folder } = await call(env.client.api.GET("/project"));
+      const pack = await call(env.client.api.GET("/plugins/{plugin_id}/workflow", { params: { path: { plugin_id: "generate.comfyui-t2i" } } }));
+      await receivePack(folder, ID, pack.workflow, { ...pack.mapping, id: ID });
+      await call(env.client.api.POST("/project/open", { body: { folder } }));
+      const trust = () => call(env.client.api.GET("/plugins/{plugin_id}/trust", { params }));
+      const edit = async (steps: number, ...more: object[]) => {
+        const ops = [{ op: "set_input", node_id: "6", input: "steps", value: steps }, ...more] as never;
+        const { proposalId, workflowHash, mappingHash } = await call(env.client.api.POST("/plugins/{plugin_id}/workflow/validate", { params, body: { ops } }));
+        await call(env.client.api.POST("/plugins/{plugin_id}/workflow/apply", { params, body: { proposalId: proposalId!, workflowHash, mappingHash } }));
+      };
+      const dialog = page.getByTestId("plugin-trust-dialog");
+      const confirm = page.getByTestId("trust-confirm-btn");
+      const changed = page.getByTestId("trust-changed");
+      const hash = () => page.getByTestId("trust-workflow-hash").textContent();
+      const steps = (value: number) => page.getByTestId("trust-contents").getByText(`.steps = ${value}`);
+      await edit(51, RIGHT_TO_LEFT);
+      if (!(await page.getByTestId("plugin").first().isVisible())) await page.getByTestId("plugins-indicator").click();
+      const badge = page.locator(`[data-testid="plugin"][data-plugin-id="${ID}"]`).getByTestId("plugin-project-badge");
+      await badge.click();
+      await page.getByTestId("trust-contents").locator("summary").click();
+      await steps(51).waitFor();
+      assert.equal(await inOrder(page.getByTestId("trust-contents").locator("li").filter({ hasText: BETS })), true);
+
+      // The pack is edited while the user reads: the dialog stays as it is, says so, and cannot confirm.
+      const shown = await hash();
+      const place = (await confirm.boundingBox())!;
+      await edit(52);
+      await changed.waitFor({ timeout: 15_000 });
+      assert.equal(await hash(), shown);
+      assert.equal(await steps(52).count(), 0);
+      assert.equal(await confirm.isDisabled(), true);
+      assert.deepEqual(await confirm.boundingBox(), place, "the button did not move");
+      await page.mouse.click(place.x + place.width / 2, place.y + place.height / 2);
+      await dialog.waitFor();
+      assert.equal((await trust()).trusted, false);
+
+      // What was read for an earlier dialog is not shown in the next one, also while the core has not answered yet.
+      await page.getByTestId("trust-cancel-btn").click();
+      await dialog.waitFor({ state: "detached" });
+      const held: (() => void)[] = [];
+      let hold = true;
+      const url = `**/plugins/${ID}/trust`;
+      await page.route(url, async (route) => {
+        if (hold && route.request().method() === "GET") await new Promise<void>((resolve) => held.push(resolve));
+        await route.continue();
+      });
+      const release = () => {
+        hold = false;
+        for (const go of held.splice(0)) go();
+      };
+      await badge.click();
+      await dialog.waitFor();
+      for (let i = 0; i < 50 && held.length === 0; i++) await page.waitForTimeout(100);
+      assert.equal(held.length > 0, true, "the dialog asks the core again");
+      assert.equal(await confirm.count(), 0);
+      release();
+      await confirm.waitFor();
+      assert.equal(await changed.count(), 0);
+
+      // Confirmed before the page heard of an edit: the core refuses the pack that was shown.
+      hold = true;
+      await edit(53);
+      await confirm.click();
+      await page.getByTestId("trust-confirm-error").waitFor();
+      assert.equal((await trust()).trusted, false);
+      release();
+
+      // The user asks for the pack as it is now, and confirms that one.
+      await page.getByTestId("trust-show-new").click();
+      await changed.waitFor({ state: "detached" });
+      assert.equal(await page.getByTestId("trust-confirm-error").count(), 0);
+      await page.getByTestId("trust-contents").locator("summary").click();
+      await steps(53).waitFor();
+      const now = await trust();
+      assert.equal(await hash(), now.workflowHash.slice(0, 12));
+      await confirm.click();
+      await dialog.waitFor({ state: "detached", timeout: 15_000 });
+      assert.equal((await trust()).trusted, true);
+      await page.unroute(url);
     });
   });
 }

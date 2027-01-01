@@ -395,6 +395,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .warn-btn { border-color: var(--warn); background: var(--warn-soft); color: var(--ink); }
 .trust-dialog { width: min(560px, calc(100vw - var(--space-7))); max-height: calc(100vh - 2 * var(--space-6)); padding: 0; }
 .trust-dialog-body { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--dialog-padding); max-height: calc(100vh - 2 * var(--space-6)); overflow: auto; }
+.trust-dialog-actions { position: sticky; bottom: calc(-1 * var(--dialog-padding)); margin-bottom: calc(-1 * var(--dialog-padding)); padding: var(--space-3) 0 var(--dialog-padding); background: var(--panel); }
+.trust-dialog-notices { position: absolute; left: 0; right: 0; bottom: 100%; background: var(--panel); }
+.trust-dialog-notices > * { margin: 0; border-top: 1px solid var(--warn); }
 .trust-dialog-head { display: flex; align-items: center; gap: var(--toolbar-gap); }
 .trust-dialog-head h2 { margin: 0; }
 .trust-plugin-id { margin: 0; font-family: ui-monospace, monospace; font-size: var(--text-sm); }

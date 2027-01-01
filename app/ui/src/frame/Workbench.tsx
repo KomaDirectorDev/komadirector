@@ -169,7 +169,7 @@ export function Workbench({ core }: { core: CoreConnection }) {
           onChoose={(choice) => void commands.finishUntitled(choice)}
         />
       ) : null}
-      {trustDialogPluginId ? <PluginTrustDialog pluginId={trustDialogPluginId} onClose={closeTrustDialog} /> : null}
+      {trustDialogPluginId ? <PluginTrustDialog key={trustDialogPluginId} pluginId={trustDialogPluginId} onClose={closeTrustDialog} /> : null}
       <div className="body">
         <main className="workspace" onPointerDownCapture={onAction} onKeyDown={onAction} onClick={onAction} onInput={onAction}>
           {body}
