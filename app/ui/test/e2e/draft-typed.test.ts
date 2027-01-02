@@ -1517,9 +1517,15 @@ for (const name of browserNames) {
       const offer = page.getByTestId("drafted-text");
       await offer.getByRole("button", { name: "Use this text" }).click();
       await offer.filter({ hasText: MINE }).getByRole("button", { name: "Put back" }).waitFor();
+      // The project holds the edited text before the page knows it. With a Put back pressed before that, the text counts as
+      // unsaved, so leaving Fill saves it again, and stays when that fails too. The badge names the writer in the version
+      // the page has: first the draft's, so that "manual" can only come from the edited text.
+      const writer = page.getByTestId("gap-prompt-by");
+      await writer.filter({ hasText: "prompt.template@" }).waitFor();
       await prompt().fill("edited draft");
       await page.getByTestId("fill-advanced-toggle").focus();
       await savedAs({ text: "edited draft", by: null });
+      await writer.filter({ hasText: "manual" }).waitFor();
       const lost = await loseAnswers(false);
       try {
         await offer.filter({ hasText: MINE }).getByRole("button", { name: "Put back" }).click();
