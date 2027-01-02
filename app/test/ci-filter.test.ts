@@ -48,6 +48,17 @@ test("the UI's browser tests import no unit test module", () => {
   assert.deepEqual(e2e.filter(([, target]) => /^ui\/test\/unit\/.*\.test(\.ts)?$/.test(target)), []);
 });
 
+// By its folder, a shell test runs in exactly one place: test/unit/ on every pull request (test:coverage), test/ itself
+// with the Electron suites (test:electron).
+test("every shell test file is in a folder that a script runs, and only those that start the app wait for the Electron suites", async () => {
+  const tests: string[] = [];
+  for await (const file of glob("shell-electron/test/**/*.test.ts", { cwd: app })) tests.push(file.replaceAll("\\", "/"));
+  assert.ok(tests.length > 0);
+  assert.deepEqual(tests.filter((file) => !/^shell-electron\/test\/(unit\/)?[^/]+$/.test(file)), [], "no script runs these");
+  const starting = new Set(all.get("shell-electron")!.filter(([, target]) => /^shell-electron\/test\/(launch|product-check)\.ts$/.test(target)).map(([file]) => file));
+  assert.deepEqual(tests.filter((file) => !file.includes("/unit/") && !starting.has(file)), [], "these need no Electron: move them to test/unit/");
+});
+
 test("no package imports the UI", () => {
   assert.deepEqual(crossing.filter(([, target]) => /^ui(\/|$)/.test(target)), []);
 });

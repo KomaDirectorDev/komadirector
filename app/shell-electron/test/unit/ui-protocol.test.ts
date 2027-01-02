@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, test } from "node:test";
-import { UI_CSP, resolveUiFile } from "../src/ui-protocol.ts";
+import { UI_CSP, resolveUiFile } from "../../src/ui-protocol.ts";
 
 let root: string;
 let dist: string;

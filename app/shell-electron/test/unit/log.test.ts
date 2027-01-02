@@ -19,8 +19,8 @@ import {
   rendererRecord,
   timestamp,
   writeRendererRecord,
-} from "../src/log.ts";
-import { REDACTED, registerSecret } from "../src/redact.ts";
+} from "../../src/log.ts";
+import { REDACTED, registerSecret } from "../../src/redact.ts";
 
 describe("FileLogger", () => {
   let dir: string;

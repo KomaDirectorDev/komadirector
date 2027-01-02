@@ -11,9 +11,9 @@ import {
   assertReleaseSigning,
   installerConfig,
   signingPlan,
-} from "../installer/config.ts";
-import { isLocalTestFeed, isLoopbackFeedUrl } from "../src/update-feed.ts";
-import { type NpmNotice, npmNotices, renderNotices, unapprovedLicences } from "../installer/notices.ts";
+} from "../../installer/config.ts";
+import { isLocalTestFeed, isLoopbackFeedUrl } from "../../src/update-feed.ts";
+import { type NpmNotice, npmNotices, renderNotices, unapprovedLicences } from "../../installer/notices.ts";
 
 const inputs = {
   coreBundle: "/bundle/komadirector-core",
@@ -181,7 +181,7 @@ describe("MAC_SIGN_IGNORE", () => {
 });
 
 describe("notices", () => {
-  const appRoot = path.resolve(import.meta.dirname, "..", "..");
+  const appRoot = path.resolve(import.meta.dirname, "..", "..", "..");
   it("lists the app's runtime npm packages with licence texts and no dev tools", () => {
     const notices = npmNotices(appRoot);
     const names = notices.map((n) => n.name);

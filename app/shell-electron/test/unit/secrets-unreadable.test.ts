@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { SecretsHandOver } from "@komadirector/shell-contract";
-import { SECRETS_FILE, SecretStore, type SecretsIo } from "../src/secrets.ts";
-import { fakeEncryptor } from "./fake-encryptor.ts";
+import { SECRETS_FILE, SecretStore, type SecretsIo } from "../../src/secrets.ts";
+import { fakeEncryptor } from "../fake-encryptor.ts";
 
 const TOKEN = "KOMADIRECTOR_COMFYUI_TOKEN";
 const KEY = "GEMINI_API_KEY";

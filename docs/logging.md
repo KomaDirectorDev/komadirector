@@ -410,7 +410,7 @@ name (no folders, query or fragment) and line number; with diagnostic mode on it
 - `core/tests/test_plugin_secret_env.py`: a process plugin's start line names the managed credentials passed and
   withheld, never a value.
 - `plugins/webcodecs/tests/test_webcodecs.py`: the render runtime's start and exit as typed events.
-- `app/shell-electron/test/log.test.ts`, `redact.test.ts`, `diagnostic.test.ts`: the shell logger (per-run files, caps,
+- `app/shell-electron/test/unit/log.test.ts`, `redact.test.ts`, `diagnostic.test.ts`: the shell logger (per-run files, caps,
   failed rotation, recovery near the cap, drop notices, asynchronous writing, quit during an append in flight,
   best-effort pruning, the queue, the renderer budget charged the exact bytes of each line in the file, renderer records with and without
   diagnostic mode, console sources), the redactor (shared cases, escaped forms, performance, child output) and the

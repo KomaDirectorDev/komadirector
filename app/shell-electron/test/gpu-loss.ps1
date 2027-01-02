@@ -16,7 +16,7 @@ param(
   [ValidateSet('kill', 'hold', 'resume')] [string] $Action = 'hold',
   [int] $DelayMs = 0,
   [int] $HoldMs = 2000,
-  # For gpu-loss.test.ts, as if the ID of the app had been given to it later: it seems to have started this much later.
+  # For unit/gpu-loss.test.ts, as if the ID of the app had been given to it later: it seems to have started this much later.
   [int] $ParentLaterMs = 0,
   [int] $SearchMs = 15000
 )
