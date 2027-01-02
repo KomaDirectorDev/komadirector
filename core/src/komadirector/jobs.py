@@ -498,7 +498,9 @@ class JobQueue:
         scope: str | None = None,
     ) -> JobInfo:
         """Record an immediately failed job (e.g. a chained pipeline step that could not start).
-        `scope` names the project opening it belongs to."""
+
+        `scope` names the project opening it belongs to.
+        """
         job_id = uuid.uuid4().hex[:12]
         output_dir = Path(output_root) / job_id
         now = _now()

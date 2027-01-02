@@ -1046,11 +1046,12 @@ def test_api_splits_allow_unseen_cuts_inserted_before_or_after_page_cuts(
     client: TestClient, tmp_path: Path
 ) -> None:
     """A cut inserted outside this page's span keeps its place and does not block Apply."""
-    page, (first, second, third) = _split_page(client, tmp_path)
+    page, (first, _second, third) = _split_page(client, tmp_path)
     seen = _cuts_was(_call(client, "GET", "/project"))
     before_img = _make_page_image(tmp_path / "before.png", (64, 64))
     after_img = _make_page_image(tmp_path / "after.png", (64, 64))
-    before_id = _call(client, "POST", "/cuts/import", {"files": [str(before_img)], "index": 0})["cuts"][0]["id"]
+    before_res = _call(client, "POST", "/cuts/import", {"files": [str(before_img)], "index": 0})
+    before_id = before_res["cuts"][0]["id"]
     after_id = _call(client, "POST", "/cuts/import", {"files": [str(after_img)]})["cuts"][0]["id"]
 
     body = {
@@ -1120,9 +1121,7 @@ def test_cut_work_and_apply_splits_track_run_outputs_including_nested_children(t
     seen_root = page_ops.cut_work(op.project)
     assert seen_root[first] != seen_before[first] and seen_root[second] != seen_before[second]
     with pytest.raises(page_ops.SplitsCutsConflictError, match="work on a cut"):
-        page_ops.apply_splits(
-            op, page.id, [BOXES[0], BOXES[2]], cut_ids=[first, third], work_was=seen_before
-        )
+        page_ops.apply_splits(op, page.id, [BOXES[0], BOXES[2]], cut_ids=[first, third], work_was=seen_before)
 
     # Editing a timeline item referencing a nested child gap's run.outputs also changes cut_work.
     edited_child = [

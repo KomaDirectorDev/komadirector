@@ -159,34 +159,32 @@ for (const name of browserNames) {
 
     test("a preprocess Run started right before Split says a job has not finished, not that work was added while splitting", async () => {
       await addStep(1);
-      await openPage();
-      // Start the preprocess job BEFORE clicking Re-segment, and let the segmentation job finish while it is still queued.
+      // Produce a real succeeded segmentation run first, then pause the queue and start the preprocess job before Split.
+      const segSubmitted = await call(env.client.api.POST("/jobs", {
+        body: { pluginId: "segment.fake-gutters", input: { page: (await project()).pages[0]!.src }, settings: {} },
+      }));
+      let segDone = segSubmitted;
+      const deadline = Date.now() + 20_000;
+      while (segDone.state === "queued" || segDone.state === "running") {
+        assert.ok(Date.now() < deadline, "segmentation run finishes");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        segDone = await call(env.client.api.GET("/jobs/{job_id}", { params: { path: { job_id: segSubmitted.id } } }));
+      }
+      assert.equal(segDone.state, "succeeded");
+
       await call(env.client.api.POST("/jobs/pause"));
       const preprocess = await call(env.client.api.POST("/cuts/{cut_id}/preprocess/run", {
         params: { path: { cut_id: cutIds[1]! } },
         body: { useCache: false },
       }));
-      const segRun = await call(env.client.api.POST("/jobs", {
-        body: { pluginId: "segment.fake-gutters", input: { page: (await project()).pages[0]!.src }, settings: {} },
-      }));
-      // Hold GET /jobs/{id} for the segmentation job submitted by the UI so it resolves as succeeded while the preprocess job stays queued.
-      await page.route("**/jobs/*", async (route) => {
-        if (route.request().method() === "GET" && !route.request().url().endsWith("/jobs")) {
-          const res = await route.fetch();
-          const body = (await res.json()) as Record<string, unknown>;
-          if (body.role === "segment") {
-            await route.fulfill({
-              status: 200,
-              contentType: "application/json",
-              body: JSON.stringify({ ...body, id: segRun.id, state: "succeeded" }),
-            });
-            return;
-          }
-          await route.fulfill({ response: res });
+      await openPage();
+      await page.route("**/jobs", async (route) => {
+        if (route.request().method() === "POST") {
+          await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(segDone) });
           return;
         }
         await route.continue();
-      });
+      }, { times: 1 });
       await page.getByTestId("run-segment").click();
       const banner = page.getByTestId("split-error");
       await banner.filter({ hasText: "Not applied: a job for cuts of this page has not finished." }).waitFor({ timeout: 10_000 });
