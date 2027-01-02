@@ -76,6 +76,7 @@ def plan(op: OpenProject, records: Iterable[RunRecord], keep: Iterable[str]) -> 
     )
     protected.update(key.source for key in project.keys if key.kind == "output")
     protected.update(item.ref for item in project.timeline)
+    protected.update(op.history.files())  # an Undo of removed cuts brings them back
     for cut in project.cuts:
         protected.add(cut.src)
         if cut.derived is not None:

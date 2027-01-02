@@ -5,19 +5,23 @@
  */
 /** The project commands by their menu id (`MenuCommand`). Recent and Reopen Untitled are Open. */
 export type ProjectCommand = "project.new" | "project.open" | "project.close" | "project.save" | "project.saveAs";
+/** The menu commands that belong to a project: they are not run for another one than they were chosen for. */
+export type OpeningCommand = ProjectCommand | "edit.undo" | "edit.redo";
 /** The contract's `UiNotRunReason`. */
 export type NotRunReason = "busy" | "repeated" | "project-changed";
 
 /** What a command does, to tell a second click from another wish. */
 export interface CommandWork {
-  command: ProjectCommand;
+  command: OpeningCommand;
   /** The opening it was chosen in. */
   opening: string;
   /** Open: the folder, once it is known; never logged. */
   folder?: string | undefined;
 }
 
-const LABELS: Record<ProjectCommand, string> = {
+const LABELS: Record<OpeningCommand, string> = {
+  "edit.undo": "Undo",
+  "edit.redo": "Redo",
   "project.new": "New",
   "project.open": "Open",
   "project.close": "Close",
@@ -26,7 +30,7 @@ const LABELS: Record<ProjectCommand, string> = {
 };
 
 /** For an untitled project Save asks for a folder like Save as: the same work. */
-const kind = (command: ProjectCommand) => (command === "project.saveAs" ? "project.save" : command);
+const kind = (command: OpeningCommand) => (command === "project.saveAs" ? "project.save" : command);
 
 /** What is going on when a command is refused. */
 export interface NotRunSituation {

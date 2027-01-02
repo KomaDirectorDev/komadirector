@@ -3,23 +3,30 @@
  *
  * Shown when a run is refused as untrusted (`ProjectPluginUntrustedError`) or when the user clicks
  * the Project override / Project pack badge in the Plugins drawer. Displays the core-computed
- * summary, node safety tiers, whether the pack replaces a base plugin, model licence status and
+ * summary, everything in the pack, node safety tiers, whether the pack replaces a base plugin, model licence status and
  * the exact hashes being confirmed via `POST /plugins/{plugin_id}/trust`.
+ *
+ * The user confirms only what the dialog showed: it keeps the first view read after it opened. When the pack
+ * changes meanwhile it says so, and nothing can be confirmed until the user asked for the new one.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { customNodeBadgeLabel } from "../assistant/workflow-approval.ts";
 import { useConfirmPluginTrust, usePluginTrust, useShownOpening } from "../core/queries.ts";
 import { ModelLicence } from "./ModelLicence.tsx";
-import { canConfirmTrust, shortHash, trustSafetyStatus } from "./trust-model.ts";
+import { canConfirmTrust, type ProjectPluginTrustView, samePack, shortHash, trustSafetyStatus } from "./trust-model.ts";
 
-/** Asks the user to trust a plugin for the project shown; the trust names that project's opening. */
+/** Asks the user to trust a plugin for the project shown; the trust names that project's opening. Give it the plugin as `key`. */
 export function PluginTrustDialog({ pluginId, onClose }: { pluginId: string; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
   const trustQuery = usePluginTrust(pluginId);
   const confirmTrust = useConfirmPluginTrust();
   // Changes name the opening rendered when the user acts.
   const opening = useShownOpening();
-  const view = trustQuery.data ?? null;
+  // Data the cache had from an earlier opening of the dialog may be of an older pack.
+  const latest = trustQuery.isFetchedAfterMount ? (trustQuery.data ?? null) : null;
+  const [view, setView] = useState<ProjectPluginTrustView | null>(null);
+  if (view === null && latest !== null) setView(latest);
+  const changed = view !== null && latest !== null && !samePack(view, latest);
 
   useEffect(() => {
     const dialog = ref.current;
@@ -27,7 +34,7 @@ export function PluginTrustDialog({ pluginId, onClose }: { pluginId: string; onC
   }, []);
 
   const handleConfirm = () => {
-    if (!view || !canConfirmTrust(view)) return;
+    if (!view || changed || !canConfirmTrust(view)) return;
     confirmTrust.mutate(
       {
         opening,
@@ -35,8 +42,14 @@ export function PluginTrustDialog({ pluginId, onClose }: { pluginId: string; onC
         workflowHash: view.workflowHash,
         mappingHash: view.mappingHash,
       },
-      { onSuccess: () => onClose() },
+      // Refused: perhaps the pack changed before this page heard of it.
+      { onSuccess: () => onClose(), onError: () => void trustQuery.refetch() },
     );
+  };
+
+  const showNew = () => {
+    confirmTrust.reset();
+    setView(latest);
   };
 
   const safetyStatus = view ? trustSafetyStatus(view.safety) : null;
@@ -65,8 +78,8 @@ export function PluginTrustDialog({ pluginId, onClose }: { pluginId: string; onC
           <strong>{pluginId}</strong>
         </p>
 
-        {trustQuery.isPending ? <p className="muted">Inspecting workflow pack…</p> : null}
-        {trustQuery.error ? (
+        {view === null && !trustQuery.error ? <p className="muted">Inspecting workflow pack…</p> : null}
+        {trustQuery.error && view === null ? (
           <p className="error banner" role="alert" data-testid="trust-error">
             {trustQuery.error.message}
           </p>
@@ -88,6 +101,16 @@ export function PluginTrustDialog({ pluginId, onClose }: { pluginId: string; onC
             <section className="trust-section">
               <h3>Contents</h3>
               <p data-testid="trust-summary">{view.safety.summary || `${view.safety.nodeCount} nodes`}</p>
+              {view.safety.contents.length > 0 ? (
+                <details className="trust-contents" data-testid="trust-contents">
+                  <summary>Show everything in this pack ({view.safety.contents.length} lines)</summary>
+                  <ul className="workflow-diff-lines">
+                    {view.safety.contents.map((line, idx) => (
+                      <li key={idx}>{line}</li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
               <div className="trust-tier-row" data-testid="trust-safety-tiers">
                 {safetyStatus === "builtin" ? (
                   <span className="settings-badge ok" data-testid="trust-tier-builtin">
@@ -175,13 +198,28 @@ export function PluginTrustDialog({ pluginId, onClose }: { pluginId: string; onC
           </div>
         ) : null}
 
-        {confirmTrust.error ? (
-          <p className="error banner" role="alert" data-testid="trust-confirm-error">
-            {confirmTrust.error.message}
-          </p>
-        ) : null}
-
-        <footer className="settings-actions">
+        <footer className="settings-actions trust-dialog-actions">
+          {/* Above the buttons and over the contents, so that no button moves under the pointer. */}
+          <div className="trust-dialog-notices">
+            {trustQuery.error && view !== null ? (
+              <p className="error banner" role="alert" data-testid="trust-error">
+                {trustQuery.error.message}
+              </p>
+            ) : null}
+            {confirmTrust.error ? (
+              <p className="error banner" role="alert" data-testid="trust-confirm-error">
+                {confirmTrust.error.message}
+              </p>
+            ) : null}
+            {changed ? (
+              <div className="banner" role="alert" data-testid="trust-changed">
+                This pack was changed while the dialog was open. What you see is the pack before that change.{" "}
+                <button type="button" data-testid="trust-show-new" onClick={showNew}>
+                  Show the pack as it is now
+                </button>
+              </div>
+            ) : null}
+          </div>
           <button type="button" data-testid="trust-cancel-btn" onClick={onClose}>
             {view?.trusted ? "Close" : "Cancel"}
           </button>
@@ -190,7 +228,7 @@ export function PluginTrustDialog({ pluginId, onClose }: { pluginId: string; onC
               type="button"
               className="primary"
               data-testid="trust-confirm-btn"
-              disabled={!canConfirmTrust(view) || confirmTrust.isPending}
+              disabled={changed || !canConfirmTrust(view) || confirmTrust.isPending}
               onClick={handleConfirm}
             >
               {confirmTrust.isPending ? "Confirming…" : "Confirm pack"}

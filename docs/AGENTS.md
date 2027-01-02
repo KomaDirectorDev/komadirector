@@ -18,7 +18,7 @@
 | `docs/logging.md` | Application log files, redaction, diagnostic mode, and logging rules |
 | `docs/release.md` | Building, signing, FFmpeg corresponding source, and auto-update |
 | `docs/contributing.md` | Doc-comment policy, MkDocs Material site build, and CI documentation checks |
-| `docs/design/` | Current architecture designs (`project-opening.md`, `project-opening-queue.md`) |
+| `docs/design/` | Current architecture designs (`project-opening.md`, `project-opening-queue.md`, `cut-undo.md`) |
 | `docs/wireframes/` | Low-fidelity HTML wireframes and rendered PNGs (excluded from MkDocs site) |
 | `docs/demo/` | AI-generated demo image shown in `README.md` |
 

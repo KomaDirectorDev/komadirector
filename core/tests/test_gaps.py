@@ -1140,7 +1140,16 @@ def test_custom_tag_is_kept_and_deleted_cut_while_running_is_safe(
     ).json()
     assert slow["tag"] == "custom gap tag"
     assert gen_plugin.started.wait(5)
-    assert client.post("/cuts/delete", json={"ids": ["c002"]}, headers=AUTH).status_code == 200
+    refused = client.post("/cuts/delete", json={"ids": ["c002"]}, headers=AUTH)
+    assert refused.status_code == 409 and "custom gap tag" in refused.json()["error"]["message"]
+    # the gap can still go by another way, and then the result has no place in the project
+    core = client.app.state.core  # type: ignore[attr-defined]
+
+    def remove() -> None:
+        with core.project() as op:
+            cuts.delete(op, ["c002"])
+
+    core.run("test.remove-cut", remove)
     gen_plugin.gate.set()
     done = wait_for(client, slow["id"], "succeeded")
     assert done["state"] == "succeeded"
@@ -1165,7 +1174,8 @@ def test_key_ids_never_repeat_after_a_delete(op: pj.OpenProject) -> None:
     write_project_file(op, "runs/r3/c.png")
     gaps.set_chosen(op, "c002", "c003", ["runs/r3/c.png"])
     third = gaps.accept_key(op, "c002", "c003", "runs/r3/c.png")
-    assert [k.id for k in third.keys] == ["k0001"]
+    # the removal can be undone, so its keys still hold their ids
+    assert [k.id for k in third.keys] == ["k0003"]
 
 
 def test_next_key_id_skips_existing_numbers() -> None:

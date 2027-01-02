@@ -81,6 +81,8 @@ export const MenuCommand = z.enum([
   "project.save",
   "project.saveAs",
   "project.close",
+  "edit.undo",
+  "edit.redo",
   "app.settings",
   "workspace.arrange",
   "workspace.fill",
@@ -91,7 +93,7 @@ export const MenuCommand = z.enum([
 export type MenuCommand = z.infer<typeof MenuCommand>;
 
 /** Menu items disabled before the UI's first `menu.setDisabled`: no project is known to be open yet. */
-export const MENU_DISABLED_AT_START: readonly MenuCommand[] = ["project.save", "project.saveAs"];
+export const MENU_DISABLED_AT_START: readonly MenuCommand[] = ["project.save", "project.saveAs", "edit.undo", "edit.redo"];
 
 /** A project opening as the core names it (`X-Project-Opening`): an id, or `none` for the empty state. */
 export const Opening = z.string().min(1).max(200);
@@ -301,7 +303,7 @@ export const events = {
   "file.drop": z.object({ paths: z.array(AbsolutePath).min(1) }),
   /**
    * A menu click. `opening`: the opening the core had announced when it was clicked; the UI ignores
-   * a project command whose opening is not the one it shows.
+   * a `project.` or `edit.` command whose opening is not the one it shows.
    */
   "menu.command": z.object({ command: MenuCommand, opening: Opening.optional() }),
   /**

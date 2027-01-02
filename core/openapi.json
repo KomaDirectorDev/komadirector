@@ -1542,12 +1542,157 @@
           "cuts"
         ],
         "summary": "Delete Cuts",
+        "description": "Remove cuts, which `POST /cuts/undo` takes back.\n\nWhile an unfinished job makes something for a gap that would go, the answer is 409 `CutJobError`,\nwhich names the job, and nothing is removed.",
         "operationId": "delete_cuts_cuts_delete_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/IdsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cuts/undo": {
+      "post": {
+        "tags": [
+          "cuts"
+        ],
+        "summary": "Undo Cuts",
+        "description": "Take back the last removal or change of the order of the cuts; other later edits stay.\n\nAnswers 409 `UndoConflictError` with the reason, and changes nothing, when `step` is not the\nlast one or a later change is in the way.",
+        "operationId": "undo_cuts_cuts_undo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CutStepRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unprocessable Entity",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/cuts/redo": {
+      "post": {
+        "tags": [
+          "cuts"
+        ],
+        "summary": "Redo Cuts",
+        "description": "Make the last undone change of the cuts again.\n\nAnswers 409 `UndoConflictError` when `step` is not the last undone one or newer work would be\nlost, and 409 `CutJobError` as a removal does. Nothing is changed then.",
+        "operationId": "redo_cuts_cuts_redo_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CutStepRequest"
               }
             }
           },
@@ -8889,6 +9034,70 @@
         "title": "CutRef",
         "description": "One cut as the client showed it, sent in `PageSplitsRequest.cutsWas`."
       },
+      "CutStepRequest": {
+        "properties": {
+          "step": {
+            "type": "string",
+            "title": "Step",
+            "description": "The `step` of the project view's `undo` or `redo`; refused (409) once another is next"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step"
+        ],
+        "title": "CutStepRequest",
+        "description": "Undo or redo one step of the cuts."
+      },
+      "CutStepView": {
+        "properties": {
+          "step": {
+            "type": "string",
+            "title": "Step",
+            "description": "Names the step in `POST /cuts/undo` or `/cuts/redo`"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "remove",
+              "order"
+            ],
+            "title": "Kind",
+            "description": "`remove`: cuts were removed; `order`: their order was changed"
+          },
+          "cuts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Cuts",
+            "description": "The removed cuts; empty for a change of the order"
+          },
+          "blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked",
+            "description": "Why it cannot run now, for the user: a later change is in the way, or newer work would be lost. null: it can run"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "step",
+          "kind",
+          "cuts",
+          "blocked"
+        ],
+        "title": "CutStepView",
+        "description": "The change of the cuts that Undo takes back next, or that Redo makes again next."
+      },
       "CutsResult": {
         "properties": {
           "cuts": {
@@ -11863,6 +12072,28 @@
             "type": "object",
             "title": "Cutwork",
             "description": "By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied"
+          },
+          "undo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CutStepView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them"
+          },
+          "redo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CutStepView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last undone step, until a new one is made; null: none"
           }
         },
         "additionalProperties": false,
@@ -11880,7 +12111,9 @@
           "revision",
           "jobScope",
           "promptWrites",
-          "cutWork"
+          "cutWork",
+          "undo",
+          "redo"
         ],
         "title": "ProjectView",
         "description": "The open project as the API returns it, with its opening and revision."
@@ -12492,6 +12725,28 @@
             "title": "Cutwork",
             "description": "By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied"
           },
+          "undo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CutStepView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them"
+          },
+          "redo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CutStepView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last undone step, until a new one is made; null: none"
+          },
           "warning": {
             "anyOf": [
               {
@@ -12527,6 +12782,8 @@
           "jobScope",
           "promptWrites",
           "cutWork",
+          "undo",
+          "redo",
           "warning",
           "unsavedResults"
         ],
@@ -13004,6 +13261,28 @@
             "title": "Cutwork",
             "description": "By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied"
           },
+          "undo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CutStepView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them"
+          },
+          "redo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CutStepView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last undone step, until a new one is made; null: none"
+          },
           "droppedEdits": {
             "items": {
               "$ref": "#/components/schemas/DroppedTimelineEdit"
@@ -13029,6 +13308,8 @@
           "jobScope",
           "promptWrites",
           "cutWork",
+          "undo",
+          "redo",
           "droppedEdits"
         ],
         "title": "TimelineBuildView"
@@ -13545,6 +13826,28 @@
             "title": "Cutwork",
             "description": "By cut id, a marker of the saved work that would go away with the cut: the gaps beside it with all that is in them, their keys, and edited timeline items. It changes with that work; a cut without any is left out. Send it as `workWas` when splits are applied"
           },
+          "undo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CutStepView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them"
+          },
+          "redo": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CutStepView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last undone step, until a new one is made; null: none"
+          },
           "warning": {
             "anyOf": [
               {
@@ -13574,6 +13877,8 @@
           "jobScope",
           "promptWrites",
           "cutWork",
+          "undo",
+          "redo",
           "warning"
         ],
         "title": "UntitledCreateView",
@@ -14262,6 +14567,14 @@
             "type": "string",
             "title": "Summary",
             "default": ""
+          },
+          "contents": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Contents",
+            "description": "Everything in the pack as plain-language lines, for the user who confirms it"
           }
         },
         "additionalProperties": false,
@@ -14277,7 +14590,8 @@
           "nodeCount",
           "models",
           "modelLicence",
-          "summary"
+          "summary",
+          "contents"
         ],
         "title": "WorkflowSafetyReport",
         "description": "Pre-run safety check of a workflow pack (blocked nodes refused, custom nodes warned)."

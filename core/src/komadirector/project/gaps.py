@@ -626,8 +626,9 @@ def accept_key(
         raise GapError(f"{normalized!r} is a clip; a key is a still image")
     if any(k.source == normalized for k in op.project.keys):
         raise GapError(f"candidate is already an accepted key: {normalized!r}")
-    new_id = key_id or _next_key_id(op.project.keys)
-    if any(k.id == new_id for k in op.project.keys):
+    taken = [*op.project.keys, *op.history.keys()]
+    new_id = key_id or _next_key_id(taken)
+    if any(k.id == new_id for k in taken):
         raise GapError(f"duplicate key id: {new_id!r}")
     parent_span = timing.known_gap_span(op.project, parent)
     if time_frames is None:

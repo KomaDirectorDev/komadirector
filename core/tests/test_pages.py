@@ -944,6 +944,26 @@ def test_api_splits_without_work_was_apply_as_before(
     assert _call(client, "PUT", url, {k: v for k, v in body.items() if k != "workWas"})["cuts"]
 
 
+def test_splits_see_a_key_time_saved_without_a_timeline(tmp_path: Path) -> None:
+    """Also when a build would move the old and the new offset to the same place (#121)."""
+    op = pj.create(tmp_path / "proj")
+    page = page_ops.import_page(op, _make_page_image(tmp_path / "page.png", (600, 900)))
+    _, cuts = page_ops.apply_splits(op, page.id, BOXES)
+    first, second, third = (c.id for c in cuts)
+    images = [f"gaps/x/{i}.png" for i in range(4)]
+    for rel in images:
+        op.resolve(rel).parent.mkdir(parents=True, exist_ok=True)
+        _make_page_image(op.resolve(rel), (20, 20))
+    gap_ops.set_chosen(op, first, second, images)
+    gap_ops.accept_key(op, first, second, images[3], time_frames=1)
+    seen = page_ops.cut_work(op.project)
+    gap_ops.set_key_time(op, "k0001", 2)
+    saved = op.project
+    with pytest.raises(page_ops.SplitsCutsConflictError, match="work on a cut"):
+        page_ops.apply_splits(op, page.id, [BOXES[0], BOXES[2]], cut_ids=[first, third], work_was=seen)
+    assert op.project == saved
+
+
 def test_cut_work_leaves_out_cuts_without_any_and_classes_the_app_computed(tmp_path: Path) -> None:
     op = pj.create(tmp_path / "proj")
     page = page_ops.import_page(op, _make_page_image(tmp_path / "page.png", (600, 900)))

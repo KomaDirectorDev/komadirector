@@ -915,6 +915,7 @@ class CoreState:
         op.revision = old.revision + 1
         op.incarnation = new_incarnation()
         op.prompt_writes = old.prompt_writes
+        op.history = old.history
         self.proposals.clear()
         with self.lock:
             old_key = self._snapshot.folder_key
@@ -1094,6 +1095,21 @@ class CoreState:
         tried again. A request that already committed an effect keeps its step spent.
         """
         self._release_grant(request_scope.get())
+
+    def seen_by_user(self) -> bool:
+        """Whether the user made the current request in the app, or allowed this very call on its card.
+
+        A grant the core issued without a card (a permission mode, an earlier Always allow) is not
+        seen, so a workflow pack written with it is not trusted. Taken only from the request's
+        authorization and the core's own grant, never from a field of the request. Without either
+        (no scope, an assistant request without a grant): False.
+        """
+        scope = request_scope.get()
+        if scope is None:
+            return False
+        if scope.grant is None:
+            return not scope.assistant
+        return scope.grant.grant.on_card
 
     def job_limit(self) -> PluginFacts | None:
         """The facts a job of the current request is held to; None when it has no such limit.
@@ -1428,16 +1444,23 @@ class CoreState:
             )
             raise CleanupConflict(message)
 
-    def gaps_being_filled(self) -> list[tuple[str, str]]:
-        """The gaps of this opening that an unfinished job makes images or clips for.
+    def gaps_being_filled(self) -> dict[tuple[str, str], list[str]]:
+        """The gaps of this opening that an unfinished job makes images or clips for, with the jobs' names.
+
+        A name is for a message to the user: the job's title, role and state, as the job list shows them.
 
         Call in the owner's slot, where job admission also runs. A job whose completion still waits
         in this owner's queue reads as unfinished, so it counts too.
         """
         if self._jobs is None:
-            return []
+            return {}
         busy = self._jobs.unfinished(self.job_scope())
-        return [job.gap for job in busy if job.gap is not None and job.role in FILLS_GAP]
+        filled: dict[tuple[str, str], list[str]] = {}
+        for job in busy:
+            if job.gap is not None and job.role in FILLS_GAP:
+                name = f"“{job.tag or job.plugin_id}” ({job.role}, {job.state})"
+                filled.setdefault(job.gap, []).append(name)
+        return filled
 
     on_job_event: Callable[[JobInfo], dict[str, Any]] | None = None
     """Turns a job snapshot into its JSON event form; set by the API (it knows the view model)."""

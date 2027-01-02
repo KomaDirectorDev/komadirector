@@ -4,25 +4,29 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from typing import Annotated, Any
+from typing import Annotated, Any, cast
 
 from fastapi import Depends, Header, Request
 
+from .. import plugins as pl
 from ..assistant.grants import Effects
-from ..jobs import JobInfo
+from ..jobs import JobError, JobInfo
 from ..project import cuts as cut_ops
 from ..project import pages as page_ops
 from ..project import store, untitled
 from ..project import timeline as timeline_ops
+from ..project import undo as undo_ops
 from ..project.errors import (
     ProjectError,
 )
+from ..project.history import CutStep
 from ..project.model import (
     Gap,
 )
 from ..runs import RUNS_FOLDER
 from . import security
 from .models import (
+    CutStepView,
     JobView,
     ProjectView,
     PromptWriteView,
@@ -39,6 +43,47 @@ QueryAuth = Depends(security.require_token_or_query)
 
 class PluginNotFoundError(ProjectError):
     """No plugin with that id is registered."""
+
+
+def require_confirmed(state: CoreState, entry: pl.Registered) -> None:
+    """Refuse a run on a workflow pack of the project that is unsafe or that the user has not confirmed.
+
+    Every route that queues a job calls this in the slot that admits it, before anything of the run
+    happens, and then queues exactly `entry.plugin`; the queue itself checks nothing. Built-in and user
+    plugins, and plugins without a workflow pack, pass.
+
+    Args:
+        state: Running core state.
+        entry: The registry entry that would run the job.
+
+    Raises:
+        JobError: The pack contains blocked nodes.
+        ProjectPluginUntrustedError: This machine has no confirmation for exactly this pack.
+    """
+    plugin = entry.plugin
+    if entry.source is not pl.Source.PROJECT or not pl.is_workflow_editable(plugin):
+        return
+    safety = cast(pl.WorkflowEditable, plugin).check_workflow_safety()
+    if not safety.ok:
+        log.warning("job refused: a workflow pack of the project contains blocked nodes")
+        blocked = ", ".join(f"{n.class_type} ({n.reason})" for n in safety.blocked_nodes)
+        raise JobError(
+            f"project-local workflow pack {plugin.id!r} cannot run because it contains "
+            f"blocked nodes: {blocked}"
+        )
+    if not state.trust.is_trusted(plugin.id, safety.workflow_hash, safety.mapping_hash):
+        log.info("job refused: a workflow pack of the project is not confirmed on this machine")
+        overrides = state.plugins.base_get(plugin.id) is not None
+        role_desc = (
+            f"Project-local workflow pack {plugin.id!r} replaces the base plugin"
+            if overrides
+            else f"Project-local workflow pack {plugin.id!r}"
+        )
+        raise pl.ProjectPluginUntrustedError(
+            f"{role_desc} and has not been confirmed on this machine yet. "
+            f"Contents: {safety.summary}. "
+            "It has to be confirmed in the app before it runs; starting the job again does not help."
+        )
 
 
 def intent_fields(gap: Gap | None) -> dict[str, Any]:
@@ -80,11 +125,12 @@ def project_view(op: store.OpenProject, *, has_conversation: bool = False) -> Pr
     Returns:
         Serialized `ProjectView` for the API response.
     """
+    work = page_ops.cut_work(op.project)
     return ProjectView(
         folder=str(op.folder),
         project=op.project,
         untitled=untitled.is_untitled(op.folder),
-        has_content=has_conversation or untitled.has_content(op.project, op.folder),
+        has_content=has_conversation or bool(op.history.undo) or untitled.has_content(op.project, op.folder),
         active_gaps=[(g.after, g.before) for g in op.project.active_gaps()],
         timeline_out_of_date=timeline_ops.out_of_date(op),
         cut_soft_limit=cut_ops.CUT_SOFT_LIMIT,
@@ -103,8 +149,19 @@ def project_view(op: store.OpenProject, *, has_conversation: bool = False) -> Pr
             )
             for (after, before, name), write in op.prompt_writes.items()
         ],
-        cut_work=page_ops.cut_work(op.project),
+        cut_work=work,
+        undo=_step_view(op.history.undo, undo_ops.undo_blocked(op)),
+        redo=_step_view(op.history.redo, undo_ops.redo_blocked(op, work)),
     )
+
+
+def _step_view(steps: tuple[CutStep, ...], blocked: str | None) -> CutStepView | None:
+    """The newest of `steps`, which is the one a request can name."""
+    if not steps:
+        return None
+    step = steps[-1]
+    cuts = [cut.id for cut in step.removed.cuts] if step.removed is not None else []
+    return CutStepView(step=step.id, kind=step.kind, cuts=cuts, blocked=blocked)
 
 
 def follow_save_as(state: CoreState, op: store.OpenProject, info: JobInfo) -> JobInfo:

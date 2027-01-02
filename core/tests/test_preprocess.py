@@ -516,10 +516,10 @@ def test_preprocess_later_step_start_error_records_failed_job(tmp_path: Path) ->
     proj = tmp_path / "proj"
 
     # Drop step 2's plugin after upfront validation so start_step(1, ...) fails inside the callback.
-    real_get = registry.get
+    real_get = registry.get_entry
     invert_calls = 0
 
-    def disappearing_get(plugin_id: str) -> pl.Plugin | None:
+    def disappearing_get(plugin_id: str) -> pl.Registered | None:
         nonlocal invert_calls
         if plugin_id == Invert.id:
             invert_calls += 1
@@ -527,7 +527,7 @@ def test_preprocess_later_step_start_error_records_failed_job(tmp_path: Path) ->
                 return None
         return real_get(plugin_id)
 
-    registry.get = disappearing_get  # type: ignore[method-assign]
+    registry.get_entry = disappearing_get  # type: ignore[method-assign]
 
     with TestClient(app, base_url="http://127.0.0.1") as tc:
         assert tc.post("/project/create", headers=AUTH, json={"folder": str(proj)}).status_code == 200
