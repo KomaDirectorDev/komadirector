@@ -54,6 +54,7 @@ export function TopBar({ project, core, commands, dock }: {
   const saveProgress = useSaveAsState((s) => s.progress);
   const settingsDialog = useRef<HTMLDialogElement>(null);
   const aboutDialog = useRef<HTMLDialogElement>(null);
+  const errorDialog = useRef<HTMLDialogElement>(null);
   const [thumbSize, setThumbSize] = useSetting("ui.arrange.thumbSize", "medium", isThumbSize);
   // On by default (owner); the core reads it at the next launch.
   const [reopenLast, setReopenLast] = useSetting(REOPEN_LAST_KEY, true, isReopenLast);
@@ -190,6 +191,10 @@ export function TopBar({ project, core, commands, dock }: {
     void getShell().invoke("window.setTitle", { title, ...(known && { project: shown }) }).catch((error: Error) => setShellError(error.message));
   }, [title, known, renderedOpening, renderedFolder, renderedRevision, renderedUnsaved]);
 
+  const updateOffer = update?.state === "available" ? "Update available" : update?.state === "downloaded" ? "Update ready" : null;
+  // The open Settings dialog shows a theme error itself.
+  const shownThemeError = themeError && !settingsOpen ? `Could not save theme: ${themeError}` : null;
+  const errors = [shellError, shownThemeError].filter((message) => message !== null);
   const coreState = core.status?.state ?? "…";
   const coreHealth = core.health && !("error" in core.health) ? `api ${core.health.apiVersion}` : "…";
   const coreEvents = core.events ?? "…";
@@ -223,7 +228,9 @@ export function TopBar({ project, core, commands, dock }: {
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => void commands.saveAs()}
       >
-        <span>{saving ? saveAsProgressText(saveProgress) : "Save as…"}</span>
+        {/* The label also holds the button's width while the progress stands over it. */}
+        <span className="label" aria-hidden={saving || undefined}>Save as…</span>
+        {saving ? <span className="progress">{saveAsProgressText(saveProgress)}</span> : null}
       </button>
       <nav className="segmented workspace-switcher" aria-label="Workspace">
         {WORKSPACES.map((w) => (
@@ -247,25 +254,33 @@ export function TopBar({ project, core, commands, dock }: {
       <button type="button" data-testid="settings-button" title="Settings (Ctrl+,)" onClick={() => openSettings()}>
         <span aria-hidden="true">⚙</span> Settings
       </button>
-      {/* What comes and goes takes its room from the core status, so that the bar never needs another row for it. */}
+      {/* What comes and goes takes its room from the core status, so that the bar never needs another row for it. An
+          error comes first: beside it the update button is only an arrow and the core status may be only its dot. */}
       <div className="topbar-end">
-        {update?.state === "available" || update?.state === "downloaded" ? (
-          <button type="button" onClick={() => openSettings("general")}>
-            {update.state === "available" ? "Update available" : "Update ready"}
+        {updateOffer ? (
+          <button type="button" aria-label={updateOffer} title={updateOffer} onClick={() => openSettings("general")}>
+            {errors.length > 0 ? "↑" : updateOffer}
           </button>
         ) : null}
-        {shellError ? <span className="error" role="alert" title={shellError}>{shellError}</span> : null}
-        {themeError && !settingsOpen ? (
-          <span className="error" role="alert" data-testid="theme-error" title={`Could not save theme: ${themeError}`}>Could not save theme: {themeError}</span>
+        {errors.length > 0 ? (
+          <span className="error" role="alert">
+            <button type="button" aria-haspopup="dialog" data-testid="topbar-error" title={errors.join("\n")} onClick={() => errorDialog.current?.showModal()}>
+              {shellError}
+              {shellError && shownThemeError ? " · " : null}
+              {shownThemeError ? <span data-testid="theme-error">{shownThemeError}</span> : null}
+            </button>
+          </span>
         ) : null}
         <span className="status" title={`core ${coreState} · ${coreHealth} · events ${coreEvents}${appInfo}`}>
           <span className={`dot ${core.status?.state === "ready" && core.events === "open" ? "ok" : "warn"}`} />
-          core <span data-testid="core-state">{coreState}</span>
-          {" · "}
-          <span data-testid="core-health">{coreHealth}</span>
-          {" · events "}
-          <span data-testid="core-events">{coreEvents}</span>
-          <span className="muted" data-testid="app-info">{appInfo}</span>
+          <span className="status-text">
+            core <span data-testid="core-state">{coreState}</span>
+            {" · "}
+            <span data-testid="core-health">{coreHealth}</span>
+            {" · events "}
+            <span data-testid="core-events">{coreEvents}</span>
+            <span className="muted" data-testid="app-info">{appInfo}</span>
+          </span>
         </span>
       </div>
       <dialog ref={settingsDialog} aria-labelledby="settings-title" data-testid="settings-dialog" onClose={() => setSettingsOpen(false)}
@@ -319,6 +334,11 @@ export function TopBar({ project, core, commands, dock }: {
             </div>
           )}
         />
+      </dialog>
+      <dialog ref={errorDialog} className="error-dialog" aria-labelledby="topbar-error-title" data-testid="topbar-error-dialog">
+        <h2 id="topbar-error-title">Error</h2>
+        {errors.map((message) => <p key={message}>{message}</p>)}
+        <button type="button" onClick={() => errorDialog.current?.close()}>Close</button>
       </dialog>
       <dialog ref={aboutDialog} aria-labelledby="about-title">
         <h2 id="about-title">About KomaDirector</h2>

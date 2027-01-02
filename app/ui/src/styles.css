@@ -161,11 +161,21 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .topbar > .indicators { flex: 1000 1 min(29rem, 100%); min-width: min(29rem, 100%); max-width: max-content; display: flex; justify-content: flex-end; gap: var(--toolbar-gap); }
 .topbar > .project-name { flex: 100 1 5rem; min-width: 5rem; max-width: max-content; color: var(--muted); }
 .topbar .project-name > span { max-width: 240px; }
-.topbar > .save-as { flex: 100 1 6rem; min-width: 6rem; max-width: max-content; }
-.topbar .project-name > span, .topbar .save-as > span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* As wide as its label, also while the progress covers it: that is cut off, and the banner below shows it in full. */
+.topbar > .save-as { display: grid; align-items: center; }
+.topbar .save-as > span { grid-area: 1 / 1; }
+.topbar .save-as > .label[aria-hidden] { visibility: hidden; }
+.topbar .save-as > .progress { width: 0; min-width: 100%; }
+.topbar .project-name > span, .topbar .save-as > .progress { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar > .topbar-end { flex: 10 1 11rem; min-width: 11rem; max-width: max-content; height: var(--control-h); display: flex; align-items: center; gap: var(--toolbar-gap); }
 .topbar-end > button { flex: none; }
-.topbar-end > .error { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Beside an error there is less space between the parts, and it gets the free room of the row first. */
+.topbar > .topbar-end:has(> .error) { flex-grow: 10000; gap: var(--space-2); }
+.topbar-end > .error { flex: 0 1 auto; min-width: 0; display: flex; }
+.topbar-end > .error > button { display: block; min-width: 0; padding: 0; border: none; background: none; font-size: var(--text-sm); overflow: hidden; text-overflow: ellipsis; }
+.topbar-end > .error > button:hover { text-decoration: underline; }
+.error-dialog { max-width: min(560px, calc(100vw - var(--space-7))); }
+.error-dialog p { overflow-wrap: anywhere; white-space: pre-wrap; }
 .topbar .room-only { visibility: hidden; }
 .segmented { display: inline-flex; }
 .segmented button { border-radius: 0; margin-left: -1px; }
@@ -176,7 +186,10 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
    Every button overlaps its left neighbour by the shared 1px border, the nav's padding absorbs the first. */
 .workspace-switcher { display: inline-grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding-left: 1px; }
 .workspace-switcher button, .workspace-switcher button:first-child { margin-left: -1px; }
-.topbar .status { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--muted); font-size: var(--text-sm); white-space: nowrap; }
+/* Never narrower than its dot, which keeps the tooltip. */
+.topbar .status { flex: 0 1000 auto; min-width: var(--space-4); align-self: stretch; display: flex; align-items: center; color: var(--muted); font-size: var(--text-sm); white-space: nowrap; }
+.topbar .status > .dot { flex: none; }
+.topbar .status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: var(--space-2); background: var(--muted); }
 .dot.ok { background: #3aa55d; }
 .dot.warn { background: var(--warn); }
