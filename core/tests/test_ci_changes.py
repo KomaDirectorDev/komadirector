@@ -114,23 +114,36 @@ def test_workflows_security_and_structure() -> None:
             )
     assert "uv sync --locked" in ci_text
     assert "\n  uv-lock:\n" in ci_text
-    assert "\n  core:\n" in ci_text
-    assert "\n  core-windows:\n" in ci_text
-    assert "\n  core-windows-coverage:\n" in ci_text
+    jobs = dict(re.findall(r"^  ([\w-]+):\n((?:    .*\n|\n)+)", ci_non_comment + "\n", re.MULTILINE))
     for removed in ("pytest -n ", "--dist ", "--ignore="):  # one process, and no test file left out
         assert removed not in ci_non_comment
-    assert "split-core-tests.py --shard ${{ matrix.shard }} --total 2" in ci_non_comment
-    assert "needs.core-windows.result != 'success'" in ci_non_comment
-    assert "name: core-coverage-windows-1" in ci_non_comment
-    assert "name: core-coverage-windows-2" in ci_non_comment
-    check = ci_non_comment.index("check-coverage-halves.py coverage-windows-1 coverage-windows-2")
-    assert check < ci_non_comment.index("uv run coverage combine coverage-windows-1 coverage-windows-2")
-    assert ci_non_comment.count("tools/check_approval_coverage.py") == 2
-    # The two halves run the steps that are needed once in only one of them.
-    halves = ci_non_comment.split("\n  core-windows:\n")[1].split("\n  core-windows-coverage:\n")[0]
-    for once in ("uv run ruff check", "run: uv run mypy", "Example plugins (type check and tests)"):
-        step = next(part for part in halves.split("      - name: ") if once in part)
-        assert "if: matrix.shard == 2" in step
+    for system in ("linux", "windows"):
+        halves, combined = jobs[f"core-{system}"], jobs[f"core-{system}-coverage"]
+        assert "        shard: [1, 2]\n" in halves
+        assert "split-core-tests.py --shard ${{ matrix.shard }} --total 2" in halves
+        assert f"name: core-coverage-{system}-${{{{ matrix.shard }}}}" in halves
+        # The two halves run the steps that are needed once in only one of them.
+        for once in ("uv run ruff check", "run: uv run mypy", "Example plugins (type check and tests)"):
+            step = next(part for part in halves.split("      - name: ") if once in part)
+            assert "if: matrix.shard == 2" in step
+        # The floor and the approval coverage count for both halves together, and only when both passed.
+        assert f"needs: [changes, core-{system}]" in combined
+        assert f"needs.core-{system}.result != 'success'" in combined
+        both = f"coverage-{system}-1 coverage-{system}-2"
+        order = (
+            f"name: core-coverage-{system}-1",
+            f"name: core-coverage-{system}-2",
+            f"check-coverage-halves.py {both}",
+            f"uv run coverage combine {both}",
+            "uv run coverage report\n",
+            "tools/check_approval_coverage.py",
+        )
+        places = [combined.index(part) for part in order]
+        assert places == sorted(places)
+    # All tests in one job: on macOS only, which a pull request never starts.
+    assert "runs-on: macos-latest" in jobs["core"]
+    assert "pull_request" not in jobs["core"]
+    assert "tools/check_approval_coverage.py" in jobs["core"]
     assert ci_non_comment.count("./packaging/build-bundle.ps1") == 1
     assert ci_non_comment.count("tools/bench_bundle.py") == 1
     assert "KOMADIRECTOR_BROWSERS: chromium" in ci_text
@@ -285,7 +298,7 @@ def test_split_core_tests_partitions_all_repo_files_without_gaps_or_duplicates()
 
 
 def test_split_core_tests_covers_what_pytest_collects() -> None:
-    """The two halves hold exactly the files a plain `pytest` run (the Ubuntu job) finds tests in."""
+    """The two halves hold exactly the files a plain `pytest` run (the macOS job) finds tests in."""
     core_dir = REPO_ROOT / "core"
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", "-m", "", "-p", "no:cacheprovider"],

@@ -6,7 +6,7 @@ import { type CoreClient, CoreError, type CoreEvent, PROJECT_WARNING_HEADER, typ
 import { type QueryClient, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { type AssistantStatus, newerStatus, uiAction } from "../assistant/model.ts";
-import { type Job, type JobList, removeJobs, scopeJobs, upsert } from "../jobs/model.ts";
+import { type Job, type JobList, scopeJobs } from "../jobs/model.ts";
 import { useUi } from "../state/ui.ts";
 import { useDiscardWarning } from "../frame/discardWarning.ts";
 import { ASSISTANT_MUTATION } from "../frame/saveCheck.ts";
@@ -293,7 +293,7 @@ export function useCoreEvents(): void {
           break;
         case "job.changed":
         case "job.progress":
-          patched.patchJobs((list) => upsert(list, event.job));
+          patched.jobChanged(event.job);
           // A failure may mean a plugin went offline: read the plugins again.
           if (event.job.state === "failed") void queryClient.invalidateQueries({ queryKey: keys.plugins(core) });
           // A finished evaluation left a run record with a new score (FR-13).
@@ -309,7 +309,7 @@ export function useCoreEvents(): void {
           patched.patchJobs((list) => ({ ...list, paused: event.paused }));
           break;
         case "jobs.cleared":
-          patched.patchJobs((list) => removeJobs(list, event.ids));
+          patched.jobsCleared(event.ids);
           break;
         case "assistant.changed":
           patched.assistantChanged(event);
@@ -542,16 +542,19 @@ export type JobRef = InOpening<{ id: string }>;
 
 /**
  * Cancel, retry, pause, resume, clear. Each names the opening the user acted in; answers go straight into
- * the cached list.
+ * the cached list, except that of clear, after which the list is read again.
  */
 export function useJobActions() {
   const client = useCoreClient();
   const queryClient = useQueryClient();
   const key = keys.jobs(coreKey(client));
   const patch = (fn: (list: JobList) => JobList) => queryClient.setQueryData<JobList>(key, (list) => (list ? fn(list) : list));
-  const put = (job: Job) => patch((list) => upsert(list, job));
+  const answered = (jobs: readonly Job[]) => patchedReadsOf(queryClient, coreKey(client)).jobsAnswered(jobs);
+  const put = (job: Job) => answered([job]);
   const path = ({ id, opening }: JobRef) => ({ params: { path: { job_id: id } }, ...inOpening(opening) });
   return {
+    /** Puts the job that another request answered with, such as an export, into the list (`PatchedReads.jobsAnswered`). */
+    jobAnswered: put,
     cancel: useMutation({ mutationFn: (job: JobRef) => call(client.api.POST("/jobs/{job_id}/cancel", path(job))), onSuccess: put }),
     retry: useMutation({ mutationFn: (job: JobRef) => call(client.api.POST("/jobs/{job_id}/retry", path(job))), onSuccess: put }),
     pause: useMutation({
@@ -565,7 +568,9 @@ export function useJobActions() {
     clear: useMutation({
       mutationFn: ({ opening }: InOpening<object>) => call(client.api.POST("/jobs/clear", inOpening(opening))),
       // How many jobs stayed (`keptUnsaved`) belongs to this answer, not to the list: the drawer reads it.
-      onSuccess: ({ jobs, paused }) => queryClient.setQueryData<JobList>(key, { jobs, paused }),
+      // The `jobs.cleared` event removes the jobs. The list in this answer can be older than events the page already
+      // has, so it is not stored: the jobs are read again, with the events that come meanwhile.
+      onSuccess: () => void queryClient.invalidateQueries({ queryKey: key }),
     }),
     /** Runs the final of a succeeded preview: same seed, no agent round trip. */
     finalize: useMutation({ mutationFn: (job: JobRef) => call(client.api.POST("/jobs/{job_id}/finalize", { ...path(job), body: {} })), onSuccess: put }),
@@ -585,7 +590,7 @@ export function useJobActions() {
     cancelMany: useMutation({
       mutationFn: ({ queuedOnly, opening }: InOpening<{ queuedOnly: boolean }>) =>
         call(client.api.POST("/jobs/cancel", { body: { queuedOnly }, ...inOpening(opening) })),
-      onSuccess: ({ jobs }) => patch((list) => jobs.reduce(upsert, list)),
+      onSuccess: ({ jobs }) => answered(jobs),
     }),
   };
 }
@@ -1003,7 +1008,7 @@ export function useProjectActions() {
       onMutate: started,
       onSuccess: ({ project, jobs }, vars, context) => {
         doneProject(project, vars, context);
-        queryClient.setQueryData<JobList>(keys.jobs(core), (list) => (list ? jobs.reduce(upsert, list) : list));
+        patchedReadsOf(queryClient, core).jobsAnswered(jobs);
       },
     }),
   };
@@ -1108,8 +1113,7 @@ export function useGapActions() {
     /** Submit a job in the opening the user acted in; a batch passes the opening captured before its loop. */
     submitJob: useMutation({
       mutationFn: ({ opening, ...body }: InOpening<JobRequestBody>) => call(client.api.POST("/jobs", { body, ...inOpening(opening) })),
-      onSuccess: (job) =>
-        queryClient.setQueryData<JobList>(keys.jobs(core), (list) => (list ? upsert(list, job) : list)),
+      onSuccess: (job) => patchedReadsOf(queryClient, core).jobsAnswered([job]),
     }),
   };
 }

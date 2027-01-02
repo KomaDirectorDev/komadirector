@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import copy
+import io
+import json
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +18,10 @@ from fastapi.testclient import TestClient
 from komadirector.api import ApiConfig, CoreState, create_app
 from komadirector.plugins import (
     WIRE_CAPABILITY_WORKFLOW_EDIT,
+    GenerateInput,
+    Job,
     PluginRegistry,
+    Progress,
     Source,
     is_workflow_editable,
 )
@@ -382,3 +388,95 @@ def test_comfyui_over_remote_plugin_server(monkeypatch: pytest.MonkeyPatch) -> N
         remote.close()
         server.should_exit = True
         thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("change", ["edit", "revert"])
+def test_a_job_on_a_plugin_server_keeps_its_pack_to_the_end(tmp_path: Path, change: str) -> None:
+    """A pack edited or reverted between two candidates counts from the next job on."""
+    t2i = next(p for p in load_bundled_packs() if p.mapping.id == "generate.comfyui-t2i")
+    sent: list[dict[str, Any]] = []
+    between: list[Callable[[], None]] = []
+    image = io.BytesIO()
+    Image.new("RGB", (8, 8)).save(image, "PNG")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/object_info":
+            return httpx.Response(200, json=_fake_object_info())
+        if path == "/prompt":
+            sent.append(json.loads(request.content)["prompt"])
+            return httpx.Response(200, json={"prompt_id": f"p{len(sent)}"})
+        if path.startswith("/history/"):
+            saved = [i for i, node in sent[-1].items() if node["class_type"] == "SaveImage"]
+            outputs = {i: {"images": [{"filename": "x.png", "type": "output"}]} for i in saved}
+            status = {"status_str": "success", "completed": True}
+            return httpx.Response(200, json={path.rsplit("/", 1)[-1]: {"status": status, "outputs": outputs}})
+        if path == "/view":
+            if between:  # the first candidate is done with its workflow
+                between.pop()()
+            return httpx.Response(200, content=image.getvalue())
+        return httpx.Response(404)
+
+    plugin = ComfyUIPlugin(
+        t2i, base_url="http://comfy.test", transport=httpx.MockTransport(handler), poll_interval_sec=0
+    )
+
+    def edit(text: str) -> None:
+        """Another output node and prefix, another binding, licence and default model: all a run reads."""
+        workflow = copy.deepcopy(dict(plugin.pack.workflow))
+        mapping = plugin.pack.mapping.model_dump(mode="json", exclude_none=True)
+        (old,) = mapping["outputs"]["nodes"]
+        new = f"9{old}"
+        workflow[new] = workflow.pop(old)
+        workflow[new]["inputs"]["filename_prefix"] = text
+        mapping["outputs"]["nodes"] = [new]
+        mapping["inputs"]["prompt"]["source"] = "negative_prompt"
+        mapping["parameters"]["checkpoint"]["default"] = "animagine.safetensors"
+        mapping["model_license"] = {**mapping["model_license"], "name": text}
+        plugin.apply_workflow_edit(None, workflow, mapping)
+
+    def run(name: str) -> dict[str, Any]:
+        (tmp_path / name).mkdir()
+        cut = tmp_path / "cut.png"
+        cut.write_bytes(image.getvalue())
+        given = GenerateInput(cut_a=cut, cut_b=cut, prompt="positive", negative_prompt="negative", count=3)
+        sent.clear()
+        job = Job(id=name, input=given, output_dir=tmp_path / name, seed=1)
+        result = plugin.run(job, plugin.settings_schema(), Progress())
+        assert result.ok, result.error
+        assert len(result.outputs) == 3 and "partial_error" not in result.data
+        return dict(result.data)
+
+    def without_seed() -> list[dict[str, Any]]:
+        graphs = copy.deepcopy(sent)
+        for graph in graphs:
+            for node in graph.values():
+                node["inputs"].pop("seed", None)
+        return graphs
+
+    if change == "revert":
+        edit("first")
+    before = plugin.pack
+    alone = run("alone")
+    graph = without_seed()[0]
+
+    between.append((lambda: edit("second")) if change == "edit" else lambda: revert(plugin))
+    during = run("during")
+    after = plugin.pack
+    assert after.workflow_hash != before.workflow_hash and after.mapping_hash != before.mapping_hash
+    assert without_seed() == [graph] * 3
+    assert during | {"prompt_ids": []} == alone | {"prompt_ids": []}
+    assert (during["workflow_hash"], during["mapping_hash"]) == (before.workflow_hash, before.mapping_hash)
+
+    following = run("following")
+    assert without_seed() == [without_seed()[0]] * 3 and without_seed()[0] != graph
+    assert (following["workflow_hash"], following["mapping_hash"]) == (
+        after.workflow_hash,
+        after.mapping_hash,
+    )
+    assert following.get("workflow_revision") == after.revision
+
+
+def revert(plugin: ComfyUIPlugin) -> None:
+    """Take the pack of a plugin server back to the one it started with."""
+    assert plugin.revert_workflow_pack(None, None).deactivated

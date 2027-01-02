@@ -7,12 +7,12 @@ import { call } from "@komadirector/core-client";
 import { developmentCore } from "@komadirector/shell-electron/core";
 import type { CoreEndpoint } from "@komadirector/shell-contract";
 import assert from "node:assert/strict";
-import { type AddressInfo, type Socket, connect, createServer } from "node:net";
+import { type Socket, connect, createServer } from "node:net";
 import path from "node:path";
 import { after, afterEach, before, describe, test } from "node:test";
 import type { Browser, Page } from "playwright-core";
 import { followingClient } from "../../../test/current-opening.ts";
-import { BROWSERS, type Env, assistantDockSaved, browserNames, fetchRoute, openUi, projectSwitch, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, type Env, assistantDockSaved, browserNames, fetchRoute, listenForBrowser, openUi, projectSwitch, projectWithCuts, saveOnFailure, settleShownGap, startEnv, unrouteAndWait } from "./harness.ts";
 
 type Driver = {
   emit(event: "core.status", status: { state: string; endpoint: CoreEndpoint | null; message: null }): void;
@@ -35,7 +35,7 @@ const agentCommand = JSON.stringify([developmentCore(coreDir).python, path.join(
 async function sharedAddress(): Promise<{ to: (endpoint: CoreEndpoint) => CoreEndpoint; drop: () => void; close: () => Promise<void> }> {
   let port = 0;
   const open = new Set<Socket>();
-  const server = createServer((page) => {
+  const { server, origin: baseUrl } = await listenForBrowser(() => createServer((page) => {
     const core = connect(port, "127.0.0.1");
     for (const [socket, other] of [[page, core], [core, page]] as const) {
       open.add(socket);
@@ -46,9 +46,7 @@ async function sharedAddress(): Promise<{ to: (endpoint: CoreEndpoint) => CoreEn
       });
       socket.pipe(other);
     }
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  }));
   const drop = () => open.forEach((socket) => socket.destroy());
   return {
     to(endpoint) {

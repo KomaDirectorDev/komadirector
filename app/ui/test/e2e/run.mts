@@ -5,6 +5,7 @@
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 /**
  * Files that another file's load could make fail:
@@ -20,10 +21,22 @@ const files = readdirSync(import.meta.dirname).filter((name) => name.endsWith(".
 const missing = ALONE.filter((name) => !files.includes(name));
 if (missing.length > 0) throw new Error(`run.mts names files that do not exist: ${missing.join(", ")}`);
 
+/**
+ * A test or hook that waits for ever fails after this, and node:test names it with its file and line. Well above the
+ * longest one (64 s in CI, 92 s on a busy computer). Playwright's own waits end after 30 s, but not `page.evaluate` or a
+ * test's own promise.
+ */
+const TEST_LIMIT_MS = 5 * 60_000;
+/** A file that stays open is stopped after this for each browser it runs in (file-limit.mts); the longest takes 2 to 5 minutes. */
+const FILE_LIMIT_MS = 15 * 60_000;
+const browsers = (process.env.KOMADIRECTOR_BROWSERS ?? "chromium,webkit").split(",").filter((name) => name.trim()).length;
+const env = { ...process.env, KOMADIRECTOR_UI_FILE_LIMIT_MS: String(FILE_LIMIT_MS * Math.max(1, browsers)) };
+const limits = [`--test-timeout=${TEST_LIMIT_MS}`, "--import", pathToFileURL(path.join(import.meta.dirname, "file-limit.mts")).href];
+
 /** Runs `names` with node:test and says whether all passed. */
 function run(names: string[], concurrency: number): boolean {
-  const args = ["--test", `--test-concurrency=${concurrency}`, ...names.map((name) => path.join(import.meta.dirname, name))];
-  const { status, error } = spawnSync(process.execPath, args, { stdio: "inherit" });
+  const args = ["--test", `--test-concurrency=${concurrency}`, ...limits, ...names.map((name) => path.join(import.meta.dirname, name))];
+  const { status, error } = spawnSync(process.execPath, args, { stdio: "inherit", env });
   if (error) console.error(error);
   return status === 0;
 }

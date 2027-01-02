@@ -55,10 +55,36 @@ from .describe import secret_env_defaults, settings_schema
 from .registry import ENTRY_POINT_GROUP, _expand, _import_file
 
 
-def load_target(target: str, plugin_id: str | None = None) -> Plugin:
+def split_target(target: str) -> tuple[str, str, bool]:
+    """Split a manifest's `target` without looking at the disk.
+
+    Args:
+        target: `package.module:attr`, `path/to/file.py[:attr]` or a package folder.
+
+    Returns:
+        The path or module, the attribute (empty when none is given), and whether the first is a file's
+        path. When it is not, it is a folder if there is one of that name, else a module.
+    """
     spec, _, attr = target.partition(":") if not _is_windows_drive(target) else _split_drive(target)
+    return spec, attr, Path(spec).suffix == ".py"
+
+
+def load_target(target: str, plugin_id: str | None = None) -> Plugin:
+    """Import what a manifest's `target` names and return its plugin.
+
+    Args:
+        target: The target (`split_target`); a relative path or a module is looked for in the working folder.
+        plugin_id: The id to pick when the target provides several plugins.
+
+    Returns:
+        The one plugin that matches.
+
+    Raises:
+        LookupError: If the target provides no plugin, or not exactly one that matches.
+    """
+    spec, attr, is_file = split_target(target)
     path = Path(spec)
-    if path.suffix == ".py" or path.is_dir():
+    if is_file or path.is_dir():
         module = _import_file(
             path.stem if path.is_file() else path.name, path if path.is_file() else path / "__init__.py"
         )

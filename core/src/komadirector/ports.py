@@ -14,6 +14,7 @@ log = logging.getLogger(__name__)
 
 # The "bad ports" of the Fetch standard, https://fetch.spec.whatwg.org/#port-blocking (read 2026-12-31).
 # This is the only copy: whatever starts a core gets a usable port from the core itself.
+# The app's tests read it from this file (app/test/browser-port.ts): keep it plain numbers.
 # fmt: off
 BAD_PORTS = frozenset({
     0, 1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79, 87, 95, 101, 102, 103,
