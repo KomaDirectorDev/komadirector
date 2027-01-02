@@ -20,6 +20,7 @@ from __future__ import annotations
 import importlib.metadata
 import importlib.util
 import logging
+import os
 import sys
 import threading
 import traceback
@@ -28,10 +29,13 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .contract import Plugin, PluginContractError, Role, check_plugin
 from .describe import settings_schema, unknown_schema_extensions, warn_unknown_schema_extensions
+
+if TYPE_CHECKING:
+    from .runners import ExternalPlugin
 
 log = logging.getLogger(__name__)
 
@@ -291,15 +295,22 @@ class PluginRegistry:
             self.add_provided(provided, Source.ENTRY_POINT, origin)
 
     def load_folder(self, folder: Path) -> None:
-        """Load `*.py` modules and packages (folders with `__init__.py`) in `folder`."""
+        """Load the `*.py` modules, packages (folders with `__init__.py`) and manifests in `folder`.
+
+        A file or package that a manifest names as the target of a process plugin is loaded like any
+        other, with one warning in the log.
+        """
         folder = Path(folder)
         if not folder.is_dir():
             return
+        loaded: list[Path] = []  # the files and packages, also those that failed to load
+        declared: list[ExternalPlugin] = []
         for path in sorted(folder.iterdir()):
             if path.name.startswith((".", "_")):
                 continue
             if path.is_file() and path.name.endswith(MANIFEST_SUFFIX):
-                self._load_manifest(path)
+                if (proxy := self._load_manifest(path)) is not None:
+                    declared.append(proxy)
                 continue
             if path.is_file() and path.suffix == ".py":
                 target = path
@@ -308,6 +319,7 @@ class PluginRegistry:
             else:
                 continue
             origin = str(path)
+            loaded.append(path)
             try:
                 module = _import_file(path.stem if path.is_file() else path.name, target)
                 provided = getattr(module, "PLUGINS", None) or getattr(module, "plugins", None)
@@ -320,8 +332,10 @@ class PluginRegistry:
                     )
                 continue
             self.add_provided(provided, Source.FOLDER, origin)
+        _warn_of_targets_loaded_here(folder, loaded, declared)
 
-    def _load_manifest(self, path: Path) -> None:
+    def _load_manifest(self, path: Path) -> ExternalPlugin | None:
+        """Register the plugin a manifest declares and return it; None when the manifest is broken."""
         from .runners import load_manifest  # imported here so plugin processes stay light
 
         try:
@@ -331,8 +345,9 @@ class PluginRegistry:
                 self._base_problems.append(
                     LoadProblem(Source.FOLDER, str(path), _error_text(), _error_kind())
                 )
-            return
+            return None
         self.add(proxy, Source.FOLDER, str(path))
+        return proxy
 
     # -------------------------------------------------------------- project-scoped live reload
 
@@ -530,6 +545,68 @@ def _log_problem(what: str, problem: LoadProblem) -> None:
     the message); the message itself (it may echo the rejected input) in diagnostic mode only."""
     log.warning("%s (%s %s): %s", what, problem.source, Path(problem.origin).name, problem.kind)
     log.warning("%s: %s", Path(problem.origin).name, problem.error, extra={"raw": True})
+
+
+def _warn_of_targets_loaded_here(
+    folder: Path, loaded: Sequence[Path], declared: Iterable[ExternalPlugin]
+) -> None:
+    """Log one warning for each file or package loaded here that is also a process plugin's target.
+
+    It compares text only, so a target on a slow drive delays nothing, and a failure never ends discovery.
+
+    Args:
+        folder: The plugin folder.
+        loaded: The files and package folders of `folder` that the core loaded, or tried to.
+        declared: The plugins of the manifests in `folder`.
+    """
+    from .runners import ProcessPlugin  # imported here so plugin processes stay light
+
+    try:
+        ids: dict[Path, set[str]] = {}
+        for plugin in declared:
+            if isinstance(plugin, ProcessPlugin):
+                # `plugin.folder` is `folder` with its links resolved: an absolute target may use either.
+                entry = _entry_of_target(plugin.manifest.target or "", (folder, plugin.folder), loaded)
+                if entry is not None:
+                    ids.setdefault(entry, set()).add(plugin.id)
+        for entry, names in ids.items():
+            log.warning(
+                "plugin %s: discovery also loads %s, the file or package of its target, in the core, where "
+                "its code can read the credentials the app manages; start the file or folder name with `_` "
+                "or keep it outside the plugins folder, and change `target` in the manifest to match",
+                ", ".join(sorted(names)),
+                entry.name,
+            )
+    except Exception as e:
+        log.warning("cannot check which process plugins the core loads too (%s)", type(e).__name__)
+
+
+def _entry_of_target(target: str, folders: Iterable[Path], loaded: Sequence[Path]) -> Path | None:
+    """The entry of `loaded` that a manifest's target names or lies in, by its text alone.
+
+    A target that reaches the entry through a link, or by another spelling than the system's case rules
+    make equal (`os.path.normcase`), is not found and goes without a warning.
+    """
+    from .host import split_target  # imported here: the host imports this module
+
+    spec, _, is_file = split_target(target)
+    for folder in folders:
+        path = _comparable(folder, spec)
+        for entry in loaded:
+            own = _comparable(folder, entry.name)
+            if path == own or path.startswith(own + os.sep):
+                return entry
+    if is_file or not all(part.isidentifier() for part in spec.split(".")):
+        return None
+    # A module: its process looks in the manifest's folder first, there for a package before a file.
+    top = spec.split(".", 1)[0]
+    by_name = {entry.name: entry for entry in loaded}
+    return by_name.get(top) or by_name.get(f"{top}.py")
+
+
+def _comparable(folder: Path, name: str) -> str:
+    """`name` in `folder` (or an absolute `name`) as text that is equal for equal paths."""
+    return os.path.normcase(os.path.abspath(os.path.join(folder, name)))
 
 
 def close_entries(entries: Iterable[Registered]) -> None:

@@ -1,17 +1,23 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from approval_world import world_of
 from fastapi.testclient import TestClient
+from held_files import held, windows_only
 
+from komadirector import fileio
 from komadirector import settings as st
 from komadirector.api import ApiConfig, CoreState, create_app
 from komadirector.assistant.permissions import PermissionMode
@@ -532,7 +538,8 @@ def test_a_downgrade_needs_no_header(client: TestClient, tmp_path: Path) -> None
     client.post("/project/create", json={"folder": str(tmp_path / "b")}, headers=AUTH).raise_for_status()
     state: CoreState = client.app.state.core  # type: ignore[attr-defined]
     client.put("/assistant/mode", json={"mode": "auto"}, headers=scoped(client)).raise_for_status()
-    assert client.put("/assistant/mode", json={"mode": "manual"}, headers=AUTH).status_code == 204
+    r = client.put("/assistant/mode", json={"mode": "manual"}, headers=AUTH)
+    assert r.status_code == 204, r.text  # the text names the Windows error, should a save be refused
     assert client.get("/assistant", headers=AUTH).json()["mode"] == "manual"
     r = client.put(f"/settings/values/{st.ASSISTANT_MODE_KEY}", json="plan", headers=AUTH)
     assert r.status_code == 200, r.text
@@ -643,6 +650,97 @@ def test_a_downgrade_stays_in_force_when_it_cannot_be_saved(
     assert client.put(key, json="auto", headers=scoped(client)).status_code == 500
     assert client.get("/assistant", headers=AUTH).json()["mode"] == "manual"
     assert state.assistant.status(entries=False).mode == "manual"  # the choice, in force
+
+
+def stand_in(path: Path, monkeypatch: pytest.MonkeyPatch) -> contextlib.AbstractContextManager[object]:
+    """Refuse every replacement of `path` as Windows does, on any system."""
+    real = os.replace
+
+    def refuse(src: Any, dst: Any) -> None:
+        if Path(dst) == path:
+            raise PermissionError(13, "Access is denied", str(dst))
+        real(src, dst)
+
+    monkeypatch.setattr(fileio, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(os, "replace", refuse)
+    return contextlib.nullcontext()
+
+
+def really_held(path: Path, monkeypatch: pytest.MonkeyPatch) -> contextlib.AbstractContextManager[object]:
+    """Hold `path` open without sharing it, so that Windows itself refuses."""
+    return held(path)
+
+
+@pytest.mark.parametrize("refused", [stand_in, pytest.param(really_held, marks=windows_only)])
+@pytest.mark.parametrize("route", ["/assistant/mode", f"/settings/values/{st.ASSISTANT_MODE_KEY}"])
+def test_manual_is_enforced_while_windows_refuses_to_replace_the_settings(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+    refused: Callable[[Path, pytest.MonkeyPatch], contextlib.AbstractContextManager[object]],
+) -> None:
+    """settings.json cannot be replaced for longer than `REPLACE_RETRY_SECONDS`: the user is told (500),
+    and Manual counts all the same, from before the first try on. What Auto let through on its own is taken
+    back and the agent's next change asks. The file still says Auto, which no later start takes up
+    (`test_after_a_restart_only_a_saved_plan_counts_as_the_choice`)."""
+    state: CoreState = client.app.state.core  # type: ignore[attr-defined]
+    service = state.assistant
+    client.post("/project/create", json={"folder": str(tmp_path / "a")}, headers=AUTH).raise_for_status()
+    client.put("/assistant/mode", json={"mode": "auto"}, headers=scoped(client)).raise_for_status()
+    # A running agent, without its process.
+    service.approval_world = lambda: world_of("c0", "c1")
+    with service._lock:
+        service._opening, service._token, service._state = "o", "agent-token", "ready"
+        service._thread = AssistantThread("o", 1, token="agent-token")
+    change = {"order": ["c1", "c0"]}
+    by_auto, _ = asyncio.run(asyncio.wait_for(service.request_grant("reorder_cuts", change), 30))
+    assert by_auto is not None and service.grant_info(by_auto) is not None
+
+    # Only the clock of the retries: sleeping moves it.
+    now = 0.0
+
+    def sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(fileio, "time", SimpleNamespace(monotonic=lambda: now, sleep=sleep))
+    path = state.settings.path
+    body = {"mode": "manual"} if route == "/assistant/mode" else "manual"
+    at_each_try: list[tuple[str, bool]] = []  # the mode, and whether Auto's grant still counts
+    with refused(path, monkeypatch):
+        refusing = os.replace
+
+        def replace(src: Any, dst: Any) -> None:
+            if Path(dst) == path:
+                kept = service.grant_info(by_auto) is not None
+                at_each_try.append((service.status(entries=False).mode, kept))
+            refusing(src, dst)
+
+        monkeypatch.setattr(os, "replace", replace)
+        r = client.put(route, json=body, headers=AUTH)
+    assert now >= fileio.REPLACE_RETRY_SECONDS
+    assert r.status_code == 500, r.text
+    assert "manual is in force, but settings.json could not be written" in r.json()["error"]["message"]
+    assert at_each_try[0] == ("manual", False)  # before anything was refused
+    assert set(at_each_try) == {("manual", False)}
+    assert client.get("/assistant", headers=AUTH).json()["mode"] == "manual"
+    assert client.get("/settings", headers=AUTH).json()["values"][st.ASSISTANT_MODE_KEY] == "manual"
+    assert service._session_choice == "manual"
+    assert json.loads(path.read_text(encoding="utf-8"))["values"][st.ASSISTANT_MODE_KEY] == "auto"
+    assert [p.name for p in path.parent.glob(".settings.*")] == []
+
+    async def next_change() -> str | None:
+        async with asyncio.timeout(30):  # to the end of the request
+            asked = asyncio.create_task(service.request_grant("reorder_cuts", change))
+            while not asked.done() and service._entries[-1].status != "pending":
+                await asyncio.sleep(0.01)
+            assert not asked.done(), "the change did not ask"
+            service.decide(service._entries[-1].id, False, thread_instance=1)
+            return (await asked)[0]
+
+    assert service.grant_info(by_auto) is None
+    assert asyncio.run(next_change()) is None
 
 
 def test_mode_refusal_logs_never_carry_the_raw_value(

@@ -324,6 +324,29 @@ EXPORTER_ERRORS: dict[str, Exception] = {
 }
 
 
+@contextmanager
+def core_records() -> Iterator[list[logging.LogRecord]]:
+    """The core's log records, kept out of pytest's own log.
+
+    pytest puts that log into the result of a test, also of a passed one, and pytest-xdist cannot send a
+    result with text that is no Unicode: the whole run stops. `caplog.clear()` does not empty it."""
+    records: list[logging.LogRecord] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    core, keep = logging.getLogger("komadirector"), Keep()
+    propagated = core.propagate
+    core.addHandler(keep)
+    core.propagate = False
+    try:
+        yield records
+    finally:
+        core.propagate = propagated
+        core.removeHandler(keep)
+
+
 @pytest.mark.parametrize("what", EXPORTER_ERRORS)
 def test_an_exporter_that_raises_is_a_load_problem_that_names_the_class_only(
     what: str, caplog: pytest.LogCaptureFixture
@@ -333,14 +356,15 @@ def test_an_exporter_that_raises_is_a_load_problem_that_names_the_class_only(
     def schema() -> Any:
         raise error
 
-    with listed(in_process(schema)) as (client, _):
+    with core_records() as of_the_core, listed(in_process(schema)) as (client, _):
         assert set(views(client)) == {"generate.good"}
         (problem,) = client.get("/plugins").json()["problems"]
         assert f"cannot be exported as JSON Schema ({type(error).__name__})" in problem["error"]
         assert "generate.odd" in problem["error"] and MARK not in problem["error"]
-    named = [r for r in caplog.records if type(error).__name__ in r.getMessage()]
+    records = [*of_the_core, *caplog.records]
+    named = [r for r in records if type(error).__name__ in r.getMessage()]
     assert any(not getattr(r, "raw", False) for r in named)
-    quoted = [r for r in caplog.records if MARK in r.getMessage()]
+    quoted = [r for r in records if MARK in r.getMessage()]
     assert all(getattr(r, "raw", False) for r in quoted)  # in diagnostic mode only
     assert bool(quoted) == (what != "unreadable text")
 
