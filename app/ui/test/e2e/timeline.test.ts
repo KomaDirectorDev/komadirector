@@ -421,7 +421,7 @@ for (const name of browserNames) {
           await page.getByRole("button", { name: "Rebuild from cuts and chosen gaps", exact: true }).waitFor();
           return (await response.json()) as { droppedEdits: { ref: string; edited: string[] }[] };
         };
-        const notice = page.getByRole("status").filter({ hasText: "no longer on the timeline" });
+        const notice = page.getByRole("status").filter({ hasText: "could not keep these edits" });
         assert.deepEqual((await rebuild()).droppedEdits, []);
         assert.deepEqual(await saved(), edited);
         await inspector.getByRole("heading", { name: `Item — ${third.name ?? third.id}` }).waitFor();
@@ -452,7 +452,7 @@ for (const name of browserNames) {
         await inspector.getByRole("button", { name: "Reset duration to automatic" }).waitFor();
         await choose([]);
         assert.deepEqual((await rebuild()).droppedEdits, [{ ref: pick, edited: ["durationFrames"] }]);
-        await notice.getByText(/no longer on the timeline: pick\.png \(duration\)/).waitFor();
+        await notice.getByText(/a key gives it another duration: pick\.png \(duration\)/).waitFor();
         await page.getByText("Select an item to set its duration, motion, focus and transition.").waitFor();
         await notice.getByRole("button", { name: "Dismiss" }).click();
         await notice.waitFor({ state: "detached" });

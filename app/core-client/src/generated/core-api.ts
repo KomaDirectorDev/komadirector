@@ -3877,7 +3877,7 @@ export type components = {
             session: string;
             /**
              * Timelineoutofdate
-             * @description A build would change the timeline's items or their order: cuts, their order or the chosen images changed since the last build, or a project with cuts has no timeline yet. Author edits never make it out of date
+             * @description A build would change the timeline's items or their order, a transition, or the place of a key. Nothing else is compared: a cut image of another shape is not noticed. Also true when a project with cuts has no timeline yet. It follows from the project as it is, so taking a change back ends it. Author edits never make it out of date
              */
             timelineOutOfDate: boolean;
             /** @description The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them */
@@ -4158,7 +4158,7 @@ export type components = {
             session: string;
             /**
              * Timelineoutofdate
-             * @description A build would change the timeline's items or their order: cuts, their order or the chosen images changed since the last build, or a project with cuts has no timeline yet. Author edits never make it out of date
+             * @description A build would change the timeline's items or their order, a transition, or the place of a key. Nothing else is compared: a cut image of another shape is not noticed. Also true when a project with cuts has no timeline yet. It follows from the project as it is, so taking a change back ends it. Author edits never make it out of date
              */
             timelineOutOfDate: boolean;
             /** @description The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them */
@@ -4343,7 +4343,10 @@ export type components = {
              */
             updated: number;
         };
-        /** TimelineBuildView */
+        /**
+         * TimelineBuildView
+         * @description The project after a build of its timeline, with the author edits that the build could not keep.
+         */
         TimelineBuildView: {
             /**
              * Activegaps
@@ -4367,7 +4370,7 @@ export type components = {
             };
             /**
              * Droppededits
-             * @description Items with author edits (FR-14) that the rebuild removed: they are no longer shown
+             * @description Author edits (FR-14) that the rebuild could not keep, by item: the item is no longer shown, or the keys of its gap give it another duration
              */
             droppedEdits: components["schemas"]["DroppedTimelineEdit"][];
             /** Folder */
@@ -4407,7 +4410,7 @@ export type components = {
             session: string;
             /**
              * Timelineoutofdate
-             * @description A build would change the timeline's items or their order: cuts, their order or the chosen images changed since the last build, or a project with cuts has no timeline yet. Author edits never make it out of date
+             * @description A build would change the timeline's items or their order, a transition, or the place of a key. Nothing else is compared: a cut image of another shape is not noticed. Also true when a project with cuts has no timeline yet. It follows from the project as it is, so taking a change back ends it. Author edits never make it out of date
              */
             timelineOutOfDate: boolean;
             /** @description The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them */
@@ -4655,7 +4658,7 @@ export type components = {
             session: string;
             /**
              * Timelineoutofdate
-             * @description A build would change the timeline's items or their order: cuts, their order or the chosen images changed since the last build, or a project with cuts has no timeline yet. Author edits never make it out of date
+             * @description A build would change the timeline's items or their order, a transition, or the place of a key. Nothing else is compared: a cut image of another shape is not noticed. Also true when a project with cuts has no timeline yet. It follows from the project as it is, so taking a change back ends it. Author edits never make it out of date
              */
             timelineOutOfDate: boolean;
             /** @description The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them */
