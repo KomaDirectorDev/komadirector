@@ -68,6 +68,7 @@ from pydantic.alias_generators import to_camel
 from .. import __version__, logs
 from .. import plugins as pl
 from ..connections import without_secrets
+from ..fileio import retry_refused
 from ..project.errors import ProjectChangedError
 from .agent_permissions import MCP_SERVER_NAME, permission_action, permission_option, permission_response
 from .approval_rules import RULES, Replaces, World, checked_args, steps_of
@@ -109,6 +110,8 @@ HISTORY_MOVE_WAIT = 2.0
 DELETE_SAVE_WAIT = HISTORY_MOVE_WAIT
 """Seconds deleting a conversation waits for an in-flight save of it (`_saving`) before refusing so it
 does not hold the opening's operation queue behind a slow write."""
+FILE_IN_USE = (32, 33)
+"""Windows' error numbers for a file that another program has open or has locked a part of."""
 UNSAVED_QUIT_TIMEOUT = 2.0
 """Seconds quitting waits while retrying conversations whose earlier saves all failed."""
 MAX_ENTRIES = 500
@@ -3525,14 +3528,21 @@ class AssistantService:
         (`_save_retired`, `retry_unsaved`, `flush_unsaved`) can race with the deletion and write it
         back, while a slow one cannot hold the opening's operation queue without bound. When the wait
         expires, refuses with `AssistantError` without deleting the file or dropping any pending record.
+        The same goes for a file that another program still has open at that time.
+
+        A conversation that no save has kept yet is only in memory: its records go, and that counts.
 
         Args:
             project: Open project folder, or `None` when no project is open.
             thread_id: Conversation id to delete.
 
         Returns:
-            `True` when the conversation file existed and was deleted, `False` otherwise.
+            `True` when the conversation was deleted, `False` when there is none with this id.
+
+        Raises:
+            AssistantError: If it is open, still being saved, or its file cannot be deleted.
         """
+        deadline = time.monotonic() + DELETE_SAVE_WAIT
         if not self._saving.acquire(thread_id, DELETE_SAVE_WAIT):
             log.warning("assistant past thread delete refused: a save of it is still running")
             raise AssistantError("this conversation is still being saved; try again")
@@ -3540,16 +3550,40 @@ class AssistantService:
             with self._lock:
                 if self._thread_id == thread_id and self._state in ("starting", "ready", "busy"):
                     raise AssistantError("this thread is open; stop the agent or start a new thread first")
-            if project is None or self.history is None or not self.history.delete(project, thread_id):
+            if project is None or self.history is None:
                 return False
-            self._drop_pending_thread(project, thread_id)
+            had_file = self._delete_file(self.history, project, thread_id, deadline)
+            # Only now: what is in memory stays when the file does.
+            if not self._drop_pending_thread(project, thread_id) and not had_file:
+                return False
         finally:
             self._saving.release(thread_id)
         log.info("assistant past thread deleted")
         return True
 
-    def _drop_pending_thread(self, project: Path, thread_id: str) -> None:
-        """Under the conversation's `_saving`: drop kept and retiring records for `(project, thread_id)`."""
+    @staticmethod
+    def _delete_file(history: ThreadStore, project: Path, thread_id: str, deadline: float) -> bool:
+        """Delete the conversation's file, trying until `deadline` while Windows refuses it; False: no file.
+
+        Raises `AssistantError` in plain words, without the path that the system's own message has.
+        """
+        try:
+            return retry_refused(deadline, lambda: history.delete(project, thread_id))
+        except OSError as e:
+            log.warning("assistant past thread delete refused: its file stays (%s)", logs.describe_error(e))
+            logs.log_error_detail(log, e)
+            if getattr(e, "winerror", None) in FILE_IN_USE:
+                raise AssistantError(
+                    "another program is using this conversation's file, so it was not deleted; "
+                    "close that program or try again in a moment"
+                ) from e
+            raise AssistantError("this conversation's file could not be deleted; try again") from e
+
+    def _drop_pending_thread(self, project: Path, thread_id: str) -> bool:
+        """Under the conversation's `_saving`: drop kept and retiring records for `(project, thread_id)`.
+
+        Returns whether there was any.
+        """
         with self._lock:
             rec_snap = [(inst, rec) for inst, rec in self._unsaved_records.items() if rec.id == thread_id]
             retiring_snap = [
@@ -3562,7 +3596,7 @@ class AssistantService:
         drop_records = [inst for inst, rec in rec_snap if _same_project(Path(rec.project), project)]
         drop_threads = [t for t, rec in retiring_snap if _same_project(Path(rec.project), project)]
         if not drop_records and not drop_threads:
-            return
+            return False
         with self._lock:
             for inst in drop_records:
                 rec = self._unsaved_records.get(inst)
@@ -3574,6 +3608,7 @@ class AssistantService:
                     t.record = None
                     self._unsaved.pop(t.instance, None)
         log.info("assistant history: cancelled pending late save(s) for deleted conversation")
+        return True
 
     def _write_record(self, thread: AssistantThread, record: ThreadRecord, messages: int) -> bool:
         """Under the conversation's `_saving`: write `record` to its project's history; False if that failed.
