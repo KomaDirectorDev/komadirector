@@ -61,6 +61,14 @@ for (const name of browserNames) {
       await left.or(stopped).first().waitFor({ timeout: 10_000 });
       return (await stopped.count()) > 0 ? "stopped" : "left";
     };
+    /**
+     * Waits until the page has finished its inspector requests and Save intent is disabled for having nothing unsaved.
+     * Save intent is also disabled while a request is pending, so checking it alone can pass before the page handles the answer.
+     */
+    const intentSettled = async (timeout = 10_000) => {
+      await page.getByTestId("generate-btn").and(page.locator(":enabled")).waitFor({ timeout });
+      await saveIntent().and(page.locator(":disabled")).waitFor({ timeout });
+    };
     /** Holds each request of `wait` until `goOn`, then answers it with `answer`. */
     const hold = async (wait: Wait, answer: (route: Route) => Promise<void> = (route) => route.continue()) => {
       let goOn!: () => void;
@@ -100,6 +108,7 @@ for (const name of browserNames) {
       if (action === "batch") {
         for (const n of [0, 1]) await page.getByTestId("gap-batch-check").nth(n).check();
         await gaps().nth(1).click();
+        await settleShownGap(env, page);
         await page.getByTestId("generate-plugin-select").selectOption("generate.fake-blend");
       }
       await show("intent");
@@ -140,7 +149,8 @@ for (const name of browserNames) {
         assert.equal(await camera().inputValue(), "", "what the user saw last stays");
         await saveIntent().click();
         await savedIs([], "and can be saved");
-        await saveIntent().and(page.locator(":disabled")).waitFor();
+        await intentSettled();
+        await notice(NOT_APPLIED).waitFor({ state: "detached" });
         await settleShownGap(env, page); // no job is left for the next test
         await arrange();
         assert.equal(await leftOrStopped(), "left");
@@ -160,7 +170,7 @@ for (const name of browserNames) {
         await startAndTakeBack(action, waits);
         goOn();
         await (action === "evaluate" && end === answerCheck ? page.getByTestId("evaluate-panel").getByText("not good") : error()).first().waitFor();
-        await saveIntent().and(page.locator(":disabled")).waitFor({ timeout: 10_000 });
+        await intentSettled();
       } finally {
         await unrouteAndWait(page, goOn);
       }
@@ -187,6 +197,8 @@ for (const name of browserNames) {
       await notice(NOT_APPLIED).waitFor();
       await saveIntent().click();
       await savedIs(["pan left"], "it can still be saved");
+      await intentSettled();
+      await notice(NOT_APPLIED).waitFor({ state: "detached" });
     });
 
     test("a click with a seed that is no number leaves no mark", LIMIT, async () => {
@@ -196,7 +208,7 @@ for (const name of browserNames) {
       await error().filter({ hasText: "Seed must be" }).waitFor();
       await show("intent");
       await camera().fill("");
-      await saveIntent().and(page.locator(":disabled")).waitFor();
+      await intentSettled();
       await arrange();
       assert.equal(await leftOrStopped(), "left");
     });
@@ -248,7 +260,7 @@ for (const name of browserNames) {
         await camera().fill("pan ");
         await saveIntent().click();
         await savedIs(["pan"], "saved without the space");
-        await saveIntent().and(page.locator(":disabled")).waitFor();
+        await intentSettled();
         await camera().fill("zoom");
         await show("advanced");
         await prompt().fill("held back");
@@ -274,7 +286,7 @@ for (const name of browserNames) {
           } else {
             goOn();
             await page.getByTestId("prompt-refused").waitFor();
-            await saveIntent().and(page.locator(":disabled")).waitFor({ timeout: 10_000 });
+            await intentSettled();
             assert.equal(await camera().inputValue(), "pan ", "the space stays on screen");
           }
         } finally {
@@ -296,7 +308,7 @@ for (const name of browserNames) {
         await camera().fill("zoom");
         await saveIntent().click();
         await savedIs(["zoom"], "saved while Generate waits");
-        await saveIntent().and(page.locator(":disabled")).waitFor({ timeout: 10_000 });
+        await intentSettled();
         const job = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname.endsWith("/jobs"), { timeout: 15_000 });
         goOn();
         await job;
