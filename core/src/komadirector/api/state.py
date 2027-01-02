@@ -43,6 +43,7 @@ from ..plugins import (
     Published,
     Registered,
     ReloadResult,
+    Role,
     StagedProject,
     WorkflowEditable,
     WorkflowPackRead,
@@ -1464,6 +1465,20 @@ class CoreState:
                 name = f"“{job.tag or job.plugin_id}” ({job.role}, {job.state})"
                 filled.setdefault(job.gap, []).append(name)
         return filled
+
+    def splits_being_blocked(self) -> list[tuple[str, ...]]:
+        """The gaps and cuts of this opening that an unfinished job blocks splits from removing.
+
+        Includes every gap in `gaps_being_filled()` (`(after, before)`) and every cut with an
+        unfinished preprocessing job carrying `cut_id` (`(cut_id,)`). Call in the owner's slot.
+        """
+        if self._jobs is None:
+            return []
+        targets: list[tuple[str, ...]] = list(self.gaps_being_filled())
+        for job in self._jobs.unfinished(self.job_scope()):
+            if job.cut_id is not None and job.role is Role.PREPROCESS:
+                targets.append((job.cut_id,))
+        return targets
 
     on_job_event: Callable[[JobInfo], dict[str, Any]] | None = None
     """Turns a job snapshot into its JSON event form; set by the API (it knows the view model)."""

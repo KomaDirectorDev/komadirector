@@ -1167,8 +1167,8 @@ export type paths = {
          *     409 `SplitsConflictError` without writing anything. `cutsWas` does the same for the
          *     preprocessing steps and the order of the cuts, and `workWas` for the other work on removed
          *     cuts (409 `SplitsCutsConflictError`). While an
-         *     unfinished job makes something for a gap that would go away with a removed cut, the answer is
-         *     409 `SplitsJobError`.
+         *     unfinished job makes something for a cut or gap that would go away with a removed cut, the
+         *     answer is 409 `SplitsJobError`.
          */
         put: operations["set_page_splits_pages__page_id__splits_put"];
         post?: never;
@@ -1192,7 +1192,7 @@ export type paths = {
          * @description Write the splits a segmentation run found to its page.
          *
          *     Answers 409 `SplitsJobError` without writing anything while an unfinished job makes something
-         *     for a gap that would go away with a replaced cut.
+         *     for a cut or gap that would go away with a replaced cut.
          */
         post: operations["page_splits_from_run_pages__page_id__splits_from_run_post"];
         delete?: never;
@@ -3240,6 +3240,11 @@ export type components = {
             cancelRequested: boolean;
             /** Createdat */
             createdAt: string;
+            /**
+             * Cutid
+             * @description The cut a preprocessing job runs on; null for other jobs
+             */
+            cutId: string | null;
             /** Data */
             data: {
                 [key: string]: components["schemas"]["JsonValue"];

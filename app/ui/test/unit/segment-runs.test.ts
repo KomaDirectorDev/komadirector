@@ -5,9 +5,9 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { type DraftSave, draftsToSave, hasProjectDrafts, registerDraft, registerWork, wrapDraft } from "../../src/state/projectDrafts.ts";
 import { gapEnds, gapKey, gapTag } from "../../src/workspaces/fill/model.ts";
-import { applyQuestion, replaceQuestion } from "../../src/workspaces/arrange/attachedWork.ts";
+import { applyQuestion, attachedTo, replaceQuestion } from "../../src/workspaces/arrange/attachedWork.ts";
 import { SPLITS_JOB } from "../../src/workspaces/arrange/splits.ts";
-import { KEPT_CHANGING, type SegmentSteps, type SegmentedProject, gainedWork, makesFor, notApplied, useSegmentRuns } from "../../src/workspaces/arrange/segmentRuns.ts";
+import { CANCEL_JOB_FAILED, KEPT_CHANGING, STOPPED_WHILE_APPLYING, type SegmentSteps, type SegmentedProject, gainedWork, makesFor, notApplied, useSegmentRuns } from "../../src/workspaces/arrange/segmentRuns.ts";
 
 const runs = () => useSegmentRuns.getState();
 const run = (page: string) => runs().pages[page];
@@ -46,6 +46,7 @@ function started(page: string, steps: Partial<SegmentSteps> = {}, before = proje
     check: async () => ({ ok: true, settings: {} }),
     submit: async () => `job of ${page}`,
     wait: async (id) => ({ id, ...(await ended) }),
+    cancelJob: async () => undefined,
     apply: async (id) => void applied.push(id),
     jobs: async () => [],
     reread: () => assert.fail("read again"),
@@ -60,7 +61,7 @@ test("only the page it was started on runs, until its result is applied", async 
   assert.equal(run("p2"), undefined);
   await finish({ state: "succeeded" });
   assert.deepEqual(applied, ["job of p1"]);
-  assert.deepEqual(run("p1"), { running: null, error: null, issues: [] });
+  assert.deepEqual(run("p1"), { running: null, applying: false, error: null, issues: [] });
 });
 
 test("the page waits until its result is written, not only until the job ends", async () => {
@@ -94,7 +95,7 @@ for (const [what, steps, job, error] of [
   test(`a ${what} shows at its own page only, and frees it`, async () => {
     const { applied, finish } = started("p1", steps);
     await finish(job);
-    assert.deepEqual(run("p1"), { running: null, error, issues: [] });
+    assert.deepEqual(run("p1"), { running: null, applying: false, error, issues: [] });
     assert.equal(run("p2"), undefined);
     assert.deepEqual(applied, []);
   });
@@ -103,7 +104,7 @@ for (const [what, steps, job, error] of [
 test("refused settings are named at the page, and no job starts", async () => {
   const issues = [{ loc: ["size"], message: "too big", type: "value_error" }];
   await started("p1", { check: async () => ({ ok: false, issues }), submit: () => assert.fail("submitted") }).over;
-  assert.deepEqual(run("p1"), { running: null, error: null, issues });
+  assert.deepEqual(run("p1"), { running: null, applying: false, error: null, issues });
 });
 
 test("how a run ended goes when it is dismissed or run again; one under way stays", async () => {
@@ -131,7 +132,7 @@ for (const state of ["succeeded", "failed"]) {
     const { finish } = started("p1"); // a page of the new project with the same ID
     await old.over;
     assert.deepEqual(old.applied, []);
-    assert.deepEqual(run("p1"), { running: "segment.any", error: null, issues: [] });
+    assert.deepEqual(run("p1"), { running: "segment.any", applying: false, error: null, issues: [] });
     await finish({ state: "succeeded" });
   });
 }
@@ -140,7 +141,7 @@ test("a result that comes when the project is gone, before the page shows the ne
   const { applied, finish } = started("p1", { project: () => null });
   await finish({ state: "succeeded" });
   assert.deepEqual(applied, []);
-  assert.deepEqual(run("p1"), { running: null, error: null, issues: [] });
+  assert.deepEqual(run("p1"), { running: null, applying: false, error: null, issues: [] });
 });
 
 /** Lets a segmentation of p1 end, started with `before` on screen; answers whether the result was written, and what the page says. */
@@ -228,7 +229,7 @@ test("preprocessing steps of the page's cuts count when they are new or changed,
   // Found only after the core refused the write.
   const late = changing([project(), project({ ...before, revision: 2 })]);
   assert.deepEqual(await outcome(late.steps), refused("preprocessing steps"));
-  const job = (cutId: string, state: "queued" | "running" = "running") => ({ role: "preprocess" as const, state, tag: `preprocess ${cutId} (1/2)` });
+  const job = (cutId: string, state: "queued" | "running" = "running") => ({ role: "preprocess" as const, state, tag: `preprocess ${cutId} (1/2)`, cutId });
   assert.deepEqual(await outcome({ jobs: async () => [job("c1")] }), refused(JOB));
   assert.deepEqual(await outcome({ jobs: async () => [job("c1", "queued")] }), refused(JOB));
   assert.deepEqual(await outcome({ jobs: async () => [job("c10")] }), done);
@@ -266,7 +267,7 @@ test("applyQuestion covers steps on removed, kept, merged and cut splits, and gr
   const saved = ["a", "b", "c"];
   const withCuts = (cuts: readonly Cut[], more: Partial<SegmentedProject> = {}) => ({ ...ordered("xabcy"), cuts, ...more });
   const job = (cutId: string, state: "queued" | "running" | "succeeded" | "failed" = "running") =>
-    ({ role: "preprocess" as const, state, tag: `preprocess ${cutId} (1/2)` });
+    ({ role: "preprocess" as const, state, tag: `preprocess ${cutId} (1/2)`, cutId });
 
   // Nothing at risk: unchanged, or removing a cut without gaps, keys, timeline items or steps.
   assert.equal(applyQuestion(saved, ["a", "b", "c"], ordered("xabcy")), null);
@@ -368,7 +369,7 @@ test("applyQuestion covers steps on removed, kept, merged and cut splits, and gr
 
 test("a job that is not finished and makes something for a gap of the page counts as new work", async () => {
   const places = new Set(["c1", "k1"]);
-  const job = (role: "generate" | "motion" | "upscale" | "prompt", state: "queued" | "running" | "succeeded", tag: string) => ({ role, state, tag });
+  const job = (role: "generate" | "motion" | "upscale" | "prompt", state: "queued" | "running" | "succeeded", tag: string) => ({ role, state, tag, cutId: null });
   for (const role of ["generate", "motion", "upscale"] as const) {
     assert.equal(makesFor(places, [job(role, "queued", gapTag("c1", "c2"))]), true, role);
     assert.equal(makesFor(places, [job(role, "running", `${gapTag("c0", "k1")} · mask`)]), true, "in a split gap, with more in its tag");
@@ -455,7 +456,7 @@ test("a project that keeps changing ends the tries, and one that is left meanwhi
     ...changing([project(), project()]).steps, project: () => (open ? project() : null), reread: async () => void (open = false),
   });
   await finish({ state: "succeeded" });
-  assert.deepEqual(run("p1"), { running: null, error: null, issues: [] });
+  assert.deepEqual(run("p1"), { running: null, applying: false, error: null, issues: [] });
 });
 
 test("another refusal is not tried again", async () => {
@@ -465,13 +466,161 @@ test("another refusal is not tried again", async () => {
   assert.equal(sent, 1);
 });
 
+test("run.outputs on root and nested child gaps are tracked in places and timeline work", async (t) => {
+  const child = gap("c0", "k1", {
+    parentId: "c0-c1",
+    runs: [{ plugin: "generate.any@1", seed: 1, settings: {}, outputs: ["runs/r2/child-out.png"], elapsedSec: null }],
+  });
+  const root = gap("c0", "c1", {
+    runs: [{ plugin: "generate.any@1", seed: 1, settings: {}, outputs: ["runs/r1/root-out.png"], elapsedSec: null }],
+    children: [child],
+  });
+  const other = gap("c2", "c3", {
+    runs: [{ plugin: "generate.any@1", seed: 1, settings: {}, outputs: ["runs/r3/other-out.png"], elapsedSec: null }],
+  });
+  const base = project({
+    gaps: [root, other],
+    keys: [key("k1", { parentGapId: "c0-c1" })],
+    timeline: [item("runs/r1/root-out.png"), item("runs/r2/child-out.png"), item("runs/r3/other-out.png")],
+  });
+
+  const { places } = attachedTo(["c1"], base);
+  assert.equal(places.has("runs/r1/root-out.png"), true, "root run.outputs in places");
+  assert.equal(places.has("runs/r2/child-out.png"), true, "nested child run.outputs in places");
+  assert.equal(places.has("runs/r3/other-out.png"), false, "another page's run.outputs excluded");
+
+  // An edited timeline item on either root or nested run.outputs counts as gained timeline work.
+  for (const ref of ["runs/r1/root-out.png", "runs/r2/child-out.png"]) {
+    const edited = base.timeline.map((one) => (one.ref === ref ? item(ref, { durationFrames: 24, edited: ["durationFrames"] }) : one));
+    assert.deepEqual(gainedWork("p1", base, { ...base, timeline: edited }), ["timeline items"], ref);
+  }
+  const editedOther = base.timeline.map((one) =>
+    one.ref === "runs/r3/other-out.png" ? item(one.ref, { durationFrames: 24, edited: ["durationFrames"] }) : one,
+  );
+  assert.deepEqual(gainedWork("p1", base, { ...base, timeline: editedOther }), [], "other page's output ignored");
+
+  // An unsaved draft targeting a root or nested run.outputs blocks segmentation.
+  let off = () => {};
+  t.after(() => off());
+  for (const ref of ["runs/r1/root-out.png", "runs/r2/child-out.png"]) {
+    off();
+    off = registerDraft(wrapDraft({ current: { label: "timeline item", content: [24], about: [ref] } satisfies DraftSave }));
+    assert.deepEqual(await outcome({}, base), refused(INPUT), ref);
+  }
+});
+
 test("a result the core refuses for a job that started just before is kept out in the words of one found in time", async () => {
   const { finish } = started("p1", { apply: () => Promise.reject(new CoreError(SPLITS_JOB, "the core's words", 409)) });
   await finish({ state: "succeeded" });
-  assert.deepEqual(run("p1"), { running: null, error: notApplied(["a job that has not finished"]), issues: [] });
+  assert.deepEqual(run("p1"), { running: null, applying: false, error: notApplied(["a job that has not finished"]), issues: [] });
 });
 
 test("only a result kept out by a job says to deal with that job before another run", () => {
-  assert.match(notApplied(["gaps", JOB]), /\. Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again to replace them\.$/);
+  assert.equal(
+    notApplied([JOB]),
+    "Not applied: a job for cuts of this page has not finished. Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again.",
+  );
+  assert.doesNotMatch(notApplied([JOB]), /added/);
+  assert.equal(
+    notApplied(["gaps", JOB]),
+    "Not applied: a job for cuts of this page has not finished, and work was added while the segmentation ran (gaps). Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again to replace them.",
+  );
   assert.match(notApplied(["gaps"]), /\. Run it again to replace them\.$/);
+});
+
+for (const stepName of ["check", "submit", "jobs", "reread"] as const) {
+  test(`cancelling frees a page stuck on an unanswered ${stepName} request, and a late answer does no harm`, async () => {
+    let resolveLate!: () => void;
+    let submitted = 0;
+    const cancelledJobs: string[] = [];
+    const applied: string[] = [];
+    const hang = () => new Promise<never>((resolve) => {
+      resolveLate = () => resolve(undefined as never);
+    });
+    const steps: SegmentSteps = {
+      project,
+      check: async () => (stepName === "check" ? (await hang(), { ok: true as const, settings: {} }) : { ok: true as const, settings: {} }),
+      submit: async () => {
+        if (stepName === "submit") await hang();
+        submitted += 1;
+        return `job-${submitted}`;
+      },
+      wait: async (id) => ({ id, state: "succeeded" }),
+      cancelJob: async (id) => void cancelledJobs.push(id),
+      jobs: async () => (stepName === "jobs" ? (await hang(), []) : []),
+      apply: async (id) => {
+        if (stepName === "reread") throw new CoreError("ProjectChangedError", "changed", 409);
+        applied.push(id);
+      },
+      reread: async () => {
+        if (stepName === "reread") await hang();
+      },
+    };
+    const first = runs().start("p1", "segment.any", project(), steps);
+    while (!resolveLate) await tick();
+    assert.equal(run("p1")?.running, "segment.any");
+    assert.equal(run("p1")?.applying, false);
+
+    runs().cancel("p1");
+    assert.deepEqual(run("p1"), { running: null, applying: false, error: null, issues: [] });
+
+    // A second run can start right away; the late answer to the first must not clobber it or write.
+    const second = started("p1");
+    assert.equal(run("p1")?.running, "segment.any");
+    resolveLate();
+    await first;
+    await tick();
+    assert.equal(run("p1")?.running, "segment.any", "the late answer did not clear the second run");
+    assert.deepEqual(applied, [], "the cancelled run never applied");
+    if (stepName === "check") assert.equal(submitted, 0, "the cancelled check never submitted");
+    if (stepName === "submit") assert.deepEqual(cancelledJobs, ["job-1"], "late submit id is cancelled");
+    else assert.deepEqual(cancelledJobs, [], "already-finished or unsubmitted job is not cancelled");
+    await second.finish({ state: "succeeded" });
+    assert.deepEqual(second.applied, ["job of p1"]);
+  });
+}
+
+test("cancelling while waiting for the job cancels it in the core, and reports when that fails", async () => {
+  const cancelledJobs: string[] = [];
+  const first = started("p1", { cancelJob: async (id) => void cancelledJobs.push(id) });
+  await tick();
+  runs().cancel("p1");
+  await tick();
+  assert.deepEqual(cancelledJobs, ["job of p1"]);
+  assert.deepEqual(run("p1"), { running: null, applying: false, error: null, issues: [] });
+  await first.finish({ state: "cancelled" });
+
+  // When POST /jobs/{id}/cancel fails, the page says the job goes on in Jobs.
+  const second = started("p1", { cancelJob: () => Promise.reject(new Error("offline")) });
+  await tick();
+  runs().cancel("p1");
+  await tick();
+  assert.deepEqual(run("p1"), { running: null, applying: false, error: CANCEL_JOB_FAILED, issues: [] });
+  await second.finish({ state: "succeeded" });
+  assert.deepEqual(second.applied, []);
+});
+
+test("once apply is sent, Stop waiting rereads the project and warns that splits may still be written", async () => {
+  let resolveApply!: () => void;
+  let rereads = 0;
+  const cancelledJobs: string[] = [];
+  const first = started("p1", {
+    cancelJob: async (id) => void cancelledJobs.push(id),
+    apply: () => new Promise<void>((resolve) => (resolveApply = resolve)),
+    reread: async () => void (rereads += 1),
+  });
+  void first.finish({ state: "succeeded" });
+  while (!resolveApply) await tick();
+  assert.equal(run("p1")?.applying, true);
+
+  runs().cancel("p1");
+  await tick();
+  assert.deepEqual(run("p1"), { running: null, applying: false, error: STOPPED_WHILE_APPLYING, issues: [] });
+  assert.equal(rereads, 1);
+  assert.deepEqual(cancelledJobs, [], "finished job is not cancelled");
+
+  // Late apply answer does not clobber the warning or a newer run.
+  resolveApply();
+  await first.over;
+  assert.deepEqual(run("p1"), { running: null, applying: false, error: STOPPED_WHILE_APPLYING, issues: [] });
 });

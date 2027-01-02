@@ -2071,7 +2071,7 @@
           "pages"
         ],
         "summary": "Page Splits From Run",
-        "description": "Write the splits a segmentation run found to its page.\n\nAnswers 409 `SplitsJobError` without writing anything while an unfinished job makes something\nfor a gap that would go away with a replaced cut.",
+        "description": "Write the splits a segmentation run found to its page.\n\nAnswers 409 `SplitsJobError` without writing anything while an unfinished job makes something\nfor a cut or gap that would go away with a replaced cut.",
         "operationId": "page_splits_from_run_pages__page_id__splits_from_run_post",
         "parameters": [
           {
@@ -2154,7 +2154,7 @@
           "pages"
         ],
         "summary": "Set Page Splits",
-        "description": "Apply edited split polygons to a page, optionally checking `was` against its saved splits.\n\nWhen `was` is provided and the page's saved splits differ from `was`, returns the existing\ncuts without writing if the page already holds the requested applied splits, or answers\n409 `SplitsConflictError` without writing anything. `cutsWas` does the same for the\npreprocessing steps and the order of the cuts, and `workWas` for the other work on removed\ncuts (409 `SplitsCutsConflictError`). While an\nunfinished job makes something for a gap that would go away with a removed cut, the answer is\n409 `SplitsJobError`.",
+        "description": "Apply edited split polygons to a page, optionally checking `was` against its saved splits.\n\nWhen `was` is provided and the page's saved splits differ from `was`, returns the existing\ncuts without writing if the page already holds the requested applied splits, or answers\n409 `SplitsConflictError` without writing anything. `cutsWas` does the same for the\npreprocessing steps and the order of the cuts, and `workWas` for the other work on removed\ncuts (409 `SplitsCutsConflictError`). While an\nunfinished job makes something for a cut or gap that would go away with a removed cut, the\nanswer is 409 `SplitsJobError`.",
         "operationId": "set_page_splits_pages__page_id__splits_put",
         "parameters": [
           {
@@ -10665,6 +10665,18 @@
             ],
             "title": "Opening",
             "description": "The project opening this job was submitted in (the same value as `jobScope`); only a job of the open opening may update its live project"
+          },
+          "cutId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cutid",
+            "description": "The cut a preprocessing job runs on; null for other jobs"
           }
         },
         "additionalProperties": false,
@@ -10697,7 +10709,8 @@
           "settingsDiff",
           "jobScope",
           "saveError",
-          "opening"
+          "opening",
+          "cutId"
         ],
         "title": "JobView",
         "description": "One job as the API shows it.\n\nIts state, progress, outputs, whether its results were saved, and the opening it was submitted in."

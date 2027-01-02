@@ -270,6 +270,7 @@ def job_view(info: JobInfo) -> JobView:
         job_scope=info.scope,
         save_error=info.save_error,
         opening=info.scope,
+        cut_id=info.cut_id,
     )
 
 

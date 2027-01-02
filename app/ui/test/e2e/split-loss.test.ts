@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { Browser, Dialog, Page } from "playwright-core";
+import { fetchRoute } from "../../../test/fetch-route.ts";
 import { BROWSERS, type Env, browserNames, openUi, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 const box = (top: number, bottom: number) => [[5, top], [95, top], [95, bottom], [5, bottom]];
@@ -118,7 +119,7 @@ for (const name of browserNames) {
       await sent;
       const job = await generate();
       release();
-      await splitError("The splits were not applied because a job for a gap they remove has not finished.");
+      await splitError("The splits were not applied because a job for a cut or gap they remove has not finished. Wait for it, resume the queue if it is paused, or cancel it, then apply them again.");
       assert.deepEqual(await order(), cutIds);
       assert.equal(await page.locator("[data-testid=split-polygon]").count(), 2, "the edits stay");
 
@@ -136,7 +137,61 @@ for (const name of browserNames) {
       await sent;
       await generate();
       release();
-      await splitError(/Not applied: work was added to cuts of this page .*\(a job that has not finished\)\. Wait for the job, resume the queue if it is paused, or cancel the job;/);
+      await splitError(/Not applied: a job for cuts of this page has not finished\. Wait for the job, resume the queue if it is paused, or cancel the job;/);
+      assert.deepEqual(await order(), cutIds);
+    });
+
+    test("a segmentation is not applied when a preprocess Run started just before its result is written", async () => {
+      await addStep(1);
+      await openPage();
+      const { sent, release } = await hold(FROM_RUN);
+      await page.getByTestId("run-segment").click();
+      await sent;
+      await call(env.client.api.POST("/jobs/pause"));
+      const res = await call(env.client.api.POST("/cuts/{cut_id}/preprocess/run", {
+        params: { path: { cut_id: cutIds[1]! } },
+        body: { useCache: false },
+      }));
+      assert.equal(res.jobs[0]?.cutId, cutIds[1]);
+      release();
+      await splitError(/Not applied: a job for cuts of this page has not finished\. Wait for the job, resume the queue if it is paused, or cancel the job;/);
+      assert.deepEqual(await order(), cutIds);
+    });
+
+    test("a preprocess Run started right before Split says a job has not finished, not that work was added while splitting", async () => {
+      await addStep(1);
+      // Produce a real succeeded segmentation run first, then pause the queue and start the preprocess job before Split.
+      const segSubmitted = await call(env.client.api.POST("/jobs", {
+        body: { pluginId: "segment.fake-gutters", input: { page: (await project()).pages[0]!.src }, settings: {} },
+      }));
+      let segDone = segSubmitted;
+      const deadline = Date.now() + 20_000;
+      while (segDone.state === "queued" || segDone.state === "running") {
+        assert.ok(Date.now() < deadline, "segmentation run finishes");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        segDone = await call(env.client.api.GET("/jobs/{job_id}", { params: { path: { job_id: segSubmitted.id } } }));
+      }
+      assert.equal(segDone.state, "succeeded");
+
+      await call(env.client.api.POST("/jobs/pause"));
+      const preprocess = await call(env.client.api.POST("/cuts/{cut_id}/preprocess/run", {
+        params: { path: { cut_id: cutIds[1]! } },
+        body: { useCache: false },
+      }));
+      await openPage();
+      await page.route("**/jobs", async (route) => {
+        if (route.request().method() === "POST") {
+          await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(segDone) });
+          return;
+        }
+        await route.continue();
+      }, { times: 1 });
+      await page.getByTestId("run-segment").click();
+      const banner = page.getByTestId("split-error");
+      await banner.filter({ hasText: "Not applied: a job for cuts of this page has not finished." }).waitFor({ timeout: 10_000 });
+      const text = await banner.textContent();
+      assert.ok(text && !/added/.test(text), `must not say work was added while splitting: ${text}`);
+      assert.equal(preprocess.jobs[0]?.cutId, cutIds[1]);
       assert.deepEqual(await order(), cutIds);
     });
 
@@ -251,6 +306,127 @@ for (const name of browserNames) {
       release();
       await splitError("The splits were not applied because work on a cut they remove, or the order of the cuts, changed first.");
       assert.deepEqual(await order(), [cutIds[1], cutIds[2], cutIds[0]]);
+    });
+
+    test("a cut inserted between two cuts of the page while Apply is on its way keeps its place", async () => {
+      await openPage();
+      await deleteSecond();
+      const { sent, release } = await hold(APPLY);
+      await page.getByTestId("apply-splits").click();
+      await sent;
+      const imported = await call(env.client.api.POST("/cuts/import", { body: { files: images, index: 1 } }));
+      const inserted = imported.cuts[0]!.id;
+      release();
+      await splitError("The splits were not applied because work on a cut they remove, or the order of the cuts, changed first.");
+      assert.deepEqual(await order(), [cutIds[0], inserted, cutIds[1], cutIds[2]]);
+    });
+
+    test("an unanswered segmentation request can be cancelled, and a late answer does no harm", async () => {
+      await openPage();
+      const { sent, release } = await hold("**/plugins/*/settings/validate");
+      await page.getByTestId("run-segment").click();
+      await sent;
+      await page.getByTestId("segmenting-status").waitFor();
+      await page.getByTestId("cancel-segment").click();
+      await page.getByTestId("segmenting-status").waitFor({ state: "detached" });
+
+      // Release the unanswered validate response after Cancel: it must not submit a job or overwrite splits.
+      const jobsBefore = (await call(env.client.api.GET("/jobs"))).jobs.length;
+      release();
+      await deleteSecond();
+      await page.getByTestId("apply-splits").click();
+      await page.getByTestId("apply-splits").filter({ hasText: /^Apply splits$/ }).waitFor();
+      assert.deepEqual(await order(), [cutIds[0], cutIds[2]]);
+      assert.equal((await call(env.client.api.GET("/jobs"))).jobs.length, jobsBefore, "late validate did not submit a job");
+    });
+
+    test("Cancel cancels a queued segmentation job, including when POST /jobs answers after Cancel", async () => {
+      await openPage();
+      await call(env.client.api.POST("/jobs/pause"));
+      let releaseSubmit!: () => void;
+      const submitGate = new Promise<void>((resolve) => (releaseSubmit = resolve));
+      releasers.push(releaseSubmit);
+      let submitSent!: () => void;
+      const sent = new Promise<void>((resolve) => (submitSent = resolve));
+      let submittedId = "";
+      await page.route("**/jobs", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        const response = await fetchRoute(route);
+        const body = (await response.json()) as { id: string };
+        submittedId = body.id;
+        submitSent();
+        await submitGate;
+        await route.fulfill({ response });
+      }, { times: 1 });
+
+      await page.getByTestId("run-segment").click();
+      await sent;
+      await page.getByTestId("cancel-segment").filter({ hasText: "Cancel" }).click();
+      await page.getByTestId("segmenting-status").waitFor({ state: "detached" });
+      releaseSubmit();
+
+      const deadline = Date.now() + 10_000;
+      let state = "";
+      while (state !== "cancelled") {
+        assert.ok(Date.now() < deadline, `job ${submittedId} is cancelled (was ${state})`);
+        state = (await call(env.client.api.GET("/jobs/{job_id}", { params: { path: { job_id: submittedId } } }))).state;
+        if (state !== "cancelled") await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.deepEqual(await order(), cutIds);
+    });
+
+    test("Stop waiting while from-run is held before the core warns and later shows the written splits", async () => {
+      await openPage();
+      const { sent, release } = await hold(FROM_RUN);
+      await page.getByTestId("run-segment").click();
+      await sent;
+      const stopBtn = page.getByTestId("cancel-segment");
+      await stopBtn.filter({ hasText: "Stop waiting" }).waitFor();
+      await stopBtn.click();
+      await page.getByTestId("segmenting-status").waitFor({ state: "detached" });
+      await splitError("Stopped waiting: the splits may still be written. Check the page before splitting again.");
+      assert.deepEqual(await order(), cutIds);
+
+      // Releasing the held from-run writes the new splits and the page updates to show the truth.
+      release();
+      const deadline = Date.now() + 10_000;
+      while ((await order()).join(",") === cutIds.join(",")) {
+        assert.ok(Date.now() < deadline, "new splits committed after release");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      const nextIds = await order();
+      await page.locator("[data-testid=split-list-item]").filter({ hasText: nextIds[0]! }).waitFor({ timeout: 10_000 });
+    });
+
+    test("Stop waiting after from-run wrote with its answer kept back rereads and shows the written splits", async () => {
+      await openPage();
+      let releaseAnswer!: () => void;
+      const answerGate = new Promise<void>((resolve) => (releaseAnswer = resolve));
+      releasers.push(releaseAnswer);
+      let written!: () => void;
+      const committed = new Promise<void>((resolve) => (written = resolve));
+      await page.route(FROM_RUN, async (route) => {
+        const response = await fetchRoute(route);
+        written();
+        await answerGate;
+        await route.fulfill({ response });
+      }, { times: 1 });
+
+      await page.getByTestId("run-segment").click();
+      await committed;
+      const nextIds = await order();
+      assert.notDeepEqual(nextIds, cutIds, "the core already wrote the new cuts");
+
+      const stopBtn = page.getByTestId("cancel-segment");
+      await stopBtn.filter({ hasText: "Stop waiting" }).waitFor();
+      await stopBtn.click();
+      await page.getByTestId("segmenting-status").waitFor({ state: "detached" });
+      await splitError("Stopped waiting: the splits may still be written. Check the page before splitting again.");
+      await page.locator("[data-testid=split-list-item]").filter({ hasText: nextIds[0]! }).waitFor({ timeout: 10_000 });
+
+      // Letting the kept-back HTTP answer arrive later does no harm.
+      releaseAnswer();
+      assert.deepEqual(await order(), nextIds);
     });
   });
 }
