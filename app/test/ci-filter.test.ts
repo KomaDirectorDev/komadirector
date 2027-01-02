@@ -48,15 +48,28 @@ test("the UI's browser tests import no unit test module", () => {
   assert.deepEqual(e2e.filter(([, target]) => /^ui\/test\/unit\/.*\.test(\.ts)?$/.test(target)), []);
 });
 
-// By its folder, a shell test runs in exactly one place: test/unit/ on every pull request (test:coverage), test/ itself
-// with the Electron suites (test:electron).
-test("every shell test file is in a folder that a script runs, and only those that start the app wait for the Electron suites", async () => {
-  const tests: string[] = [];
-  for await (const file of glob("shell-electron/test/**/*.test.ts", { cwd: app })) tests.push(file.replaceAll("\\", "/"));
-  assert.ok(tests.length > 0);
-  assert.deepEqual(tests.filter((file) => !/^shell-electron\/test\/(unit\/)?[^/]+$/.test(file)), [], "no script runs these");
-  const starting = new Set(all.get("shell-electron")!.filter(([, target]) => /^shell-electron\/test\/(launch|product-check)\.ts$/.test(target)).map(([file]) => file));
-  assert.deepEqual(tests.filter((file) => !file.includes("/unit/") && !starting.has(file)), [], "these need no Electron: move them to test/unit/");
+/** The shell's test files that start the app, directly in shell-electron/test/. They run only nightly or by hand. */
+const ELECTRON_SUITES = `
+  agent-ended-continue app-e2e app-record assistant-draft close-prompt close-prompt-jobs close-typed contract cross-feature
+  e2e edit-menu export-save health-recovery kept-untitled logging memory native-dialogs offline-local-core product-check
+  project-opening quit quit-unsaved-results save-as-agent-folder save-as-crash save-as-history save-as-progress save-error
+  save-menu scenario secrets theme untitled-conversation-and-discard workflow-approval
+`.trim().split(/\s+/).map((name) => `test/${name}.test.ts`);
+
+test("every test file of the shell is run by exactly one of its two scripts, and the Electron suites are the listed ones", async () => {
+  const cwd = path.join(app, "shell-electron");
+  const find = async (pattern: string): Promise<string[]> => {
+    const files: string[] = [];
+    for await (const file of glob(pattern, { cwd, exclude: (name) => /(^|[\\/])(node_modules|dist)$/.test(name) })) files.push(file.replaceAll("\\", "/"));
+    return files.sort();
+  };
+  const { scripts } = JSON.parse(await readFile(path.join(cwd, "package.json"), "utf8")) as { scripts: Record<string, string> };
+  const run = async (script: string): Promise<string[]> => (await Promise.all([...scripts[script]!.matchAll(/"([^"]+\.test\.ts)"/g)].map((match) => find(match[1]!)))).flat().sort();
+  const unit = await run("test:coverage");
+  const electron = await run("test:electron:coverage");
+  assert.deepEqual([...unit, ...electron].sort(), await find("**/*.test.ts"), "a test file is run by no script, or by both");
+  assert.deepEqual(electron, [...ELECTRON_SUITES].sort(), "a test without Electron belongs in test/unit/; list a new Electron suite here");
+  assert.deepEqual([await run("test"), await run("test:electron")], [unit, electron], "the scripts without coverage run the same files");
 });
 
 test("no package imports the UI", () => {

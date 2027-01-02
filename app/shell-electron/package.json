@@ -11,10 +11,10 @@
     "build": "tsc -p tsconfig.json && node scripts/build.mts",
     "start": "electron .",
     "test:electron": "npm run build && node --test --test-concurrency=6 \"test/*.test.ts\"",
-    "test:electron:coverage": "npm run build && node --test --test-concurrency=6 --experimental-test-coverage --test-coverage-lines=39 --test-coverage-branches=75 --test-coverage-functions=24 --test-coverage-exclude=test/** \"test/*.test.ts\"",
+    "test:electron:coverage": "npm run build && node --test --test-concurrency=6 --experimental-test-coverage --test-coverage-lines=39 --test-coverage-branches=76 --test-coverage-functions=24 --test-coverage-exclude=test/** \"test/*.test.ts\"",
     "demo": "node scripts/record-demos.mts",
     "test": "node --test --test-concurrency=4 \"test/unit/*.test.ts\"",
-    "test:coverage": "node --test --test-concurrency=4 --experimental-test-coverage --test-coverage-lines=96 --test-coverage-branches=84 --test-coverage-functions=79 --test-coverage-exclude=test/** \"test/unit/*.test.ts\"",
+    "test:coverage": "node --test --test-concurrency=4 --experimental-test-coverage --test-coverage-lines=96 --test-coverage-branches=84 --test-coverage-functions=80 --test-coverage-exclude=test/** \"test/unit/*.test.ts\"",
     "package": "node scripts/package.mts",
     "test:update-local": "node scripts/update-local-test.mts"
   },
