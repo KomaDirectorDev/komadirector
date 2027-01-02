@@ -210,9 +210,11 @@ def create_routers(state: CoreState) -> tuple[APIRouter, APIRouter]:
         confirmed = force_discard and previous is not None and state.discard_confirmed(previous)
         previous_has_content = False
         if not same and previous is not None and untitled.is_untitled(previous.folder):
-            previous_has_content = untitled.has_content(
-                previous.project, previous.folder
-            ) or has_live_conversation(state, previous)
+            previous_has_content = (
+                untitled.has_content(previous.project, previous.folder)
+                or bool(previous.history.undo)
+                or has_live_conversation(state, previous)
+            )
         if force_discard and previous_has_content and previous is not None:
             state.confirm_discard(previous)  # raises before anything is detached
         # Cancel running jobs before detaching the folder so any job holding a file in it can close

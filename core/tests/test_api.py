@@ -334,6 +334,8 @@ def test_project_view_is_camel_case_with_active_gaps(client: TestClient, opened:
     view = client.get("/project", headers=AUTH).json()
     assert set(view) == {
         "folder",
+        "undo",
+        "redo",
         "project",
         "untitled",
         "hasContent",

@@ -14,7 +14,7 @@ import type { CoreEndpoint } from "@komadirector/shell-contract";
 import { followingClient } from "../../test/current-opening.ts";
 import { projectSwitch } from "../../test/project-switch.ts";
 import { unrouteAndWait } from "../../test/route-cleanup.ts";
-import { clickMenu, disabledMenu, stubOpenDialog, until, writeImages } from "./app-driver.ts";
+import { clickMenu, disabledMenu as allDisabled, stubOpenDialog, until, writeImages } from "./app-driver.ts";
 import { type Launched, corePid, launch } from "./launch.ts";
 
 /** Core hook, loaded by Python at startup: writing project.json fails like a full disk while the marker exists. */
@@ -37,6 +37,9 @@ if _marker:
 
     _store.replace_file = _replace_file
 `.trimStart();
+
+/** The disabled items of the File menu; Undo and Redo have their own test (edit-menu.test.ts). */
+const disabledMenu = async (app: Launched["app"]) => (await allDisabled(app)).filter((id) => !id.startsWith("edit."));
 
 const BOTH = ["project.save", "project.saveAs"];
 

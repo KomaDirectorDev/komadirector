@@ -12,7 +12,7 @@ The [serial operation queue design](project-opening-queue.md) defines project ex
 
 | Layer | Opening-scoped state |
 | --- | --- |
-| Core project (`py/project/store.py`, `api/state.py`) | `OpenProject.opening` is the single opening identity (`session` and `jobScope` response fields alias `opening`). Content `revision` is a monotonic precondition carried across Save as. |
+| Core project (`py/project/store.py`, `api/state.py`) | `OpenProject.opening` is the single opening identity (`session` and `jobScope` response fields alias `opening`). Content `revision` is a monotonic precondition carried across Save as, and so are the steps of Undo and Redo of the cuts (`OpenProject.history`). |
 | Assistant (`py/assistant/service.py`, `api/state.py`) | Compares `opening` directly across approval waits. Mode revision and thread instance remain separate per-thread checks. Save as updates the assistant's folder without rebinding authority. |
 | Job queue & stores (`py/jobs.py`, `api/state.py`) | Stamps queue entries and asynchronous work with `opening`. Active folder-backed services belong to the current opening and location; persisted runs remain project history. |
 | Shell (`shell/core.ts`) | Caches the current child's announced `{opening, folder}` and opening-tagged save state. The last folder is a restart hint only; unknown before announcement is distinct from confirmed `none`. |
@@ -36,6 +36,7 @@ The [serial operation queue design](project-opening-queue.md) defines project ex
 | --- | --- | --- |
 | POST `/cuts/import`, `/cuts/import/undo`, `/cuts/import-storyboard` | Change | W in one import/undo operation, including project file and imported assets. |
 | PUT `/cuts/order`; POST `/cuts/move`, `/cuts/delete`, `/cuts/duplicate` | Change | W in the cut edit operation. |
+| POST `/cuts/undo`, `/cuts/redo` | Change | W, and the step must be the next one and fit the project ([design](cut-undo.md)). |
 | PUT `/cuts/{cut_id}/preprocess`; POST `/cuts/{cut_id}/preprocess/run` | Change | W before choosing derived output, selecting input, and committing edit or submission. |
 | POST `/pages/import`, `/pages/{page_id}/splits/from-run`; PUT `/pages/{page_id}/splits` | Change | W at import/split commit after validating run or page against the pinned opening. |
 | PUT `/gaps/{after}/{before}/{prompt,intent,chosen,clip,clip/upscaled,pair-note,class,transition,mask}` | Change | W in the edit operation, including mask and asset writes. |

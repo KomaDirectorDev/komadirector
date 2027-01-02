@@ -418,6 +418,11 @@ class Project(_Model):
     def _walk_gaps(gaps: list[Gap]) -> list[Gap]:
         return [g for gap in gaps for g in [gap, *Project._walk_gaps(gap.children)]]
 
+    @staticmethod
+    def gaps_within(gap: Gap) -> list[Gap]:
+        """`gap` and every gap inside it."""
+        return Project._walk_gaps([gap])
+
     def active_gaps(self) -> list[Gap]:
         """Gaps whose two cuts are adjacent in the current order, in cut order."""
         by_pair = {(g.after, g.before): g for g in self.gaps}

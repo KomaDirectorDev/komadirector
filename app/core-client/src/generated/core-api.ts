@@ -418,7 +418,13 @@ export type paths = {
         };
         get?: never;
         put?: never;
-        /** Delete Cuts */
+        /**
+         * Delete Cuts
+         * @description Remove cuts, which `POST /cuts/undo` takes back.
+         *
+         *     While an unfinished job makes something for a gap that would go, the answer is 409 `CutJobError`,
+         *     which names the job, and nothing is removed.
+         */
         post: operations["delete_cuts_cuts_delete_post"];
         delete?: never;
         options?: never;
@@ -532,6 +538,52 @@ export type paths = {
         /** Reorder Cuts */
         put: operations["reorder_cuts_cuts_order_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cuts/redo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redo Cuts
+         * @description Make the last undone change of the cuts again.
+         *
+         *     Answers 409 `UndoConflictError` when `step` is not the last undone one or newer work would be
+         *     lost, and 409 `CutJobError` as a removal does. Nothing is changed then.
+         */
+        post: operations["redo_cuts_cuts_redo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/cuts/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo Cuts
+         * @description Take back the last removal or change of the order of the cuts; other later edits stay.
+         *
+         *     Answers 409 `UndoConflictError` with the reason, and changes nothing, when `step` is not the
+         *     last one or a later change is in the way.
+         */
+        post: operations["undo_cuts_cuts_undo_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2615,6 +2667,44 @@ export type components = {
             project: components["schemas"]["ProjectView"];
         };
         /**
+         * CutStepRequest
+         * @description Undo or redo one step of the cuts.
+         */
+        CutStepRequest: {
+            /**
+             * Step
+             * @description The `step` of the project view's `undo` or `redo`; refused (409) once another is next
+             */
+            step: string;
+        };
+        /**
+         * CutStepView
+         * @description The change of the cuts that Undo takes back next, or that Redo makes again next.
+         */
+        CutStepView: {
+            /**
+             * Blocked
+             * @description Why it cannot run now, for the user: a later change is in the way, or newer work would be lost. null: it can run
+             */
+            blocked: string | null;
+            /**
+             * Cuts
+             * @description The removed cuts; empty for a change of the order
+             */
+            cuts: string[];
+            /**
+             * Kind
+             * @description `remove`: cuts were removed; `order`: their order was changed
+             * @enum {string}
+             */
+            kind: "remove" | "order";
+            /**
+             * Step
+             * @description Names the step in `POST /cuts/undo` or `/cuts/redo`
+             */
+            step: string;
+        };
+        /**
          * DiagnosticLoggingView
          * @description The diagnostic logging mode the core and the shell actually use (docs/logging.md).
          */
@@ -3762,6 +3852,8 @@ export type components = {
              * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
              */
             promptWrites: components["schemas"]["PromptWriteView"][];
+            /** @description The last undone step, until a new one is made; null: none */
+            redo: components["schemas"]["CutStepView"] | null;
             /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)
@@ -3777,6 +3869,8 @@ export type components = {
              * @description A build would change the timeline's items or their order: cuts, their order or the chosen images changed since the last build, or a project with cuts has no timeline yet. Author edits never make it out of date
              */
             timelineOutOfDate: boolean;
+            /** @description The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them */
+            undo: components["schemas"]["CutStepView"] | null;
             /**
              * Untitled
              * @description An untitled project in the app data folder: not in Recent, closing discards it, Save as gives it a place
@@ -4039,6 +4133,8 @@ export type components = {
              * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
              */
             promptWrites: components["schemas"]["PromptWriteView"][];
+            /** @description The last undone step, until a new one is made; null: none */
+            redo: components["schemas"]["CutStepView"] | null;
             /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)
@@ -4054,6 +4150,8 @@ export type components = {
              * @description A build would change the timeline's items or their order: cuts, their order or the chosen images changed since the last build, or a project with cuts has no timeline yet. Author edits never make it out of date
              */
             timelineOutOfDate: boolean;
+            /** @description The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them */
+            undo: components["schemas"]["CutStepView"] | null;
             /**
              * Unsavedresults
              * @description How many of the jobs named in `cancelJobs` ended with results that could not be saved (`saveError`). They are only in the running app, so do not close it: `POST /jobs/{id}/save` tries again
@@ -4284,6 +4382,8 @@ export type components = {
              * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
              */
             promptWrites: components["schemas"]["PromptWriteView"][];
+            /** @description The last undone step, until a new one is made; null: none */
+            redo: components["schemas"]["CutStepView"] | null;
             /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)
@@ -4299,6 +4399,8 @@ export type components = {
              * @description A build would change the timeline's items or their order: cuts, their order or the chosen images changed since the last build, or a project with cuts has no timeline yet. Author edits never make it out of date
              */
             timelineOutOfDate: boolean;
+            /** @description The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them */
+            undo: components["schemas"]["CutStepView"] | null;
             /**
              * Untitled
              * @description An untitled project in the app data folder: not in Recent, closing discards it, Save as gives it a place
@@ -4528,6 +4630,8 @@ export type components = {
              * @description The last write of each prompt field written in this opening, for the gaps the project has: a client that lost the answer to its write finds its `writeId` here. In memory only; Save as keeps it
              */
             promptWrites: components["schemas"]["PromptWriteView"][];
+            /** @description The last undone step, until a new one is made; null: none */
+            redo: components["schemas"]["CutStepView"] | null;
             /**
              * Revision
              * @description Saves of the project in this opening, counting on across Save as. Send it as the X-Project-Revision header to refuse an edit when the project was saved since (409 ProjectChangedError)
@@ -4543,6 +4647,8 @@ export type components = {
              * @description A build would change the timeline's items or their order: cuts, their order or the chosen images changed since the last build, or a project with cuts has no timeline yet. Author edits never make it out of date
              */
             timelineOutOfDate: boolean;
+            /** @description The last removal or change of the order of the cuts that is not undone; null: none. In memory only: Save as keeps the steps; Close, another Open and a restart end them */
+            undo: components["schemas"]["CutStepView"] | null;
             /**
              * Untitled
              * @description An untitled project in the app data folder: not in Recent, closing discards it, Save as gives it a place
@@ -6552,6 +6658,126 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["OrderRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    redo_cuts_cuts_redo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CutStepRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectView"];
+                };
+            };
+            /** @description Bad Request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    undo_cuts_cuts_undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CutStepRequest"];
             };
         };
         responses: {

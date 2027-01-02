@@ -303,9 +303,8 @@ for (const name of browserNames) {
       await page.getByTestId("cut-count").filter({ hasText: "303 cuts" }).waitFor();
     });
 
-    test("remove selected cuts with the Delete key after confirming", async () => {
+    test("remove selected cuts with the Delete key", async () => {
       const before = await cutOrder(env);
-      page.once("dialog", (d) => void d.accept());
       await cell(page, 0).click();
       await page.keyboard.press("Delete");
       await page.getByTestId("cut-count").filter({ hasText: "302 cuts" }).waitFor();

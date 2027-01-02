@@ -12,6 +12,7 @@ import { defaultRangeExtractor, type Range, useVirtualizer } from "@tanstack/rea
 import { type KeyboardEvent, type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Cut } from "../../core/queries.ts";
 import { useUi } from "../../state/ui.ts";
+import type { StepDone } from "./cutUndo.ts";
 import {
   type GridLayout,
   type ThumbSize,
@@ -42,11 +43,14 @@ const INSTRUCTIONS =
 /** The option element of a cut, for `aria-activedescendant`. */
 const optionId = (cutId: string): string => `cut-option-${cutId}`;
 
+/** What the cut grid of Arrange shows and reports; it changes nothing by itself. */
 export interface CutGridProps {
   cuts: readonly Cut[];
   size: ThumbSize;
   onMove(ids: string[], index: number): void;
   onDelete(ids: string[]): void;
+  /** What an Undo or Redo just did: read out, and the first cut that is back comes into view. */
+  done: StepDone | null;
 }
 
 function useGridMetrics(ref: React.RefObject<HTMLElement | null>) {
@@ -70,7 +74,7 @@ function useGridMetrics(ref: React.RefObject<HTMLElement | null>) {
  * All cuts in a virtual grid: only the visible rows (plus a little overscan) are in the DOM.
  * Dragging works on positions, not on DOM targets, so a drop can land on rows that are not rendered.
  */
-export function CutGrid({ cuts, size, onMove, onDelete }: CutGridProps) {
+export function CutGrid({ cuts, size, onMove, onDelete, done }: CutGridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const { width, spacing } = useGridMetrics(scrollRef);
   const g = layout(width, size, spacing, spacing);
@@ -138,6 +142,21 @@ export function CutGrid({ cuts, size, onMove, onDelete }: CutGridProps) {
   useEffect(() => {
     if (revealRef.current && activeIndex >= 0) virtualizer.scrollToIndex(Math.floor(activeIndex / g.columns), { align: "auto" });
   }, [virtualizer, activeIndex, g.columns]);
+
+  // Only for a step that runs while the grid is shown, not for the last one of an earlier visit.
+  const shownDone = useRef(done);
+  useEffect(() => {
+    const back = done?.back[0];
+    // The cuts of this render can still be those from before the step.
+    if (done === shownDone.current || (back !== undefined && !order.includes(back))) return;
+    shownDone.current = done;
+    if (!done) return;
+    setAnnouncement(done.text);
+    if (back === undefined) return;
+    revealRef.current = true;
+    setActive(back);
+    virtualizer.scrollToIndex(Math.floor(order.indexOf(back) / g.columns), { align: "auto" });
+  }, [done, order, virtualizer, g.columns]);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
