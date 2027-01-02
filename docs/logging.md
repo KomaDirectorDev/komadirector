@@ -205,6 +205,25 @@ In code:
   `consoleSource()` in `log.ts`; `childText()` in `redact.ts`; `CoreProcess.failure` in `core.ts` gives the core's
   failure category.
 
+### Unexpected errors
+
+A request that ends with an exception no handler knows is answered 500 with `see the core log`. The core logs it once,
+at `error`, also for a WebSocket route and when the answer has already begun:
+
+```
+unexpected error in GET /img/cut/{cut_id}: PermissionError at komadirector.images:210
+unexpected error in PUT /connections: RuntimeError at komadirector.settings:90 (from OSError at komadirector.fileio:41)
+```
+
+- The route is its template (`(no route)` when none matched), never the path the client asked for.
+- The place is the module and line of the innermost frame in the core's own code, or `outside the core's own code`. The
+  cause follows in parentheses, the members of an exception group in brackets, at most 8 errors in all
+  (`logs.describe_failure`).
+- The text and the traceback come from the server library, which logs the same exception when it ends the request
+  (`Exception in ASGI application`). That is a library's record, so it is written in diagnostic mode only, and the core
+  adds none of its own.
+- A client that went away while the route read or sent is no error: one `debug` line.
+
 ## What to log
 
 - Lifecycle points: start, stop, open, close, save, job start/finish/fail/cancel, plugin load and
@@ -398,6 +417,9 @@ name (no folders, query or fragment) and line number; with diagnostic mode on it
   - manifest credentials: short `secretEnv` values (anywhere from 4 characters, as a whole token below),
     inherited `secretEnv` names, ordinary `env` values never redacted, release when the plugin closes (a value also
     registered elsewhere stays), and a dying process plugin whose error text holds none of its credentials;
+- `core/tests/test_unexpected_errors.py`: a request that ends with an unknown error, on a real server in both modes: one
+  line of the core with nothing private in it, the text once and in diagnostic mode only; causes, groups, dependencies,
+  threads, an answer that has begun, WebSocket routes, a client that went away.
 - `core/tests/test_plugin_credentials.py`: a real process plugin's health, load failure,
   progress, result failure and raised error never carry a declared credential; close after a restart keeps the
   credentials while an older process's reader runs, and when another caller starts a process during close; Windows

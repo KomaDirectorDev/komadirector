@@ -49,10 +49,10 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Iterator, Mapping, MutableSequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, MutableSequence
 from datetime import datetime
 from pathlib import Path
-from types import TracebackType
+from types import CodeType, TracebackType
 from typing import Literal
 from urllib.parse import quote, quote_plus
 
@@ -461,6 +461,55 @@ def log_error_detail(logger: logging.Logger, error: BaseException, level: int = 
     message is empty). Pair it with a default record that carries `describe_error(error)`."""
     if str(error):
         logger.log(level, "%s: %s", type(error).__name__, str(error), extra={"raw": True})
+
+
+MAX_FAILURE_ERRORS = 8
+"""How many errors `describe_failure` names: causes and members of groups count."""
+
+
+def _core_place(error: BaseException, passing: Collection[CodeType]) -> str:
+    """Where in the core's own code `error` happened, `at <module>:<line>`: the innermost such frame."""
+    package = __name__.partition(".")[0]
+    place = "outside the core's own code"
+    for frame, line in traceback.walk_tb(error.__traceback__):
+        module = str(frame.f_globals.get("__name__"))
+        if module.partition(".")[0] == package and frame.f_code not in passing:
+            place = f"at {module}:{line}"
+    return place
+
+
+def describe_failure(error: BaseException, passing: Collection[CodeType] = ()) -> str:
+    """What failed and where in the core's own code, for a default log record.
+
+    Args:
+        error: The error, with its traceback.
+        passing: Code that only calls the rest of the app (a middleware), so its frames say nothing
+            about where an error happened.
+
+    Returns:
+        The error's type and the module and line of its innermost frame in the core, then the same for
+        its cause, or the error it was raised while handling, and for the members of a group: at most
+        `MAX_FAILURE_ERRORS`, then `...`. Never a message, a path or a name from a frame outside the core.
+    """
+    seen: set[int] = set()
+
+    def describe(e: BaseException) -> str:
+        if id(e) in seen or len(seen) >= MAX_FAILURE_ERRORS:
+            return "..."
+        seen.add(id(e))
+        text = f"{describe_error(e)} {_core_place(e, passing)}"
+        if isinstance(e, BaseExceptionGroup):
+            members: list[str] = []
+            for member in e.exceptions:
+                members.append(describe(member))
+                if len(seen) >= MAX_FAILURE_ERRORS:
+                    break
+            more = ", ..." if len(members) < len(e.exceptions) else ""
+            text += f" [{', '.join(members)}{more}]"
+        cause = e.__context__ if e.__cause__ is None and not e.__suppress_context__ else e.__cause__
+        return f"{text} (from {describe(cause)})" if cause is not None else text
+
+    return describe(error)
 
 
 # ---------------------------------------------------------------------------------------- context

@@ -18,9 +18,10 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .. import __version__
+from .. import __version__, logs
 from .. import plugins as pl
 from ..assistant import AssistantError, GrantUse
 from ..assistant.history import ThreadStore
@@ -287,20 +288,45 @@ class _ProjectScopeHeaders:
             request_scope.reset(token)
 
 
+_CLIENT_GONE = (ClientDisconnect, WebSocketDisconnect)
+"""What a route gets when its client closes the connection while the route reads or sends."""
+
+
+def _route_name(scope: Scope) -> str:
+    """The request's route for the log: its template, never the path (or method) the client sent."""
+    path = getattr(scope.get("route"), "path", None)
+    if path is None:
+        return "(no route)"
+    return f"{scope['method'] if scope['type'] == 'http' else 'WebSocket'} {path}"
+
+
+def _client_gone(exc: Exception) -> bool:
+    """Whether `exc`, or every member of it when it is a group, says only that the client went away."""
+    if isinstance(exc, ExceptionGroup):
+        return exc.split(_CLIENT_GONE)[1] is None
+    return isinstance(exc, _CLIENT_GONE)
+
+
 class _InternalErrors:
-    """Answers an unhandled exception as a 500 `ErrorResponse`.
+    """Logs an unhandled exception and answers it as a 500 `ErrorResponse`.
 
     Starlette's own catch-all sits outside every middleware, so its plain-text 500 has no CORS headers
-    and the renderer sees a network error. This one sits inside CORS. The exception is raised on, so
-    the server still logs it; nothing is sent twice because the response has started. The message
-    names only the exception type: its text may carry paths or values that do not belong in a reply.
+    and the renderer sees a network error. This one sits inside CORS. The message names only the
+    exception type: its text may carry paths or values that do not belong in a reply.
+
+    The core's log gets one line, also for a WebSocket route and once the answer has begun: the route
+    template, the type and the place in the core's own code. The exception is raised on, and the
+    server logs it with its text and traceback. That is a library's record, written in diagnostic mode
+    only, so there is no second one here. Nothing is sent twice because the response has started.
+
+    A client that went away is no error: a debug line, and nothing is raised on.
     """
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
         started = False
@@ -314,7 +340,12 @@ class _InternalErrors:
         try:
             await self.app(scope, receive, tracked)
         except Exception as exc:
-            if not started:
+            if _client_gone(exc):
+                log.debug("the client went away: %s", _route_name(scope))
+                return
+            failure = logs.describe_failure(exc, _PASSING)
+            log.error("unexpected error in %s: %s", _route_name(scope), failure)
+            if scope["type"] == "http" and not started:
                 response = _error_response(
                     "InternalServerError",
                     f"unexpected {type(exc).__name__} in the core; see the core log",
@@ -322,6 +353,10 @@ class _InternalErrors:
                 )
                 await response(scope, receive, send)
             raise
+
+
+_PASSING = (_ProjectScopeHeaders.__call__.__code__, _InternalErrors.__call__.__code__)
+"""The middlewares' calls of the rest of the app: in the traceback of every failed request."""
 
 
 def _add_error_handlers(app: FastAPI) -> None:
