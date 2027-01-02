@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import subprocess
-import sys
 import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -405,7 +404,7 @@ def test_the_app_killed_while_two_conversations_are_written_keeps_both_whole(tmp
         [PYTHON, "-c", KILLED_WHILE_WRITING, str(store.root), str(project), done.id, held.id],
         stdout=subprocess.PIPE,
         text=True,
-        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     try:
         assert child.stdout is not None
