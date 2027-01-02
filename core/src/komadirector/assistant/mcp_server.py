@@ -22,6 +22,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
+from ..plugins.contract import Intent
 from ..plugins.describe import env_var_settings
 from ..project.cuts import CutError, folder_images, zip_images
 from ..project.gaps import end_image
@@ -79,6 +80,8 @@ OUTDATED = "ApprovalOutdatedError"
 """The core's error when what a change replaces was changed after its approval."""
 RECENT_RUNS = 5
 """Runs of a gap that get_gap returns with their full settings."""
+INTENT_FIELDS = frozenset({*Intent.model_fields, "keyIds"})
+"""What the record of a set_intent lists as changed."""
 
 INSTRUCTIONS = (
     "Tools of the KomaDirector desktop app. A project is an ordered list of cuts (comic panels); the gap "
@@ -333,6 +336,29 @@ def _without_key_names(schema: Any, settings: dict[str, Any]) -> tuple[dict[str,
     return {k: v for k, v in settings.items() if k not in hidden}, sorted(hidden)
 
 
+def _shown_change(record: dict[str, Any], schema: Any) -> dict[str, Any]:
+    """The record of a change without the settings that may hold the name of an environment variable.
+
+    Records are files of the project like runs are, so they may also come from someone else. `schema` is the
+    settings schema of the plugin the record names, None when it names none the core knows. The settings are
+    in the arguments (the agent's own) and in the differences (also those of the run compared with).
+    """
+    args, diff = dict(record.get("args") or {}), record.get("settingsDiff") or {}
+    hidden: set[str] = set()
+    if isinstance(settings := args.get("settings"), dict):
+        args["settings"], left_out = _without_key_names(schema, settings)
+        hidden.update(left_out)
+    elif "settings" in args:
+        del args["settings"]
+        hidden.add("settings")
+    if record.get("tool") == "set_intent":  # its differences are those of the intent, not of settings
+        hidden.update(k for k in diff if k not in INTENT_FIELDS)
+    else:
+        hidden.update(_without_key_names(schema, diff)[1])
+    shown = {**record, "args": args, "settingsDiff": {k: v for k, v in diff.items() if k not in hidden}}
+    return {**shown, "settingsLeftOut": sorted(hidden)} if hidden else shown
+
+
 def _plugin_info(p: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": p["id"],
@@ -562,10 +588,23 @@ def build_server(api: CoreApi) -> MCPServer:
             out["settingsLeftOut"] = sorted(hidden)
         return json.dumps(out, ensure_ascii=False)
 
-    @server.tool(description="Changes made with these tools in this project: tool, request, settings diff.")
+    @server.tool(
+        description=(
+            "Changes made with these tools in this project: tool, request, settings diff. settingsLeftOut "
+            "lists settings whose values are not shown, because they are or may hold the name of an "
+            "environment variable."
+        )
+    )
     async def list_changes(limit: int = 20) -> str:
         records = (await api.request("GET", "/assistant/records"))["records"]
-        return json.dumps(records[-max(1, limit) :], ensure_ascii=False)
+        out = []
+        schemas: dict[str, Any] = {}
+        for record in records[-max(1, limit) :]:
+            plugin_id = (record.get("args") or {}).get("plugin")
+            if isinstance(plugin_id, str) and plugin_id not in schemas:
+                schemas[plugin_id] = await settings_schema(plugin_id)
+            out.append(_shown_change(record, schemas[plugin_id] if isinstance(plugin_id, str) else None))
+        return json.dumps(out, ensure_ascii=False)
 
     @server.tool(description="Jobs in the queue: running, queued and finished, with state and progress.")
     async def list_jobs() -> str:
@@ -739,7 +778,9 @@ def build_server(api: CoreApi) -> MCPServer:
             "and its place on the timeline, as Generate in the app does; no argument changes them. A plugin "
             "without the capability intent gets the intent's text at the end of the prompt. Where a workflow "
             "pack also has a negative prompt among its own settings, the saved one is used unless it is "
-            "empty. Waits until the job finishes and returns the candidate paths."
+            "empty. Waits until the job finishes and returns the candidate paths. settingsLeftOut lists "
+            "changed settings whose values are not shown, because they are or may hold the name of an "
+            "environment variable."
         )
     )
     async def generate_candidates(
@@ -776,15 +817,16 @@ def build_server(api: CoreApi) -> MCPServer:
             return f"the generate job {done['state']}: {done.get('error') or ''}"
         # The core compares the run with the gap's last run of this plugin (or the plugin's defaults).
         record = await api.record(grant)
+        changed, left_out = _without_key_names(await settings_schema(plugin_id), record["settingsDiff"])
         return json.dumps(
             {
                 "run": done["id"],
                 "seed": done["seed"],
                 "candidates": done["outputs"],
                 "changedSettings": {
-                    k: {"from": v.get("before"), "to": v.get("after")}
-                    for k, v in record["settingsDiff"].items()
+                    k: {"from": v.get("before"), "to": v.get("after")} for k, v in changed.items()
                 },
+                **({"settingsLeftOut": left_out} if left_out else {}),
                 "comparedWith": record["baseRun"] or "plugin defaults",
             },
             ensure_ascii=False,

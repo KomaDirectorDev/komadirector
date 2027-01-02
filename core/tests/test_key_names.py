@@ -1,7 +1,7 @@
 """A project does not choose which environment variable a plugin reads as its key.
 
 `env_var_settings` is the one place that says which settings are or contain such a name. The assistant's
-tools leave them out of the saved runs they show.
+tools leave them out of the saved runs and the records of changes they show.
 """
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ from pydantic.alias_generators import to_camel
 
 from komadirector import plugins as pl
 from komadirector.assistant.mcp_server import CoreApi, build_server
+from komadirector.project.migrations import CURRENT_VERSION
+from komadirector.project.model import Cut, Project
 
 MARK = {"type": "string", "x-komadirector": "env-var"}
 
@@ -133,7 +135,7 @@ class FakeCore:
             return httpx.Response(200, json={"id": "generate.x", "settingsSchema": self.schema})
         return httpx.Response(404, json={"error": {"type": "NotFoundError", "message": "not found"}})
 
-    def tool(self, name: str, **args: Any) -> tuple[dict[str, Any], str]:
+    def tool(self, name: str, **args: Any) -> tuple[Any, str]:
         server = build_server(CoreApi("http://core", "token", httpx.MockTransport(self.answer)))
         text = str(asyncio.run(server.call_tool(name, args)).content[0].text)  # type: ignore[union-attr]
         return json.loads(text), text
@@ -184,3 +186,111 @@ def test_compare_runs_says_that_a_name_differs_but_not_which_it_is() -> None:
     assert "PROJECTS_CHOICE" not in text and "A_KEY" not in text
     assert out["settings"] == {"steps": {"a": 1, "b": 2}}
     assert out["settingsLeftOut"] == LEFT_OUT and out["same"] is False
+
+
+class ChangingCore(FakeCore):
+    """Also makes a generation, and has records of the changes an agent made."""
+
+    def __init__(self, schema: dict[str, Any] | None, *records: dict[str, Any]) -> None:
+        super().__init__(schema)
+        self.changes = records
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        call = (request.method, request.url.path)
+        if call == ("GET", "/project"):
+            cuts = [Cut(id=i, src=f"cuts/{i}.png") for i in ("c001", "c002")]
+            project = Project(version=CURRENT_VERSION, cuts=cuts).model_dump(mode="json", by_alias=True)
+            return httpx.Response(200, json={"project": project})
+        if call == ("POST", "/assistant/approve"):
+            return httpx.Response(200, json={"granted": True, "grant": "g"})
+        if call == ("POST", "/jobs"):
+            return httpx.Response(200, json={"id": "r1"})
+        if call == ("GET", "/jobs/r1"):
+            job = {"id": "r1", "state": "succeeded", "seed": 1, "outputs": ["runs/r1/a.png"]}
+            return httpx.Response(200, json=job)
+        if call == ("POST", "/assistant/records"):
+            return httpx.Response(200, json=self.changes[-1])
+        if call == ("GET", "/assistant/records"):
+            return httpx.Response(200, json={"records": list(self.changes)})
+        if call == ("GET", "/plugins/generate.x") and self.schema is not None:
+            plugin = {"id": "generate.x", "capabilities": [], "settingsSchema": self.schema}
+            return httpx.Response(200, json=plugin)
+        return super().answer(request)
+
+    def generate(self) -> tuple[dict[str, Any], str]:
+        return self.tool("generate_candidates", after="c001", before="c002", plugin_id="generate.x")
+
+
+def change(tool: str = "generate_candidates", **args: Any) -> dict[str, Any]:
+    """The record of a change whose settings differ from a saved run in every one of `SAVED`."""
+    return {
+        "tool": tool,
+        "args": args,
+        "baseRun": "r0",
+        "settingsDiff": {k: {"before": v, "after": None} for k, v in SAVED.items()},
+    }
+
+
+def test_generate_candidates_says_that_a_name_changed_but_not_from_which() -> None:
+    out, text = ChangingCore(Forms.model_json_schema(), change(plugin="generate.x")).generate()
+    assert "PROJECTS_CHOICE" not in text
+    assert out["changedSettings"] == {"steps": {"from": 33, "to": None}}
+    assert out["settingsLeftOut"] == LEFT_OUT and out["comparedWith"] == "r0"
+
+
+def test_generate_candidates_shows_all_changes_of_a_plugin_without_names() -> None:
+    schema = {"type": "object", "properties": {k: {"type": "string"} for k in SAVED}}
+    out, _ = ChangingCore(schema, change(plugin="generate.x")).generate()
+    assert out["changedSettings"] == {k: {"from": v, "to": None} for k, v in SAVED.items()}
+    assert "settingsLeftOut" not in out
+
+
+def test_list_changes_shows_no_name_in_the_arguments_or_the_differences() -> None:
+    record = change(plugin="generate.x", seed=3, settings=SAVED)
+    ((shown,), text) = ChangingCore(Forms.model_json_schema(), record).tool("list_changes")
+    assert "PROJECTS_CHOICE" not in text
+    assert shown == {
+        **record,
+        "args": {"plugin": "generate.x", "seed": 3, "settings": {"steps": 33}},
+        "settingsDiff": {"steps": {"before": 33, "after": None}},
+        "settingsLeftOut": LEFT_OUT,
+    }
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        pytest.param(change(plugin="generate.gone", settings=SAVED), id="a plugin that is not installed"),
+        pytest.param(change(settings=SAVED), id="no plugin"),
+        pytest.param(change(plugin=["generate.x"], settings=SAVED), id="a plugin that is no id"),
+        pytest.param(change("a tool of someone else", settings=SAVED), id="an unknown tool"),
+    ],
+)
+def test_list_changes_shows_no_settings_it_cannot_tell_about(record: dict[str, Any]) -> None:
+    """Records are files of the project, so they need not be what this app wrote."""
+    ((shown,), text) = ChangingCore(Forms.model_json_schema(), record).tool("list_changes")
+    assert "PROJECTS_CHOICE" not in text
+    assert shown["settingsDiff"] == {} and shown["settingsLeftOut"] == sorted(SAVED)
+
+
+def test_list_changes_shows_only_an_intents_fields_in_the_record_of_an_intent() -> None:
+    ((shown,), text) = ChangingCore(Forms.model_json_schema(), change("set_intent")).tool("list_changes")
+    assert "PROJECTS_CHOICE" not in text
+    assert list(shown["settingsDiff"]) == ["steps"] and shown["settingsLeftOut"] == LEFT_OUT
+
+
+def test_list_changes_leaves_out_settings_that_are_no_object() -> None:
+    record = {**change(plugin="generate.x", settings=["PROJECTS_CHOICE"]), "settingsDiff": {}}
+    ((shown,), text) = ChangingCore(Forms.model_json_schema(), record).tool("list_changes")
+    assert "PROJECTS_CHOICE" not in text and shown["settingsLeftOut"] == ["settings"]
+
+
+def test_list_changes_shows_an_intent_and_other_changes_as_they_are() -> None:
+    fields = ("description", "steps", "camera", "keep", "avoid", "keyIds")
+    intent = {
+        "tool": "set_intent",
+        "args": {"after": "c001", "before": "c002", "intent": {"camera": "pan"}},
+        "settingsDiff": {k: {"before": "", "after": "pan"} for k in fields},
+    }
+    prompt = {"tool": "set_gap_prompt", "args": {"text": "rain"}, "settingsDiff": {}}
+    assert ChangingCore(None, intent, prompt).tool("list_changes")[0] == [intent, prompt]
