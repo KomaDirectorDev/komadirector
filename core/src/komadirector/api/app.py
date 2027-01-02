@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
-from http import HTTPStatus
+import sys
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
+from http import HTTPMethod, HTTPStatus
+from types import CodeType
 from typing import Any
 from urllib.parse import parse_qsl
 
@@ -18,9 +20,10 @@ from fastapi.responses import JSONResponse, Response
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .. import __version__
+from .. import __version__, logs
 from .. import plugins as pl
 from ..assistant import AssistantError, GrantUse
 from ..assistant.history import ThreadStore
@@ -287,34 +290,102 @@ class _ProjectScopeHeaders:
             request_scope.reset(token)
 
 
+_CLIENT_GONE = (ClientDisconnect, WebSocketDisconnect)
+"""What the framework raises in a route whose client closed the connection."""
+
+
+def _forwarding(*calls: Callable[..., object]) -> set[CodeType]:
+    """The code of middleware calls and of the functions in them that only pass a message on."""
+    inner = {"settled", "tracked", "heard"}
+    consts = [c for call in calls for c in (call.__code__, *call.__code__.co_consts)]
+    return {c for c in consts if isinstance(c, CodeType) and c.co_name in {"__call__", *inner}}
+
+
+def _route_name(scope: Scope) -> str:
+    """The request's route for the log: its template, never the path (or method) the client sent."""
+    path = getattr(scope.get("route"), "path", None)
+    if path is None:
+        return "(no route)"
+    if scope["type"] != "http":
+        return f"WebSocket {path}"
+    return f"{scope['method'] if scope['method'] in set(HTTPMethod) else '(other method)'} {path}"
+
+
 class _InternalErrors:
-    """Answers an unhandled exception as a 500 `ErrorResponse`.
+    """Logs an unhandled exception and answers it as a 500 `ErrorResponse`.
 
     Starlette's own catch-all sits outside every middleware, so its plain-text 500 has no CORS headers
-    and the renderer sees a network error. This one sits inside CORS. The exception is raised on, so
-    the server still logs it; nothing is sent twice because the response has started. The message
-    names only the exception type: its text may carry paths or values that do not belong in a reply.
+    and the renderer sees a network error. This one sits inside CORS. The message names only the
+    exception type: its text may carry paths or values that do not belong in a reply.
+
+    The core's log gets one line, also for a WebSocket route and once the answer has begun: the route
+    template, the type and the place in the core's own code. The exception is raised on, and the
+    server logs it with its text and traceback. That is a library's record, written in diagnostic mode
+    only, so there is no second one here. Nothing is sent twice because the response has started. A
+    failure to make or write the line changes neither the answer nor what is raised.
+
+    An error that says only that the client went away gives a debug line, if the server reported that
+    too: as a disconnect message, or as the `OSError` of a send (ASGI). The server's own error is raised
+    on, which the server handles; the framework's ends here.
     """
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
+        if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        started = False
+        started = left = False
+        refused: OSError | None = None  # the server's answer to a send, with no other error before it
+
+        def only_left(error: BaseException | None) -> bool:
+            """Whether `error` and all it was raised over say only that the client went away."""
+            for _ in range(logs.MAX_FAILURE_ERRORS):  # a chain may be a loop
+                if error is None or error is refused:
+                    return left or error is not None
+                if type(error) not in _CLIENT_GONE:
+                    return False
+                error = error.__cause__ or error.__context__
+            return False
+
+        async def heard() -> Message:
+            nonlocal left
+            message = await receive()
+            left = left or message["type"] in ("http.disconnect", "websocket.disconnect")
+            return message
 
         async def tracked(message: Message) -> None:
-            nonlocal started
+            nonlocal started, refused
             if message["type"] == "http.response.start":
                 started = True
-            await send(message)
+            before = sys.exception()
+            try:
+                await send(message)
+            except OSError as e:
+                if before is None or only_left(before):
+                    refused = e
+                raise
 
         try:
-            await self.app(scope, receive, tracked)
+            await self.app(scope, heard, tracked)
         except Exception as exc:
-            if not started:
+            gone = False
+            try:
+                gone = only_left(exc)
+                text = _route_name(scope)
+                if not gone:
+                    text += f": {logs.describe_failure(exc, _PASSING)}"
+            except Exception:
+                text = "a request (its details could not be read)"
+            with suppress(Exception):
+                if gone:
+                    log.debug("the client went away: %s", text)
+                else:
+                    log.error("unexpected error in %s", text)
+            if gone and exc is not refused:
+                return
+            if scope["type"] == "http" and not started:
                 response = _error_response(
                     "InternalServerError",
                     f"unexpected {type(exc).__name__} in the core; see the core log",
@@ -322,6 +393,10 @@ class _InternalErrors:
                 )
                 await response(scope, receive, send)
             raise
+
+
+_PASSING = _forwarding(_ProjectScopeHeaders.__call__, _InternalErrors.__call__)
+"""The middlewares' calls of the rest of the app and of the server: they say nothing about the place."""
 
 
 def _add_error_handlers(app: FastAPI) -> None:
