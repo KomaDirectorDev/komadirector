@@ -412,6 +412,7 @@ def create_router(state: CoreState) -> APIRouter:
                         settings=settings_values,
                         seed=seed,
                         tag=tag,
+                        cut_id=cut_id,
                         cached=runs.cached_result(hit) if hit else None,
                         cached_from=hit.id if hit else None,
                         on_finished=on_finished,
@@ -439,6 +440,7 @@ def create_router(state: CoreState) -> APIRouter:
                         settings=fallback_settings,
                         seed=seed,
                         tag=tag,
+                        cut_id=cut_id,
                         error=str(exc),
                         scope=cur.opening,
                     )

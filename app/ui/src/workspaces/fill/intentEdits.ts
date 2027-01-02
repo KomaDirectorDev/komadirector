@@ -31,9 +31,10 @@ export interface EditedField {
   /**
    * What a save of the user sent for the field. Until that is `over`, a new saved value can be its own, so nothing is
    * asked. A save that failed can still have reached the core: the value it sent is never one from elsewhere. `before` is
-   * what a failed save had sent earlier, for when the core refuses this one.
+   * what a failed save had sent earlier, for when the core refuses this one. `dropEmpty` is set only for Save intent so
+   * Generate/Evaluate/Batch never remove an empty step row while it may be in focus.
    */
-  sent?: { value: Value; over?: true; before?: EditedField["sent"] };
+  sent?: { value: Value; over?: true; before?: EditedField["sent"]; dropEmpty?: true };
   /**
    * The click (`IntentClick.number`) of the last save of the field that waits for its turn. Until that goes out, the field
    * is a change whatever it holds: also when it is put back to the saved value, because the save will replace that.
@@ -90,14 +91,19 @@ function overSaved(field: IntentField, edited: EditedField, saved: Value, positi
   return JSON.stringify(live) === JSON.stringify({ ...change, clicks }) ? edited : live;
 }
 
+/** Drops empty step rows (which `writeIntent` omits on save) while keeping trailing spaces on non-empty steps. */
+const nonEmptySteps = (value: Value): Value =>
+  Array.isArray(value) ? value.filter((step) => step.text.trim() !== "") : value;
+
 /** `overSaved` for a field that no save waits for. */
 function changeOver(field: IntentField, edited: EditedField, saved: Value, positions: GapPositions): EditedField | null {
   const { value, on, sent, stored } = edited;
   const same = (a: Value, b: Value) => savedAsSame(field, a, b, positions);
   if (stored) return same(value, saved) && !identical(value, saved) ? edited : null;
   if (sent && same(saved, sent.value)) {
-    if (identical(value, saved)) return null;
-    return { value, on: saved, ...(identical(value, sent.value) && { stored: true as const }) };
+    const kept = field === "steps" && sent.dropEmpty && identical(value, sent.value) ? nonEmptySteps(value) : value;
+    if (identical(kept, saved)) return null;
+    return { value: kept, on: saved, ...(identical(value, sent.value) && { stored: true as const }) };
   }
   if (sent && !sent.over) return edited;
   if (same(saved, on)) {
@@ -246,9 +252,13 @@ export const intentQueued = (edit: IntentEdit, saved: IntentDraft, values: Parti
 export const intentTurn = (edit: IntentEdit, click: number): IntentEdit =>
   Object.fromEntries(entriesOf(edit).map(([field, { queued, ...rest }]) => [field, queued === undefined || queued === click ? rest : { ...rest, queued }]));
 
-/** `edit` as a save of `values` goes out over `saved`. */
-export function intentSent(edit: IntentEdit, saved: IntentDraft, values: Partial<IntentDraft>): IntentEdit {
-  return mapSent(reopened(edit, saved, values), values, (edited, value) => ({ ...edited, sent: { value, ...(edited.sent && { before: edited.sent }) } }));
+/** `edit` as a save of `values` goes out over `saved`. `dropEmpty` is true only for Save intent. */
+export function intentSent(edit: IntentEdit, saved: IntentDraft, values: Partial<IntentDraft>, dropEmpty = false): IntentEdit {
+  return mapSent(
+    reopened(edit, saved, values),
+    values,
+    (edited, value) => ({ ...edited, sent: { value, ...(edited.sent && { before: edited.sent }), ...(dropEmpty && { dropEmpty: true as const }) } }),
+  );
 }
 
 /** `edit` after that save failed: the changes stay. */
@@ -270,10 +280,24 @@ export const intentRefused = (edit: IntentEdit, values: Partial<IntentDraft>, po
 
 /**
  * `edit` once the core saved `values`, asked for at `click`: what was typed since stays, now over the saved ones. The rest
- * is `stored`. An older click writes nothing of the gap any more (`IntentOrder.newerSaved`), so none of its marks stay.
+ * is `stored`. A field whose `sent` was already cleared (because its event landed and the user later edited on top of a
+ * newer saved value) keeps its own `on`. An older click writes nothing of the gap any more (`IntentOrder.newerSaved`), so
+ * none of its marks stay.
  */
 export const intentSaved = (edit: IntentEdit, values: Partial<IntentDraft>, click: number): IntentEdit =>
-  mapSent(Object.fromEntries(entriesOf(edit).map(([field, edited]) => [field, withClicks(edited, (other) => other > click)])), values, (edited, value) => ({ value: edited.value, on: value, ...waiting(edited), ...(edited.queued === undefined && identical(edited.value, value) && { stored: true as const }) }));
+  Object.fromEntries(entriesOf(edit).map(([field, edited]) => {
+    const trimmed = withClicks(edited, (other) => other > click);
+    const value = values[field];
+    if (value === undefined || !trimmed.sent) return [field, trimmed];
+    const sameAsSent = identical(trimmed.value, value);
+    const kept = field === "steps" && trimmed.sent.dropEmpty && sameAsSent ? nonEmptySteps(trimmed.value) : trimmed.value;
+    return [field, {
+      value: kept,
+      on: sameAsSent ? kept : value,
+      ...waiting(trimmed),
+      ...(trimmed.queued === undefined && sameAsSent && { stored: true as const }),
+    }];
+  }));
 
 /** `edit` with each field that is in `values` changed by `change`. */
 function mapSent(edit: IntentEdit, values: Partial<IntentDraft>, change: (edited: EditedField, value: Value) => EditedField): IntentEdit {

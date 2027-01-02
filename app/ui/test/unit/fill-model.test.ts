@@ -202,6 +202,7 @@ function makeJob(id: string, state: Job["state"], extra: Partial<Job> = {}): Job
     elapsedSec: null,
     opening: null,
     jobScope: null,
+    cutId: null,
     saveError: null,
     ...extra,
   };
@@ -521,6 +522,41 @@ test("waitForJobResult re-checks the job when the event stream opens", async () 
     waitForJobResult(async (id) => makeJob(id, "running"), () => () => {}, "job-slow", { timeoutMs: 10 }),
     /Timed out waiting for job job-slow/,
   );
+});
+
+test("waitForJobResult counts timeoutMs only after the job starts running, not while queued", async () => {
+  const emitter: { send: ((event: CoreEvent) => void) | null } = { send: null };
+  const pending = waitForJobResult(
+    async (id) => makeJob(id, "queued"),
+    (onEvent) => {
+      emitter.send = onEvent;
+      return () => {};
+    },
+    "job-queued-long",
+    { timeoutMs: 30 },
+  );
+  // Wait longer than timeoutMs while the job is still queued: it must not time out.
+  await new Promise((resolve) => setTimeout(resolve, 70));
+  assert.ok(emitter.send);
+  emitter.send({ type: "job.changed", job: makeJob("job-queued-long", "running") });
+  emitter.send({ type: "job.changed", job: makeJob("job-queued-long", "succeeded") });
+  const finished = await pending;
+  assert.equal(finished.state, "succeeded");
+
+  // Once it enters running, the timeout starts and fires if it stays running past timeoutMs.
+  const stuckEmitter: { send: ((event: CoreEvent) => void) | null } = { send: null };
+  const stuck = waitForJobResult(
+    async (id) => makeJob(id, "queued"),
+    (onEvent) => {
+      stuckEmitter.send = onEvent;
+      return () => {};
+    },
+    "job-stuck-running",
+    { timeoutMs: 25 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  stuckEmitter.send?.({ type: "job.changed", job: makeJob("job-stuck-running", "running") });
+  await assert.rejects(stuck, /Timed out waiting for job job-stuck-running/);
 });
 
 

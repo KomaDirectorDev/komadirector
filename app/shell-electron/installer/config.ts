@@ -1,6 +1,6 @@
 /**
  * electron-builder configuration of the installers, as a pure function of the environment so
- * the signing decisions are unit-tested (test/installer-config.test.ts).
+ * the signing decisions are unit-tested (test/unit/installer-config.test.ts).
  *
  * Signing and notarisation are driven only by environment variables (docs/release.md). When they
  * are absent the build is unsigned and still succeeds: Windows skips signtool, macOS signs ad hoc

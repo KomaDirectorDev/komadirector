@@ -36,10 +36,14 @@ export interface GapSuggestions {
 /** The suggestions by gap key. */
 export type SuggestionsByGap = Readonly<Record<string, GapSuggestions>>;
 
+/** Notice shown when a new Suggest steps response is discarded because the description changed under edited suggestions. */
+export const SUGGESTIONS_DISCARDED_MESSAGE =
+  "The description changed while steps were being suggested; the new suggestions were not applied.";
+
 /**
  * The suggestions of `gap` for `description`. Saving a description trims it, which changes nothing here. When
  * `description` changed elsewhere, unedited suggestions are hidden; edited ones stay with `descriptionChanged: true`
- * until the user keeps or drops them.
+ * until the user keeps or drops them, keeping any message or error on screen.
  */
 export function suggestionsFor(all: SuggestionsByGap, gap: string, description: string): GapSuggestions | undefined {
   const own = all[gap];
@@ -47,7 +51,26 @@ export function suggestionsFor(all: SuggestionsByGap, gap: string, description: 
   if (own.description.trim() === description.trim()) return own;
   const edited = own.items.filter(isEditedSuggestion);
   if (edited.length === 0) return undefined;
-  return { ...own, items: edited, suggesting: false, message: "", descriptionChanged: true };
+  return { ...own, items: edited, suggesting: false, descriptionChanged: true };
+}
+
+/**
+ * Clears `editedWhileAsked` once a gap's description matches `own.description` again (the conflict prompt is gone),
+ * so a suggestion reverted to its original text while the prompt was open is unedited again.
+ */
+export function liveSuggestions(all: SuggestionsByGap, descriptionOfGap: (gap: string) => string | undefined): SuggestionsByGap {
+  let changed = false;
+  const next: Record<string, GapSuggestions> = {};
+  for (const [gap, own] of Object.entries(all)) {
+    const description = descriptionOfGap(gap);
+    if (description !== undefined && own.description.trim() === description.trim() && own.items.some((item) => item.editedWhileAsked)) {
+      changed = true;
+      next[gap] = { ...own, items: own.items.map(({ id, text, original, at }) => ({ id, text, original, at })) };
+    } else {
+      next[gap] = own;
+    }
+  }
+  return changed ? next : all;
 }
 
 /** Keeps the edited suggestions of `gap` over `description`, dropping unedited ones from the old description. */
@@ -72,11 +95,14 @@ export function editSuggestion(all: SuggestionsByGap, gap: string, id: number, t
 /**
  * `all` with the `steps` the plugin answered for `gap`, whose description is `description` now. They replace the unedited
  * suggestions and come after the edited ones, which keep their order and IDs, so a field being typed in keeps the focus.
- * An answer made from an earlier description is not used while one is edited.
+ * An answer made from an earlier description is not applied while one is edited, and says so in `message`.
  */
 export function withAnswer(all: SuggestionsByGap, gap: string, steps: readonly Schema<"IntentStep">[], description: string): SuggestionsByGap {
   const own = all[gap];
-  if (!own || suggestionsFor(all, gap, description)?.descriptionChanged) return all;
+  if (!own) return all;
+  if (suggestionsFor(all, gap, description)?.descriptionChanged) {
+    return { ...all, [gap]: { ...own, message: SUGGESTIONS_DISCARDED_MESSAGE } };
+  }
   const edited = own.items.filter(isEditedSuggestion);
   const firstId = Math.max(-1, ...edited.map((item) => item.id)) + 1;
   return { ...all, [gap]: {
@@ -104,6 +130,8 @@ export interface StepSuggestions {
   keep(gap: string, description: string): void;
   /** Drops all of the gap, also those still being made. */
   discard(gap: string): void;
+  /** Reconciles stored suggestions against current descriptions (clears stale `editedWhileAsked` once a conflict clears). */
+  reconcile(descriptionOfGap: (gap: string) => string | undefined): void;
 }
 
 /** The suggested steps of every gap, until the inspector goes away. */
@@ -168,5 +196,8 @@ export function useStepSuggestions(): StepSuggestions {
     setAll((prev) => (prev[gap] ? Object.fromEntries(Object.entries(prev).filter(([key]) => key !== gap)) : prev));
   }, []);
 
-  return { all, suggest, edit, remove, keep, discard };
+  const reconcile = useCallback((descriptionOfGap: (gap: string) => string | undefined) =>
+    setAll((prev) => liveSuggestions(prev, descriptionOfGap)), []);
+
+  return { all, suggest, edit, remove, keep, discard, reconcile };
 }

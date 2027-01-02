@@ -96,4 +96,27 @@ test("suggested steps whose gap is gone are named once with their text", () => {
     keys: ["c1->c2"],
     inputs: [{ gap: "c1->c2", what: "a suggested step", text: "smiles" }],
   });
+
+  // When another client deletes a cut, the gap record is gone from `records` too; unedited suggestions from the
+  // gap's previous description are still named (while ones already hidden by an earlier description change are not).
+  assert.deepEqual(goneSuggestions(all, {}, { gaps: [{ key: "c2->c3" }], records: [] }, [record]), {
+    keys: ["c1->c2"],
+    inputs: [
+      { gap: "c1->c2", what: "a suggested step", text: "she stops first" },
+      { gap: "c1->c2", what: "a suggested step", text: "smiles" },
+    ],
+  });
+  // Also when the gap has an unsaved Intent field (e.g. a step was added), so `drafts[key]` exists with empty description.
+  const draftWithStep = { "c1->c2": { description: "", camera: "", keep: "", avoid: "", steps: [{ text: "turns", at: 0.5, keyId: null }] } };
+  assert.deepEqual(goneSuggestions(all, draftWithStep, { gaps: [{ key: "c2->c3" }], records: [] }, [record]), {
+    keys: ["c1->c2"],
+    inputs: [
+      { gap: "c1->c2", what: "a suggested step", text: "she stops first" },
+      { gap: "c1->c2", what: "a suggested step", text: "smiles" },
+    ],
+  });
+  assert.deepEqual(goneSuggestions(hiddenOnly, {}, { gaps: [{ key: "c2->c3" }], records: [] }, [record]), {
+    keys: ["c1->c2"],
+    inputs: [],
+  });
 });

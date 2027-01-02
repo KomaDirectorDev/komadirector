@@ -974,3 +974,217 @@ def test_cut_work_leaves_out_cuts_without_any_and_classes_the_app_computed(tmp_p
     assert page_ops.cut_work(op.project) == {}
     gap_ops.set_prompt(op, second, third, "she turns")
     assert page_ops.cut_work(op.project).keys() == {second, third}
+
+
+def test_api_preprocess_job_carries_cut_id_and_blocks_splits(client: TestClient, tmp_path: Path) -> None:
+    """An unfinished preprocess job for a cut carries `cutId` and blocks splits that remove that cut."""
+    page, (first, second, third) = _split_page(client, tmp_path)
+    _call(
+        client,
+        "PUT",
+        f"/cuts/{second}/preprocess",
+        {"steps": [{"pluginId": "preprocess.fake-tone", "settings": {}}]},
+    )
+    run = _wait_job(client, "segment.fake-gutters", {"page": page["src"]})
+    _call(client, "POST", "/jobs/pause")
+    res = _call(client, "POST", f"/cuts/{second}/preprocess/run", {"useCache": False})
+    [job] = res["jobs"]
+    assert job["cutId"] == second
+
+    url = f"/pages/{page['id']}/splits"
+    without_second = {"polygons": [BOXES[0], BOXES[2]], "cutIds": [first, third], "was": page["splits"]}
+    message = _refused(client, "PUT", url, without_second, "SplitsJobError")
+    assert "has not finished" in message
+
+    from_run_url = f"/pages/{page['id']}/splits/from-run"
+    _refused(client, "POST", from_run_url, {"runId": run["id"], "apply": True}, "SplitsJobError")
+
+    # Splits that keep the cut being preprocessed go through.
+    kept = _call(client, "PUT", url, {**without_second, "polygons": BOXES[:2], "cutIds": [first, second]})
+    assert [c["id"] for c in kept["cuts"]] == [first, second]
+
+    # Retrying a cancelled preprocess job keeps its cutId and blocks splits again.
+    _call(client, "POST", f"/jobs/{job['id']}/cancel")
+    retried = _call(client, "POST", f"/jobs/{job['id']}/retry")
+    assert retried["cutId"] == second
+    without_second = {"polygons": [BOXES[0]], "cutIds": [first], "was": kept["page"]["splits"]}
+    _refused(client, "PUT", url, without_second, "SplitsJobError")
+
+    _call(client, "POST", f"/jobs/{retried['id']}/cancel")
+    assert [c["id"] for c in _call(client, "PUT", url, without_second)["cuts"]] == [first]
+
+
+@pytest.mark.parametrize("removes", [True, False])
+def test_api_splits_are_refused_when_an_unseen_cut_is_inserted_between_page_cuts(
+    client: TestClient, tmp_path: Path, removes: bool
+) -> None:
+    """A cut inserted between this page's cuts before Apply commits must not silently move."""
+    page, (first, second, third) = _split_page(client, tmp_path)
+    url = f"/pages/{page['id']}/splits"
+    seen = _cuts_was(_call(client, "GET", "/project"))
+    extra = _make_page_image(tmp_path / "extra.png", (64, 64))
+    imported = _call(client, "POST", "/cuts/import", {"files": [str(extra)], "index": 1})
+    inserted = imported["cuts"][0]["id"]
+    assert [c["id"] for c in imported["project"]["project"]["cuts"]] == [first, inserted, second, third]
+
+    body = {
+        "polygons": [BOXES[0], BOXES[2]] if removes else BOXES,
+        "cutIds": [first, third] if removes else [first, second, third],
+        "was": page["splits"],
+        "cutsWas": seen,
+    }
+    assert "order" in _refused(client, "PUT", url, body, "SplitsCutsConflictError")
+
+    # Once the caller knows about the inserted cut, Apply goes through.
+    seen_now = _cuts_was(_call(client, "GET", "/project"))
+    applied = _call(client, "PUT", url, {**body, "cutsWas": seen_now})
+    expected = [first, third, inserted] if removes else [first, second, third, inserted]
+    assert [c["id"] for c in applied["project"]["project"]["cuts"]] == expected
+
+
+def test_api_splits_allow_unseen_cuts_inserted_before_or_after_page_cuts(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """A cut inserted outside this page's span keeps its place and does not block Apply."""
+    page, (first, _second, third) = _split_page(client, tmp_path)
+    seen = _cuts_was(_call(client, "GET", "/project"))
+    before_img = _make_page_image(tmp_path / "before.png", (64, 64))
+    after_img = _make_page_image(tmp_path / "after.png", (64, 64))
+    before_res = _call(client, "POST", "/cuts/import", {"files": [str(before_img)], "index": 0})
+    before_id = before_res["cuts"][0]["id"]
+    after_id = _call(client, "POST", "/cuts/import", {"files": [str(after_img)]})["cuts"][0]["id"]
+
+    body = {
+        "polygons": [BOXES[0], BOXES[2]],
+        "cutIds": [first, third],
+        "was": page["splits"],
+        "cutsWas": seen,
+    }
+    applied = _call(client, "PUT", f"/pages/{page['id']}/splits", body)
+    assert [c["id"] for c in applied["project"]["project"]["cuts"]] == [before_id, first, third, after_id]
+
+
+def test_cut_work_and_apply_splits_track_run_outputs_including_nested_children(tmp_path: Path) -> None:
+    """`run.outputs` on root and nested child gaps count in `cut_work` and are pruned on split removal."""
+    from komadirector.project.model import Gap, Key, Run, TimelineItem
+
+    op = pj.create(tmp_path / "proj")
+    page = page_ops.import_page(op, _make_page_image(tmp_path / "page.png", (600, 900)))
+    _, cuts = page_ops.apply_splits(op, page.id, BOXES)
+    first, second, third = (c.id for c in cuts)
+
+    root_out = "runs/r1/cand.png"
+    child_out = "runs/r2/child.png"
+    key_src = "runs/r1/k1.png"
+    child_gap = Gap(
+        after=first,
+        before="k0001",
+        id="g-child",
+        parent_id="g-root",
+        runs=[Run(plugin="generate.any@1", seed=1, settings={}, outputs=[child_out])],
+    )
+    child_gap_right = Gap(after="k0001", before=second, id="g-child-2", parent_id="g-root")
+    root_gap = Gap(
+        after=first,
+        before=second,
+        id="g-root",
+        runs=[Run(plugin="generate.any@1", seed=1, settings={}, outputs=[root_out])],
+        children=[child_gap, child_gap_right],
+    )
+    key = Key(id="k0001", kind="output", source=key_src, run_id="r1", parent_gap_id="g-root", time_frames=4)
+    op.project = op.project.model_copy(
+        update={
+            "gaps": [root_gap],
+            "keys": [key],
+            "timeline": [
+                TimelineItem(ref=first, duration_frames=12),
+                TimelineItem(ref=root_out, duration_frames=12),
+                TimelineItem(ref=child_out, duration_frames=12),
+                TimelineItem(ref=third, duration_frames=12),
+            ],
+        }
+    )
+    op.save()
+
+    seen_before = page_ops.cut_work(op.project)
+    assert set(seen_before) == {first, second}
+
+    # Editing a timeline item referencing a root run.outputs changes cut_work for both gap ends.
+    edited_root = [
+        item.model_copy(update={"duration_frames": 24, "edited": ["durationFrames"]})
+        if item.ref == root_out
+        else item
+        for item in op.project.timeline
+    ]
+    op.project = op.project.model_copy(update={"timeline": edited_root})
+    op.save()
+    seen_root = page_ops.cut_work(op.project)
+    assert seen_root[first] != seen_before[first] and seen_root[second] != seen_before[second]
+    with pytest.raises(page_ops.SplitsCutsConflictError, match="work on a cut"):
+        page_ops.apply_splits(op, page.id, [BOXES[0], BOXES[2]], cut_ids=[first, third], work_was=seen_before)
+
+    # Editing a timeline item referencing a nested child gap's run.outputs also changes cut_work.
+    edited_child = [
+        item.model_copy(update={"duration_frames": 30, "edited": ["durationFrames"]})
+        if item.ref == child_out
+        else item
+        for item in op.project.timeline
+    ]
+    op.project = op.project.model_copy(update={"timeline": edited_child})
+    op.save()
+    seen_child = page_ops.cut_work(op.project)
+    assert seen_child[first] != seen_root[first] and seen_child[second] != seen_root[second]
+    with pytest.raises(page_ops.SplitsCutsConflictError, match="work on a cut"):
+        page_ops.apply_splits(op, page.id, [BOXES[0], BOXES[2]], cut_ids=[first, third], work_was=seen_root)
+
+    # With up-to-date work_was, removing `second` prunes both root and child run.outputs from the timeline.
+    page_ops.apply_splits(op, page.id, [BOXES[0], BOXES[2]], cut_ids=[first, third], work_was=seen_child)
+    assert [t.ref for t in op.project.timeline] == [first, third]
+
+
+def test_api_delete_and_redo_cut_are_not_blocked_by_preprocess_job(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """Only splits look at `cutId`; deleting a cut and redoing that removal stay allowed."""
+    _page, (first, second, third) = _split_page(client, tmp_path)
+    _call(
+        client,
+        "PUT",
+        f"/cuts/{second}/preprocess",
+        {"steps": [{"pluginId": "preprocess.fake-tone", "settings": {}}]},
+    )
+    _call(client, "POST", "/jobs/pause")
+    _call(client, "POST", f"/cuts/{second}/preprocess/run", {"useCache": False})
+
+    deleted = _call(client, "POST", "/cuts/delete", {"ids": [second]})
+    assert [c["id"] for c in deleted["project"]["cuts"]] == [first, third]
+
+    undone = _call(client, "POST", "/cuts/undo", {"step": deleted["undo"]["step"]})
+    assert [c["id"] for c in undone["project"]["cuts"]] == [first, second, third]
+
+    redone = _call(client, "POST", "/cuts/redo", {"step": undone["redo"]["step"]})
+    assert [c["id"] for c in redone["project"]["cuts"]] == [first, third]
+
+
+def test_api_splits_allow_inserted_cut_whose_place_does_not_change(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """A cut inserted before a removed trailing cut keeps its place and is not refused."""
+    page, (first, second, third) = _split_page(client, tmp_path)
+    seen = _cuts_was(_call(client, "GET", "/project"))
+    extra = _make_page_image(tmp_path / "extra.png", (64, 64))
+    inserted = _call(client, "POST", "/cuts/import", {"files": [str(extra)], "index": 2})["cuts"][0]["id"]
+    assert [c["id"] for c in _call(client, "GET", "/project")["project"]["cuts"]] == [
+        first,
+        second,
+        inserted,
+        third,
+    ]
+    body = {
+        "polygons": [BOXES[0], BOXES[1]],
+        "cutIds": [first, second],
+        "was": page["splits"],
+        "cutsWas": seen,
+    }
+    applied = _call(client, "PUT", f"/pages/{page['id']}/splits", body)
+    assert [c["id"] for c in applied["project"]["project"]["cuts"]] == [first, second, inserted]

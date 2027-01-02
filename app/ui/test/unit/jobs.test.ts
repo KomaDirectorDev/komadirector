@@ -32,6 +32,7 @@ function job(id: string, state: Job["state"], extra: Partial<Job> = {}): Job {
     elapsedSec: null,
     opening: null,
     jobScope: null,
+    cutId: null,
     saveError: null,
     ...extra,
   };

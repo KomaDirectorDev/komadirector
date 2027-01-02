@@ -12,7 +12,7 @@ import {
   redact,
   registerEnvSecrets,
   registerSecret,
-} from "../src/redact.ts";
+} from "../../src/redact.ts";
 
 interface Case {
   name: string;
@@ -23,7 +23,7 @@ interface Case {
   /** Each key in the input is replaced by its string repeated the given number of times. */
   expand?: Record<string, [string, number]>;
 }
-const casesFile = path.resolve(import.meta.dirname, "../../../core/tests/fixtures/redaction-cases.json");
+const casesFile = path.resolve(import.meta.dirname, "../../../../core/tests/fixtures/redaction-cases.json");
 const { cases } = JSON.parse(readFileSync(casesFile, "utf8")) as { cases: Case[] };
 // '~' keeps token-shaped strings out of the repository; it is removed before use.
 const unmark = (text: string): string => text.replaceAll("~", "");
