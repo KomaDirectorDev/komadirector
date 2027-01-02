@@ -1,6 +1,6 @@
 // CoreProcess against a real core: crash restarts and the restart limit. Plain Node, no Electron.
 import { call } from "@komadirector/core-client";
-import { followingClient } from "../../test/current-opening.ts";
+import { followingClient } from "../../../test/current-opening.ts";
 import type { CoreStatus } from "@komadirector/shell-contract";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -10,9 +10,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { PNG } from "pngjs";
-import { CoreProcess, bundledCore, chooseCore, developmentCore, shutdownRefusalMessage, terminate } from "../src/core.ts";
+import { CoreProcess, bundledCore, chooseCore, developmentCore, shutdownRefusalMessage, terminate } from "../../src/core.ts";
 
-const coreDir = path.resolve(import.meta.dirname, "../../../core");
+const coreDir = path.resolve(import.meta.dirname, "../../../../core");
 
 async function until(check: () => boolean | Promise<boolean>, what: string, ms = 30_000): Promise<void> {
   const deadline = Date.now() + ms;
@@ -157,7 +157,7 @@ test("a crash restart reopens the open project, or none, whatever project.reopen
 
 
 test("terminate() kills a process that ignores the request to exit", async () => {
-  const fixture = path.join(import.meta.dirname, "fixtures", "ignore-sigterm.ts");
+  const fixture = path.join(import.meta.dirname, "../fixtures", "ignore-sigterm.ts");
   const child = spawn(process.execPath, [fixture], { stdio: ["ignore", "pipe", "inherit"], windowsHide: true });
   await once(child.stdout!, "data"); // its SIGTERM handler is installed
   const began = Date.now();

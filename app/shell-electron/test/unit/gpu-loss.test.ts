@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { test } from "node:test";
-import { until } from "./app-driver.ts";
-import { table, takeGpu } from "./gpu-loss.ts";
+import { until } from "../app-driver.ts";
+import { table, takeGpu } from "../gpu-loss.ts";
 
 /** A child of this process that looks like a GPU process by its command line, and writes all the time. */
 function target(): { child: ChildProcess; last(): number } {

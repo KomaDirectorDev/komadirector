@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { DiagnosticMode, type SettingRead, readStoredSetting } from "../src/diagnostic.ts";
+import { DiagnosticMode, type SettingRead, readStoredSetting } from "../../src/diagnostic.ts";
 
 /** A reader whose answers the test hands out one by one, in any order. */
 function heldReads(): { read: () => Promise<SettingRead>; answer: (index: number, read: SettingRead) => void } {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ShellError, type UpdateStatus } from "@komadirector/shell-contract";
-import { Updates } from "../src/updates.ts";
+import { Updates } from "../../src/updates.ts";
 
 test("checks and downloads separately, then installs only on explicit apply", async () => {
   const states: UpdateStatus["state"][] = [];
