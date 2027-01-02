@@ -21,7 +21,10 @@ class BubbleRemovalSettings(BaseModel):
         100,
         ge=0,
         le=200,
-        description="Maximum grayscale intensity (0-255) counted as dark text lettering inside bubbles",
+        description=(
+            "Maximum grayscale intensity (0-255) counted as dark text lettering inside bubbles. "
+            "It also decides what counts as a bubble's dark outline."
+        ),
     )
     inpaint_radius: int = Field(
         5,
@@ -33,7 +36,10 @@ class BubbleRemovalSettings(BaseModel):
         2,
         ge=0,
         le=10,
-        description="Morphological dilation steps to expand the mask across bubble outlines",
+        description=(
+            "Morphological dilation steps to expand the mask across bubble outlines. "
+            "Only 0 turns off the separate step that finds and covers a whole dark outline."
+        ),
     )
 
 
@@ -41,7 +47,7 @@ class BubblesHeuristic:
     """Detect and Telea-inpaint speech bubbles without a GPU model."""
 
     id = "preprocess.bubbles-heuristic"
-    version = "1.0.0"
+    version = "1.1.0"
     role = Role.PREPROCESS
     model_licence = ModelLicence(status="none")
     capabilities: frozenset[str] = frozenset()

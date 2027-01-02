@@ -80,7 +80,7 @@ class TemplatePrompt:
     """Classify a cut pair and generate a concise tag-style still-scene prompt."""
 
     id = "prompt.template"
-    version = "1.1.0"
+    version = "1.2.0"
     role = Role.PROMPT
     model_licence = ModelLicence(status="none")
     capabilities: frozenset[str] = frozenset({"intent", "gap_class"})

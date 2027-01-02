@@ -324,7 +324,7 @@ The core computes a cache key from:
 4. validated settings,
 5. `seed` (omitted when `uses_seed = False`).
 
-When an earlier succeeded run matches the cache key and its outputs still exist on disk, the core returns that run without calling `plugin.run()`.
+When an earlier succeeded run matches the cache key and its outputs still exist on disk, the core returns that run without calling `plugin.run()`. Raise `version` when the same input and settings give another result; otherwise projects keep getting the earlier one.
 
 ---
 
