@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import random
+from collections import Counter
 from collections.abc import Callable, Iterator
 from itertools import pairwise
 from pathlib import Path
@@ -19,6 +20,7 @@ from komadirector.api import ApiConfig, create_app
 from komadirector.project import cuts, gaps, pages, repair, store, timing, undo
 from komadirector.project.model import Gap, Key, ProjectSettings, Run
 from komadirector.project.timeline import (
+    DroppedEdit,
     build_timeline,
     edit_item,
     out_of_date,
@@ -224,11 +226,20 @@ def _edit(op: pj.OpenProject, rng: random.Random) -> None:
         if rng.random() < 0.3:
             edit_item(op, index, ref, {}, ["durationFrames"])
         else:
-            edit_item(op, index, ref, {"durationFrames": rng.choice([1, 2, rng.randint(1, 50)])})
+            frames = rng.choice([1, 2, rng.randint(1, 50)])
+            edit_item(op, index, ref, {"durationFrames": frames})
+            item = op.project.timeline[index]
+            assert item.duration_frames == frames and "durationFrames" in item.edited
 
 
 def _gap_length(op: pj.OpenProject, rng: random.Random) -> None:
-    set_gap_duration(op, *rng.choice(_pairs(op)), rng.choice([1, 2, 3, rng.randint(1, 80)]))
+    pair, frames = rng.choice(_pairs(op)), rng.choice([1, 2, 3, rng.randint(1, 80)])
+    if set_gap_duration(op, *pair, frames):
+        bounds = timing.root_gap_slice(op.project, *pair)
+        assert bounds is not None
+        items = op.project.timeline[slice(*bounds)]
+        assert sum(item.duration_frames for item in items) == frames
+        assert "durationFrames" in items[-1].edited
 
 
 def _transition(op: pj.OpenProject, rng: random.Random) -> None:
@@ -314,7 +325,7 @@ def _many(op: pj.OpenProject) -> bool:
 
 
 def _shown(op: pj.OpenProject) -> list[Any]:
-    """What `out_of_date` speaks of: the items, their transitions and the places of the keys."""
+    """What `out_of_date` speaks of: items, transitions, places of keys and lengths of gaps with keys."""
     keys = {key.id: key for key in op.project.keys}
     shown: list[Any] = [(item.ref, item.transition) for item in op.project.timeline]
     for root in op.project.active_gaps():
@@ -328,7 +339,36 @@ def _shown(op: pj.OpenProject) -> list[Any]:
         if [spec.ref for spec in specs] == [item.ref for item in items]:
             pairs = zip(specs, items, strict=True)
             shown.append([item.time_frames - items[0].time_frames for spec, item in pairs if spec.key_id])
+            shown.append(sum(item.duration_frames for item in items))
     return [*shown, key_times(op)]
+
+
+def _check_nothing_lost(
+    before: pj.Project, after: pj.Project, dropped: list[DroppedEdit], *, same_fps: bool
+) -> None:
+    """Every length the author set before a build is still there after it, or named, and nothing else is.
+
+    After a change of the fps, automatic lengths look like those an earlier version let the author set.
+    """
+    named = Counter(edit.ref for edit in dropped if "durationFrames" in edit.edited)
+    set_before = Counter(
+        (item.ref, item.duration_frames) for item in before.timeline if "durationFrames" in item.edited
+    )
+    still = Counter(
+        (item.ref, item.duration_frames) for item in after.timeline if "durationFrames" in item.edited
+    )
+    lost = Counter(ref for ref, _ in (set_before - still).elements())
+    assert lost == named if same_fps else lost <= named, (before.timeline, after.timeline, dropped)
+    keys = {key.id: key for key in after.keys}
+    for root in after.active_gaps():
+        old = timing.root_gap_slice(after, root.after, root.before, before.timeline)
+        new = timing.root_gap_slice(after, root.after, root.before)
+        if old is None or new is None or old[0] == old[1] or not timing.gap_has_timed_keys(root, keys):
+            continue
+        last, now = before.timeline[old[1] - 1], after.timeline[slice(*new)]
+        frames = sum(item.duration_frames for item in before.timeline[slice(*old)])
+        if now and "durationFrames" in last.edited and frames != sum(item.duration_frames for item in now):
+            assert named[last.ref], "the length of a gap with keys was set by its last item"
 
 
 @pytest.mark.parametrize("seed", range(12))
@@ -337,13 +377,16 @@ def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed
     op = make_project(tmp_path, fps=rng.choice([1, 2, 10, 30]))
     pages.import_page(op, png(tmp_path / "src/page.png"))
     weights, steps = zip(*STEPS, strict=True)
+    same_fps = True
     for _ in range(60):
         step = rng.choices(steps, weights)[0]
         before = (op.folder / pj.PROJECT_FILE).read_bytes()
         history = op.history
-        marked, shown, timeline = out_of_date(op), _shown(op), op.project.timeline
+        marked, shown, project = out_of_date(op), _shown(op), op.project
+        result = None
+        same_fps = same_fps and step is not _fps
         try:
-            step(op, rng)
+            result = step(op, rng)
         except pj.UnopenableProjectError:
             raise  # the guard is the last resort: no operation may reach it
         except pj.ProjectError:
@@ -358,7 +401,15 @@ def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed
             assert not out_of_date(op)
             assert not build_timeline(op).changed
             # The mark before the build said whether the build would change what the timeline shows.
-            assert marked == (_shown(op) != shown), (timeline, op.project.timeline)
+            assert marked == (_shown(op) != shown), (project.timeline, op.project.timeline)
+            if result is not None:
+                _check_nothing_lost(project, op.project, result.dropped, same_fps=same_fps)
+                if not marked:
+                    for root in op.project.active_gaps():  # the cuts themselves follow the fps
+                        bounds = timing.root_gap_slice(op.project, root.after, root.before)
+                        assert bounds is not None
+                        now, then = (p.timeline[slice(*bounds)] for p in (op.project, project))
+                        assert [i.duration_frames for i in now] == [i.duration_frames for i in then]
 
 
 # ------------------------------------------------------------------ the guard of the save

@@ -99,7 +99,7 @@ const FIELD_LABELS: Record<TimelineField, string> = {
   retime: "retime",
 };
 
-/** "pick.png (duration, transition)" for each item whose edits a rebuild dropped. */
+/** "pick.png (duration, transition)" for each item with edits that a rebuild could not keep. */
 export function droppedEditsText(
   dropped: readonly { ref: string; edited: readonly TimelineField[] }[],
   labelOf: (ref: string) => string,

@@ -128,7 +128,7 @@ export function TimelineWorkspace({ project: view }: { project: ProjectView }) {
       )}
       {dropped.length > 0 && (
         <p className="timeline-dropped" role="status">
-          The rebuild removed items you had edited, because they are no longer on the timeline: {droppedEditsText(dropped, labelOf)}.{" "}
+          The rebuild could not keep these edits of yours, because the item is no longer on the timeline or a key gives it another duration: {droppedEditsText(dropped, labelOf)}.{" "}
           <button type="button" onClick={() => build.reset()}>
             Dismiss
           </button>

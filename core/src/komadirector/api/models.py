@@ -100,10 +100,10 @@ class ProjectView(_Body):
         description="(after, before) pairs of active gaps, in cut order"
     )
     timeline_out_of_date: bool = Field(
-        description="A build would change what the timeline shows: its items or their order, a "
-        "transition, or the place of a key. Also true when a project with cuts has no timeline yet. It "
-        "follows from the project as it is, so taking a change back ends it. Author edits never make it "
-        "out of date"
+        description="A build would change the timeline's items or their order, a transition, or the place "
+        "of a key. Nothing else is compared: a cut image of another shape is not noticed. Also true when "
+        "a project with cuts has no timeline yet. It follows from the project as it is, so taking a "
+        "change back ends it. Author edits never make it out of date"
     )
     cut_soft_limit: int = Field(
         description="Cuts per project above which the UI warns after an import: a soft limit, "
@@ -179,7 +179,8 @@ class SaveAsView(ProjectView):
 
 class TimelineBuildView(ProjectView):
     dropped_edits: list[DroppedTimelineEdit] = Field(
-        description="Items with author edits (FR-14) that the rebuild removed: they are no longer shown"
+        description="Author edits (FR-14) that the rebuild could not keep, by item: the item is no longer "
+        "shown, or the keys of its gap give it another duration"
     )
 
 
