@@ -822,7 +822,7 @@ def _sync_gap_timeline(
         return None
     start_idx, end_idx = bounds
     span = sum(item.duration_frames for item in project.timeline[start_idx:end_idx])
-    if not timing.gap_has_timed_keys(root, keys_map) or not timing.gap_all_keys_timed(root, keys_map):
+    if not timing.gap_all_keys_timed(root, keys_map):
         return None
     existing_slice = project.timeline[start_idx:end_idx]
     seen: dict[str, int] = {}

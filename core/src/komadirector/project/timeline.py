@@ -605,6 +605,11 @@ def _with_duration(
     root_gap, gap_start, gap_end = gap_info
     updated_keys: list[Key] | None = None
     keys_map = {k.id: k for k in project.keys}
+    if timing.gap_has_timed_keys(root_gap, keys_map) and not timing.gap_all_keys_timed(root_gap, keys_map):
+        raise TimelineError(
+            f"gap {root_gap.after!r} -> {root_gap.before!r} has a key without an offset; "
+            "rebuild the timeline first"
+        )
     old_span = sum(it.duration_frames for it in project.timeline[gap_start:gap_end])
     if index == gap_end - 1:
         # Rule (2): editing the last item moves the gap's end and ripples.

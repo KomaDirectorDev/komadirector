@@ -273,8 +273,7 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
           const offset = shown?.keyId === key.id ? shown.timeFrames : key.timeFrames;
           const waiting = unapplied.includes(key.id) ? offsets[key.id]?.text : undefined;
           const conflict = offsetConflictShown(offsets[key.id], key.timeFrames);
-          const allTimed = keys.every((item) => item.timeFrames > 0);
-          const left = span === undefined || !allTimed ? ((keys.indexOf(key) + 1) / (keys.length + 1)) * 100 : (frame / span) * 100;
+          const left = span === undefined ? ((keys.indexOf(key) + 1) / (keys.length + 1)) * 100 : (frame / span) * 100;
           return (
             <div
               key={key.id}

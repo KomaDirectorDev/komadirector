@@ -299,4 +299,62 @@ for (const name of browserNames) {
       await env.close();
     }
   });
+
+  test(`dragging an unset key after a build moves the marker with the pointer (${name})`, { timeout: 90_000 }, async () => {
+    const env = await startEnv();
+    try {
+      await projectWithCuts(env, 3);
+      const { folder, project } = await call(env.client.api.GET("/project"));
+      const ext = path.extname(project.cuts[0]!.src);
+      const keyPath = `gaps/unset-drag/k1${ext}`;
+      await mkdir(path.join(folder, "gaps/unset-drag"), { recursive: true });
+      await copyFile(path.join(folder, project.cuts[0]!.src), path.join(folder, keyPath));
+
+      await call(env.client.api.PUT("/gaps/{after}/{before}/chosen", {
+        params: { path: { after: "c001", before: "c002" } },
+        body: { chosen: [keyPath] },
+      }));
+      const accepted = await call(env.client.api.POST("/gaps/{after}/{before}/keys", {
+        params: { path: { after: "c001", before: "c002" } },
+        body: { path: keyPath },
+      }));
+      const k1 = accepted.project.keys[0]!.id;
+      await call(env.client.api.POST("/timeline/build", { body: { folder } }));
+      assert.equal((await keyTimes(env))[k1], 0);
+
+      const browser = await BROWSERS[name]!.launch();
+      try {
+        const page = await openUi(browser, env);
+        current = page;
+        await settleShownGap(env, page);
+        const marker = page.locator(`[data-testid="key-marker"][data-key="${k1}"]`);
+        await marker.waitFor();
+        const startBox = (await marker.boundingBox())!;
+        const strip = (await page.getByTestId("key-strip").boundingBox())!;
+
+        await page.mouse.move(startBox.x + startBox.width / 2, startBox.y + startBox.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(startBox.x + startBox.width / 2 + strip.width * 0.3, startBox.y + startBox.height / 2, { steps: 6 });
+        await page.locator(`[data-testid="key-marker"][data-key="${k1}"][aria-valuenow="5"].dragging`).waitFor();
+        const dragBox = (await marker.boundingBox())!;
+        assert.ok(
+          dragBox.x - startBox.x > strip.width * 0.2,
+          `marker should move right with the pointer (start ${startBox.x}, drag ${dragBox.x}, strip ${strip.width})`,
+        );
+
+        await page.mouse.up();
+        await waitForKeyTime(env, k1, 5);
+        await page.locator(`[data-testid="key-marker"][data-key="${k1}"][aria-valuenow="5"]:not(.dragging)`).waitFor();
+        const endBox = (await marker.boundingBox())!;
+        assert.ok(
+          Math.abs(endBox.x - dragBox.x) < 2,
+          `marker should stay where it was let go (drag ${dragBox.x}, end ${endBox.x})`,
+        );
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await env.close();
+    }
+  });
 }

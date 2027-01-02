@@ -378,3 +378,84 @@ def test_undo_redo_rebuild_reopen_after_moving_nested_untimed_key(tmp_path: Path
     assert not out_of_date(op)
     assert all(item.duration_frames >= 1 for item in op.project.timeline)
     assert pj.open_project(op.folder).project == op.project
+
+
+@pytest.mark.parametrize("built_first", [False, True])
+def test_rebuild_keeps_moved_outer_key_with_three_left_nested_keys(tmp_path: Path, built_first: bool) -> None:
+    """A1 case 1: three keys in left child gaps, outer moved to 10; rebuild keeps k1 at 10."""
+    op = make_project(tmp_path)
+    p1, p2, p3 = "gaps/k1.png", "gaps/k2.png", "gaps/k3.png"
+    for p in (p1, p2, p3):
+        png(op.resolve(p))
+    gaps.set_chosen(op, "c001", "c002", [p1])
+    gaps.accept_key(op, "c001", "c002", p1)
+    gaps.set_chosen(op, "c001", "k0001", [p2])
+    gaps.accept_key(op, "c001", "k0001", p2)
+    gaps.set_chosen(op, "c001", "k0002", [p3])
+    gaps.accept_key(op, "c001", "k0002", p3)
+    if built_first:
+        build_timeline(op)
+
+    gaps.set_key_time(op, "k0001", 10)
+    build_timeline(op)
+    times = {k.id: k.time_frames for k in op.project.keys}
+    assert times["k0001"] == 10
+    assert 0 < times["k0003"] < times["k0002"] < 10
+    assert all(item.duration_frames >= 1 for item in op.project.timeline)
+    assert not out_of_date(op)
+    assert not build_timeline(op).changed
+
+
+@pytest.mark.parametrize("built_first", [False, True])
+def test_rebuild_keeps_moved_outer_key_with_chosen_image_before_inner(
+    tmp_path: Path, built_first: bool
+) -> None:
+    """A1 case 2: two keys with an image before the inner key, outer moved to 10; rebuild keeps k1."""
+    op = make_project(tmp_path)
+    p1, p2, extra = "gaps/k1.png", "gaps/k2.png", "gaps/extra.png"
+    for p in (p1, p2, extra):
+        png(op.resolve(p))
+    gaps.set_chosen(op, "c001", "c002", [p1])
+    gaps.accept_key(op, "c001", "c002", p1)
+    gaps.set_chosen(op, "c001", "k0001", [p2])
+    gaps.accept_key(op, "c001", "k0001", p2)
+    gaps.set_chosen(op, "c001", "k0002", [extra])
+    if built_first:
+        build_timeline(op)
+
+    gaps.set_key_time(op, "k0001", 10)
+    build_timeline(op)
+    times = {k.id: k.time_frames for k in op.project.keys}
+    assert times["k0001"] == 10
+    assert 0 < times["k0002"] < 10
+    assert all(item.duration_frames >= 1 for item in op.project.timeline)
+    assert not out_of_date(op)
+    assert not build_timeline(op).changed
+
+
+def test_timeline_edit_in_mixed_unset_key_gap_asks_for_rebuild(tmp_path: Path) -> None:
+    """B1: editing an item duration in an out-of-date gap with an unset key asks for a rebuild first."""
+    op = make_project(tmp_path)
+    a, b, c = "gaps/a.png", "gaps/b.png", "gaps/c.png"
+    for p in (a, b, c):
+        png(op.resolve(p))
+    gaps.set_chosen(op, "c001", "c002", [a])
+    gaps.accept_key(op, "c001", "c002", a)
+    gaps.set_chosen(op, "c001", "k0001", [b, c])
+    gaps.accept_key(op, "c001", "k0001", c)
+    build_timeline(op)
+    # Gap has [b(15), c(15), a(15)], span = 45. Move outer key to 25; inner key stays unset (0).
+    gaps.set_key_time(op, "k0001", 25)
+    assert {k.id: k.time_frames for k in op.project.keys} == {"k0001": 25, "k0002": 0}
+    assert out_of_date(op)
+
+    before = op.project
+    with pytest.raises(TimelineError, match="Rebuild the timeline, then make this change again"):
+        edit_item(op, 1, b, {"durationFrames": 20})
+    assert op.project == before
+
+    # After a rebuild, the edit works and keeps b at 20.
+    build_timeline(op)
+    assert edit_item(op, 1, b, {"durationFrames": 20})
+    assert op.project.timeline[1].duration_frames == 20
+    assert {k.id: k.time_frames for k in op.project.keys} == {"k0001": 25, "k0002": 20}

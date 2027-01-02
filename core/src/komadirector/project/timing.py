@@ -296,7 +296,7 @@ def validate_gap_keys(
             if span < needed:
                 return (
                     f"gap {gap.after!r} -> {gap.before!r} needs at least {needed} frames "
-                    f"for key {key.id!r} (got {span})"
+                    f"for key {key.id!r} (got {span}); choose an offset that leaves room for it"
                 )
         return None
     if span is not None and key.time_frames >= span:
@@ -362,9 +362,11 @@ def fit_key_times(gap: Gap, keys: Mapping[str, Key], default_frames: int) -> dic
     """Place every key of ``gap`` so that each image before it can have a frame (rule 5).
 
     A key whose offset is too small for the images before it gets the smallest offset that fits them, and
-    a key without an offset the automatic length of what comes before it. All other keys keep theirs; those
-    in a right child gap are relative to their parent's key, so they move with it. ``layout_timed_gap``
-    then never makes an item of 0 frames and never leaves out a child gap.
+    a key without an offset gets the automatic length of what comes before it, capped to the room its
+    placed outer key leaves (at least one frame per image) so a placed outer key never moves when the
+    images before it fit. All other keys keep theirs; those in a right child gap are relative to their
+    parent's key, so they move with it. ``layout_timed_gap`` then never makes an item of 0 frames and
+    never leaves out a child gap.
 
     Args:
         gap: Root gap to place the keys of.
@@ -376,7 +378,12 @@ def fit_key_times(gap: Gap, keys: Mapping[str, Key], default_frames: int) -> dic
     """
     fitted = dict(keys)
 
-    def fit(gap: Gap, extra_before: Sequence[str], extra_after: Sequence[str]) -> int:
+    def fit(
+        gap: Gap,
+        extra_before: Sequence[str],
+        extra_after: Sequence[str],
+        limit: int | None,
+    ) -> int:
         """Place the keys below ``gap`` and return the fewest frames it can have."""
         split = gap.split_children()
         key = keys.get(split[0].before) if split is not None else None
@@ -386,14 +393,26 @@ def fit_key_times(gap: Gap, keys: Mapping[str, Key], default_frames: int) -> dic
         left, right = split
         before_k, after_k = _split_chosen(gap, key)
         before = [*extra_before, *before_k]
-        needed = fit(left, before, ())
-        offset = key.time_frames or default_gap_span(left, fitted, default_frames, extra_before=before)
-        offset = max(offset, needed)
+        after = [*after_k, *extra_after]
+        if key.time_frames > 0:
+            needed = fit(left, before, (), key.time_frames)
+            offset = max(key.time_frames, needed)
+        else:
+            right_min = (
+                _min_gap_frames(right, keys, check_leaf_items=True, extra_after=after)
+                if limit is not None
+                else 0
+            )
+            left_limit = limit - right_min if limit is not None else None
+            needed = fit(left, before, (), left_limit)
+            auto = default_gap_span(left, fitted, default_frames, extra_before=before)
+            offset = max(needed, min(auto, left_limit) if left_limit is not None else auto)
         if offset != key.time_frames:
             fitted[key.id] = key.model_copy(update={"time_frames": offset})
-        return offset + fit(right, (), [*after_k, *extra_after])
+        right_limit = limit - offset if limit is not None else None
+        return offset + fit(right, (), after, right_limit)
 
-    fit(gap, (), ())
+    fit(gap, (), (), None)
     return fitted
 
 

@@ -401,6 +401,32 @@ def _check_nothing_lost(
             assert named[last.ref], "the length of a gap with keys was set by its last item"
 
 
+def _min_before_key(project: pj.Project, key_id: str) -> int | None:
+    """Fewest frames needed before ``key_id`` in its parent gap so every image and key fits."""
+    located = timing.find_key_parent(project, key_id)
+    if located is None:
+        return None
+    root, parent = located
+    keys = {k.id: k for k in project.keys}
+
+    def walk(gap: Gap, extra_before: list[str]) -> int | None:
+        split = gap.split_children()
+        if split is None:
+            return None
+        left, right = split
+        key = keys.get(left.before)
+        if key is None:
+            return None
+        before_k, _after_k = timing._split_chosen(gap, key)
+        before = [*extra_before, *before_k]
+        if gap is parent:
+            return timing._min_gap_frames(left, keys, check_leaf_items=True, extra_before=before)
+        found = walk(left, before)
+        return found if found is not None else walk(right, [])
+
+    return walk(root, [])
+
+
 @pytest.mark.parametrize("seed", range(12))
 def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed: int) -> None:
     rng = random.Random(seed)
@@ -408,6 +434,7 @@ def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed
     pages.import_page(op, png(tmp_path / "src/page.png"))
     weights, steps = zip(*STEPS, strict=True)
     same_fps = True
+    moved_keys: dict[str, int] = {}
     for _ in range(60):
         step = rng.choices(steps, weights)[0]
         before = (op.folder / pj.PROJECT_FILE).read_bytes()
@@ -422,10 +449,28 @@ def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed
         except pj.ProjectError:
             assert (op.folder / pj.PROJECT_FILE).read_bytes() == before
             assert op.history == history
+        if step in (_move_key, _nest_and_move_untimed):
+            prev_times = {k.id: k.time_frames for k in project.keys}
+            for k in op.project.keys:
+                if k.time_frames > 0 and prev_times.get(k.id) != k.time_frames:
+                    moved_keys[k.id] = k.time_frames
         again = reopened(op)
         again.history = op.history  # a real Open ends the steps; here they go on, to meet every later change
         op = again
         if step is STEPS[3][1]:
+            before_keys = {k.id: k for k in project.keys}
+            after_keys = {k.id: k for k in op.project.keys}
+            for kid, offset in moved_keys.items():
+                if kid in before_keys and kid in after_keys and before_keys[kid].time_frames == offset:
+                    needed = _min_before_key(project, kid)
+                    if needed is not None and needed <= offset:
+                        assert after_keys[kid].time_frames == offset, (
+                            kid,
+                            offset,
+                            after_keys[kid].time_frames,
+                            needed,
+                        )
+            moved_keys.clear()
             assert kept_images(op) <= {item.ref for item in op.project.timeline}
             check_keys_match_timeline(op)
             assert not out_of_date(op)
