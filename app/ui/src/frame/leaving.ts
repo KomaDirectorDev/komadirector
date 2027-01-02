@@ -204,6 +204,8 @@ export interface Leaving {
   stoppedBy: (to: string, opening: string, notice: SaveNotice, results: () => readonly string[]) => void;
   /** Tell it when the unsaved job results may have changed: a notice about results saved since goes away. */
   resultsChanged: () => void;
+  /** Clears `notice` once every currently registered project draft has settled (reuses `endWhenSettled`). */
+  clearWhenSettled: (notice: SaveNotice) => void;
 }
 
 /** `leave`, the one way out of what is on screen. */
@@ -383,5 +385,7 @@ export function useLeaving(ports: Ports): Leaving {
       stopped.current = { to, opening, at: Date.now(), notice, drafts: draftSnapshot(), lost: draftsToSave().filter((draft) => !draft.quitOnly), results: results(), resultsNow: results };
     },
     resultsChanged: () => endIfSettled.current?.(),
+    clearWhenSettled: (notice) =>
+      endWhenSettled("quit", notice, draftsToSave().filter((draft) => !draft.leaveOnly && !draft.quitOnly), []),
   };
 }

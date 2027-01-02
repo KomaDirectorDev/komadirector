@@ -9,7 +9,7 @@ import { type AssistantStatus, newerStatus, uiAction } from "../assistant/model.
 import { type Job, type JobList, scopeJobs } from "../jobs/model.ts";
 import { useUi } from "../state/ui.ts";
 import { useDiscardWarning } from "../frame/discardWarning.ts";
-import { ASSISTANT_MUTATION, INTENT_MUTATION, PROMPT_MUTATION } from "../frame/saveCheck.ts";
+import { ASSISTANT_MUTATION, INTENT_MUTATION, LONG_EDIT_MUTATION, PROMPT_MUTATION } from "../frame/saveCheck.ts";
 import { applySaveAsHello, applySaveAsProgress, shouldIgnoreSaveProgress } from "../frame/saveAsState.ts";
 import { type EditCommand, useCutUndoState } from "../workspaces/arrange/cutUndo.ts";
 import { useImportState } from "../workspaces/arrange/importState.ts";
@@ -908,6 +908,7 @@ export function useProjectActions() {
       },
     }),
     importCuts: useMutation({
+      mutationKey: LONG_EDIT_MUTATION,
       mutationFn: ({ opening, ...body }: InOpening<Schema<"ImportRequest">>) =>
         call(client.api.POST("/cuts/import", { body, ...inOpening(opening) })),
       onMutate: started,
@@ -915,24 +916,28 @@ export function useProjectActions() {
     }),
     // Takes back an import, only while the project is still at the revision the import left it.
     undoImport: useMutation({
+      mutationKey: LONG_EDIT_MUTATION,
       mutationFn: ({ revision, opening, ...body }: InOpening<Schema<"UndoImportRequest"> & { revision: number }>) =>
         call(client.api.POST("/cuts/import/undo", { body, headers: { ...openingHeader(opening), [REVISION_HEADER]: String(revision) } })),
       onMutate: started,
       onSuccess: doneProject,
     }),
     importStoryboard: useMutation({
+      mutationKey: LONG_EDIT_MUTATION,
       mutationFn: ({ opening, ...body }: InOpening<Schema<"StoryboardImportRequest">>) =>
         call(client.api.POST("/cuts/import-storyboard", { body, ...inOpening(opening) })),
       onMutate: started,
       onSuccess: done,
     }),
     importPage: useMutation({
+      mutationKey: LONG_EDIT_MUTATION,
       mutationFn: ({ opening, ...body }: InOpening<Schema<"PageImportRequest">>) =>
         call(client.api.POST("/pages/import", { body, ...inOpening(opening) })),
       onMutate: started,
       onSuccess: done,
     }),
     applyPageSegmentRun: useMutation({
+      mutationKey: LONG_EDIT_MUTATION,
       /** `revision`: the revision whose cuts were found free of new work; the core refuses the write once there is a newer one. */
       mutationFn: ({ pageId, runId, revision, opening }: InOpening<{ pageId: string; runId: string; revision: number }>) =>
         call(client.api.POST("/pages/{page_id}/splits/from-run", {
@@ -944,6 +949,7 @@ export function useProjectActions() {
       onSuccess: done,
     }),
     setPageSplits: useMutation({
+      mutationKey: LONG_EDIT_MUTATION,
       mutationFn: ({ pageId, body, opening }: InOpening<{ pageId: string; body: Schema<"PageSplitsRequest"> }>) =>
         call(client.api.PUT("/pages/{page_id}/splits", { params: { path: { page_id: pageId } }, body, ...inOpening(opening) })),
       onMutate: started,

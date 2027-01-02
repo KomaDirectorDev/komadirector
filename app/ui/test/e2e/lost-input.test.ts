@@ -18,7 +18,21 @@ import {
   settleShownGap,
   startEnv,
   unrouteAndWait,
+  writeImages,
 } from "./harness.ts";
+
+type MockDriver = {
+  stubOpenDialog(paths: string[] | null): void;
+  stubSaveDialog(target: string | null): void;
+  dropFiles(paths: string[]): void;
+};
+
+const driver = (page: Page) => ({
+  stubSaveDialog: (target: string) =>
+    page.evaluate((p) => (globalThis as unknown as { __komaDirectorMockDriver: MockDriver }).__komaDirectorMockDriver.stubSaveDialog(p), target),
+  dropFiles: (paths: string[]) =>
+    page.evaluate((p) => (globalThis as unknown as { __komaDirectorMockDriver: MockDriver }).__komaDirectorMockDriver.dropFiles(p), paths),
+});
 
 const LIMIT = { timeout: 60_000 };
 
@@ -106,7 +120,7 @@ for (const name of browserNames) {
       }
     });
 
-    test("blank or 0 timeline duration is kept and named on Save button click, not reverted with Saved. (#23)", LIMIT, async () => {
+    test("blank or 0 timeline duration is kept and named on Save and Save as… button click, not reverted (#23)", LIMIT, async () => {
       await newProject(2);
       await page.getByTestId("workspace-timeline").click();
       await page.locator(".timeline-clip button").first().click();
@@ -122,26 +136,108 @@ for (const name of browserNames) {
         assert.equal(await frames.inputValue(), bad, `clicking Save keeps ${JSON.stringify(bad)} instead of reverting`);
         await page.getByTestId("dismiss-save-notice").click();
       }
+
+      // Untitled project: clicking Save as… also keeps blank duration and names it after copying.
+      await call(env.client.api.POST("/project/untitled", { body: {} }));
+      await page.getByTestId("project-name").filter({ hasText: "Untitled" }).waitFor();
+      const [file] = await writeImages(path.join(env.work, `save-as-blank-${Date.now()}`), 1, "sb");
+      await call(env.client.api.POST("/cuts/import", { body: { files: [file!] } }));
+      await page.getByTestId("workspace-timeline").click();
+      await page.locator(".timeline-clip button").first().click();
+      await frames.waitFor();
+      const target = path.join(env.work, `saved-blank-${Date.now()}`);
+      await driver(page).stubSaveDialog(target);
+      await frames.fill("");
+      await page.getByTestId("save-as").click();
+      await page.getByTestId("project-name").filter({ hasText: path.basename(target) }).waitFor({ timeout: 10_000 });
+      await page.locator("[data-testid=save-notice][data-kind=info]")
+        .filter({ hasText: "The project was saved to its new folder. Not applied yet, so not saved: a length on the timeline." })
+        .waitFor({ timeout: 5_000 });
+      assert.equal(await frames.inputValue(), "", "clicking Save as… keeps blank duration instead of reverting");
     });
 
-    test("Save stops waiting and reports timeout instead of staying stuck on Saving… when a request hangs (#23)", LIMIT, async () => {
+    test("Save stops waiting with a tentative notice when a prompt save hangs, then clears it once answered (#23)", LIMIT, async () => {
       await openFill(2);
       if (!(await prompt().isVisible())) await page.getByTestId("fill-advanced-toggle").click();
       let release!: () => void;
       const gate = new Promise<void>((resolve) => (release = resolve));
       await page.route("**/gaps/*/*/prompt", async (route) => {
         await gate;
-        await route.abort();
+        await route.continue();
       });
       try {
         await prompt().fill("hanging save");
         await prompt().press("Control+s");
         await page.locator("[data-testid=save-notice][data-kind=info]").filter({ hasText: "Saving…" }).waitFor();
         await page.locator("[data-testid=save-notice][data-kind=failed]")
-          .filter({ hasText: "Not saved: The core did not answer in time" })
+          .filter({ hasText: "Not saved yet: the core has not answered." })
           .waitFor({ timeout: 10_000 });
         await page.locator("[data-testid=save]:enabled").waitFor({ timeout: 5_000 });
         assert.equal(await prompt().inputValue(), "hanging save");
+        // Once the core finally answers the prompt save, the tentative notice goes away by itself.
+        release();
+        await notice().waitFor({ state: "detached", timeout: 10_000 });
+        const { project } = await call(env.client.api.GET("/project"));
+        assert.equal(project.gaps[0]?.prompt.text, "hanging save");
+      } finally {
+        await unrouteAndWait(page, release);
+      }
+    });
+
+    test("Save waits through an import longer than 5 s and then reports Saved. (#23)", LIMIT, async () => {
+      await newProject(2);
+      await page.getByTestId("workspace-arrange").click();
+      await page.getByTestId("cut-count").filter({ hasText: "2 cuts" }).waitFor();
+      const [extra] = await writeImages(path.join(env.work, `slow-import-${Date.now()}`), 1, "slow");
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      await page.route("**/cuts/import", async (route) => {
+        await gate;
+        await route.continue();
+      });
+      try {
+        await driver(page).dropFiles([extra!]);
+        await page.getByTestId("import-progress").waitFor();
+        await page.getByTestId("save").click();
+        await page.locator("[data-testid=save-notice][data-kind=info]").filter({ hasText: "Saving…" }).waitFor();
+        // Hold past the 5 s Save timeout: Save must still be waiting, not failed.
+        await page.waitForTimeout(5_500);
+        assert.equal(await notice().getAttribute("data-kind"), "info");
+        assert.equal(await notice().textContent().then((t) => t?.includes("Saving…")), true);
+        release();
+        await page.locator("[data-testid=save-notice][data-kind=saved]").filter({ hasText: /^Saved\./ }).waitFor({ timeout: 10_000 });
+        await page.getByTestId("cut-count").filter({ hasText: "3 cuts" }).waitFor();
+      } finally {
+        await unrouteAndWait(page, release);
+      }
+    });
+
+    test("Save as… waits through an import longer than 5 s and then copies the project (#23)", LIMIT, async () => {
+      await call(env.client.api.POST("/project/untitled", { body: {} }));
+      await page.getByTestId("project-name").filter({ hasText: "Untitled" }).waitFor();
+      await page.getByTestId("workspace-arrange").click();
+      const [extra] = await writeImages(path.join(env.work, `slow-saveas-${Date.now()}`), 1, "slowsa");
+      const target = path.join(env.work, `copied-after-import-${Date.now()}`);
+      await driver(page).stubSaveDialog(target);
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      await page.route("**/cuts/import", async (route) => {
+        await gate;
+        await route.continue();
+      });
+      try {
+        await driver(page).dropFiles([extra!]);
+        await page.getByTestId("import-progress").waitFor();
+        await page.getByTestId("save-as").click();
+        await page.getByTestId("save-as-progress").waitFor();
+        // Hold past the 5 s Save timeout: Save as must still wait for the import, then copy.
+        await page.waitForTimeout(5_500);
+        assert.equal(await page.getByTestId("save-as-progress").count(), 1);
+        release();
+        await page.getByTestId("project-name").filter({ hasText: path.basename(target) }).waitFor({ timeout: 10_000 });
+        const { folder, project } = await call(env.client.api.GET("/project"));
+        assert.equal(folder, target);
+        assert.ok(project.cuts.some((cut) => cut.name === "slowsa001.png"));
       } finally {
         await unrouteAndWait(page, release);
       }

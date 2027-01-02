@@ -19,6 +19,11 @@ export const ASSISTANT_MUTATION = ["assistant"] as const;
 export const PROMPT_MUTATION = ["prompt"] as const;
 /** `mutationKey` of gap intent saves so a successful retry for the same gap supersedes an earlier conflict failure. */
 export const INTENT_MUTATION = ["intent"] as const;
+/**
+ * `mutationKey` of long project edits (imports, undo of an import, page splits): Save and Save as do not run their
+ * timeout while one of these is pending, and start it once the last one finishes.
+ */
+export const LONG_EDIT_MUTATION = ["long-edit"] as const;
 
 type AnyMutation = Mutation<unknown, Error, unknown, unknown>;
 
@@ -59,9 +64,14 @@ export interface SaveCheck {
 
 /**
  * `switched`: another project is shown, so nothing is said about this one. `failed`: an edit was not written.
- * `done`: every edit was, and `unapplied` names the drafts that are still only on screen.
+ * `timed-out`: Save reached its limit while edits were still pending (`SAVE_NO_ANSWER`).
+ * `done`: every edit was written, and `unapplied` names the drafts that are still only on screen.
  */
-export type SaveOutcome = { kind: "switched" } | { kind: "failed"; error: Error } | { kind: "done"; unapplied: string[] };
+export type SaveOutcome =
+  | { kind: "switched" }
+  | { kind: "failed"; error: Error }
+  | { kind: "timed-out" }
+  | { kind: "done"; unapplied: string[] };
 
 /** How often Save sends drafts typed again while it waited, before it names them instead. */
 const COMMIT_ROUNDS = 3;
@@ -77,11 +87,14 @@ export interface LeaveLimits {
   timeoutMs: number;
 }
 
-/** How long Save waits for pending edits before reporting `NO_ANSWER` instead of staying on "Saving…". */
+/** How long Save waits for pending non-long edits before returning `timed-out` instead of staying on "Saving…". */
 export const SAVE_TIMEOUT_MS = 5_000;
 
-/** What the user is told when the core did not answer within `LeaveLimits` or `SAVE_TIMEOUT_MS`. */
+/** What the user is told when leaving timed out (`LeaveLimits`). */
 export const NO_ANSWER = "The core did not answer in time";
+
+/** What the user is told when Save or Save as timed out while edits were still pending. */
+export const SAVE_NO_ANSWER = "Not saved yet: the core has not answered.";
 
 /**
  * Saves the drafts that can be saved, waits for the opening's edits and reports how they ended. A draft being applied
@@ -101,32 +114,53 @@ export async function settleProjectEdits(
   };
   const scan = () => mutations.getAll().forEach(watch);
   let wake: () => void = () => {};
+  const longPending = () =>
+    [...edits].some((edit) => edit.state.status === "pending" && edit.options.mutationKey?.[0] === LONG_EDIT_MUTATION[0]);
+  let late = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const startTimer = (ms: number) => {
+    timer = setTimeout(() => {
+      late = true;
+      wake();
+    }, ms);
+  };
+  /** For Save / Save as, pauses the limit while any long edit is pending and starts it once the last one finishes. */
+  const syncTimer = () => {
+    if (leaving) return;
+    if (longPending()) {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    } else if (timer === undefined && !late) {
+      startTimer(timeoutMs);
+    }
+  };
   const stops = [
     mutations.subscribe((event) => {
       if (event.mutation) watch(event.mutation);
+      syncTimer();
       wake();
     }),
     onDraftsSettled(() => wake()),
     onOpeningChange(() => wake()),
   ];
   const switched = () => openingNow() !== opening;
-  let late = false;
-  const timer = setTimeout(() => {
-    late = true;
-    wake();
-  }, leaving?.timeoutMs ?? timeoutMs);
+  if (leaving) startTimer(leaving.timeoutMs);
   /** Waits until `done`, the time is up, or another opening is shown: a request of the old one may never answer. */
   const until = async (done: () => boolean): Promise<void> => {
     for (;;) {
       // A turn of the event loop first: a queued edit starts, and a draft that was saved is unregistered.
       await new Promise((resolve) => setTimeout(resolve, 0));
       scan();
+      syncTimer();
       if (switched() || done() || late) return;
       await new Promise<void>((resolve) => (wake = resolve));
     }
   };
   try {
     scan();
+    syncTimer();
     /** Refused drafts: one whose apply failed has nothing under way any more, but the user must hear why. */
     const refusals = new Map<DraftSave, Error>();
     for (let round = 0; round < COMMIT_ROUNDS; round += 1) {
@@ -151,7 +185,7 @@ export async function settleProjectEdits(
       const settled = () => answered() && (leaving !== undefined || [...edits].every((edit) => edit.state.status !== "pending"));
       await until(settled);
       if (switched()) return { kind: "switched" };
-      if (!settled()) return { kind: "failed", error: new Error(NO_ANSWER) };
+      if (!settled()) return leaving ? { kind: "failed", error: new Error(NO_ANSWER) } : { kind: "timed-out" };
       if (leaving) {
         const left = draftsToSave();
         const refusal = left.map((draft) => refusals.get(draft)).find((error) => error !== undefined);
