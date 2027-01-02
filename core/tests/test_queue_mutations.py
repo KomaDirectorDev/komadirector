@@ -537,8 +537,8 @@ MUTATIONS = [
     Mutation(
         "a retry checks the key names of a preprocess step",
         "api/job_routes.py",
-        "                require_saved_key_names(state, entry.plugin, settings,",
-        "                (lambda *_: None)(state, entry.plugin, settings,",
+        "                require_saved_key_names(\n",
+        "                (lambda *_: None)(\n",
         "checked_again_as_it_starts",
         test_file=KN,
     ),
@@ -548,6 +548,14 @@ MUTATIONS = [
         "                if s.settings_saved:",
         "                if True:",
         "other_changes_of_the_steps",
+        test_file=KN,
+    ),
+    Mutation(
+        "saving a step's settings allows only names the form showed",
+        "plugins/key_names.py",
+        "if _texts(value) <= seen(name)}",
+        "}",
+        "the_form_did_not_show",
         test_file=KN,
     ),
     Mutation(

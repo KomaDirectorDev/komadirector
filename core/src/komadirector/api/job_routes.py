@@ -495,7 +495,9 @@ def create_router(state: CoreState, submission: JobSubmission) -> APIRouter:
                     settings = pl.validate_settings(entry.plugin, request.settings)
                 except ValidationError as e:
                     raise JobError(f"invalid settings for {request.plugin_id}: {e}") from None
-                require_saved_key_names(state, entry.plugin, settings, f"the step {request.plugin_id}")
+                require_saved_key_names(
+                    state, entry.plugin, settings, request.settings, f"the step {request.plugin_id}"
+                )
         log.info("jobs: retry of %s requested", job_id)
 
         def same_project(op: store.OpenProject, role: pl.Role) -> pl.JobInput:

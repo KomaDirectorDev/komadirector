@@ -85,7 +85,7 @@ from .describe import (
     validate_settings,
     warn_unknown_schema_extensions,
 )
-from .key_names import KeyNameStore, chosen_key_names
+from .key_names import KeyNameStore, chosen_key_names, shown_key_names
 from .registry import (
     ENTRY_POINT_GROUP,
     PROJECT_ENTRY_POINT_GROUP,
@@ -272,6 +272,7 @@ __all__ = [
     "schema_problem",
     "schema_requires_external",
     "settings_schema",
+    "shown_key_names",
     "supports_conditional_write",
     "unknown_schema_extensions",
     "validate_settings",

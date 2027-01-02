@@ -91,7 +91,9 @@ class KeyNameNotSavedError(JobError):
     """A step's settings name an environment variable that the user of this machine did not choose."""
 
 
-def require_saved_key_names(state: CoreState, plugin: pl.Plugin, settings: BaseModel, step: str) -> None:
+def require_saved_key_names(
+    state: CoreState, plugin: pl.Plugin, settings: BaseModel, sent: dict[str, Any], step: str
+) -> None:
     """Refuse settings from the project that name another environment variable than the plugin's default.
 
     The name decides which secret the plugin reads and sends. It passes once the user has saved the step's
@@ -101,18 +103,32 @@ def require_saved_key_names(state: CoreState, plugin: pl.Plugin, settings: BaseM
         state: Running core state.
         plugin: The plugin that would run.
         settings: The validated settings it would run with.
+        sent: The step's settings before validation.
         step: The step, for the message.
 
     Raises:
         KeyNameNotSavedError: Some name is neither the default nor saved on this machine.
     """
-    missing = state.key_names.not_saved(plugin.id, pl.chosen_key_names(plugin, settings))
+    chosen = pl.chosen_key_names(plugin, settings)
+    missing = state.key_names.not_saved(plugin.id, chosen)
     if missing:
+        shown = pl.shown_key_names(plugin, {name: chosen[name] for name in missing}, sent)
+        made = ", ".join(repr(name) for name in missing if name not in shown)
+        what_to_do = []
+        if shown:
+            what_to_do.append(
+                "Open the step's settings, check the names, and choose Save settings to allow them."
+            )
+        if made:
+            what_to_do.append(
+                f"Save settings cannot allow {made}: the plugin changes the value or makes it from another "
+                "setting, so the form does not show what the plugin would read. Enter the full name in that "
+                "setting itself; a plugin that changes this name too can only run with its default."
+            )
         log.info("step refused: %s names %d key variable(s) not saved here", plugin.id, len(missing))
         raise KeyNameNotSavedError(
             f"{step} did not run: its settings {', '.join(map(repr, missing))} name environment variables "
-            "that are not the plugin's defaults and were not chosen on this computer. Open the step's "
-            "settings, check the names, and choose Save settings to allow them."
+            f"that are not the plugin's defaults and were not chosen on this computer. {' '.join(what_to_do)}"
         )
 
 

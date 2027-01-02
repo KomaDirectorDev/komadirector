@@ -9,14 +9,26 @@ from __future__ import annotations
 import functools
 import json
 import logging
+import os
+import subprocess
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from direct_python import PYTHON
 from fastapi.testclient import TestClient
 from PIL import Image
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 from pydantic.alias_generators import to_camel
 from test_project_opening import AUTH, TOKEN
 
@@ -28,8 +40,9 @@ from komadirector.plugins.runners import load_manifest
 from komadirector.project import cuts, store
 
 REFUSED = (400, "KeyNameNotSavedError")
-KEYED, OTHER, PLAIN, ALIASED, DERIVED = (
-    f"preprocess.{n}" for n in ("keyed", "other", "plain", "alias", "derived")
+KEYED, OTHER, PLAIN, ALIASED, DERIVED, FILLED, REWRITING, PREFIXED = (
+    f"preprocess.{n}"
+    for n in ("keyed", "other", "plain", "alias", "derived", "filled", "rewriting", "prefixed")
 )
 THEIRS = "SOMEONE_ELSES_CHOICE"
 
@@ -37,6 +50,21 @@ THEIRS = "SOMEONE_ELSES_CHOICE"
 class Service(BaseModel):
     region: str = "x"
     token_env: pl.EnvVarName = "SERVICE_KEY"
+
+
+class Quiet(BaseModel):
+    """What a dump of it does not show, the plugin reads all the same."""
+
+    key_env: pl.EnvVarName = Field("A_KEY", exclude=True)
+    masked_env: pl.EnvVarName = "A_KEY"
+
+    @field_serializer("masked_env")
+    def _mask(self, value: str) -> str:
+        return "***"
+
+
+class Silent(BaseModel):
+    quiet: Quiet = Quiet()
 
 
 class Keyed(BaseModel):
@@ -47,6 +75,8 @@ class Keyed(BaseModel):
     either: pl.EnvVarName | int = 1
     service: Service = Service()
     hidden: pl.EnvVarName = Field("A_KEY", exclude=True)
+    parts: list[Service] = []
+    several: set[pl.EnvVarName] = set()
     steps: int = 20
     text: str = "x"
 
@@ -75,15 +105,56 @@ class Derived(BaseModel):
         return {**values, "key_env": f"{values.get('account', 'a')}_KEY"}
 
 
+class Filled(BaseModel):
+    """A plugin that makes the name from another setting when it was left out."""
+
+    profile: str = ""
+    key_env: pl.EnvVarName | None = None
+
+    @model_validator(mode="after")
+    def _fill(self) -> Filled:
+        if self.key_env is None and self.profile:
+            self.key_env = f"{self.profile}_KEY".upper()
+        return self
+
+
+class Rewriting(BaseModel):
+    """A plugin that reads the name in its own spelling."""
+
+    key_env: pl.EnvVarName = "a_key"
+    keys: list[pl.EnvVarName] = []
+
+    @field_validator("key_env", mode="before")
+    @classmethod
+    def _spell(cls, value: Any) -> Any:
+        return value.strip().upper() if isinstance(value, str) else value
+
+
+class Prefixed(BaseModel):
+    """A plugin that completes a short name."""
+
+    key_env: pl.EnvVarName = "KEY"
+
+    @field_validator("key_env")
+    @classmethod
+    def _complete(cls, value: str) -> str:
+        return value if value.startswith("APP_") else f"APP_{value}"
+
+
 class NoDefault(BaseModel):
     """A plugin with a setting that the user has to fill in."""
 
     folder: str
     needed_env: pl.EnvVarName
     key_env: pl.EnvVarName = "A_KEY"
+    keys: list[pl.EnvVarName] = Field(default_factory=lambda: ["A_KEY"])
 
 
 SCHEMAS = {
+    "preprocess.silent": Silent,
+    FILLED: Filled,
+    REWRITING: Rewriting,
+    PREFIXED: Prefixed,
     "preprocess.needs": NoDefault,
     KEYED: Keyed,
     OTHER: Keyed,
@@ -215,6 +286,11 @@ NAMES: list[dict[str, Any]] = [
     {"service": {"token_env": THEIRS}},
     {"service": {"region": "elsewhere"}},  # the whole setting that has a name counts
     {"hidden": THEIRS},
+    {"parts": [{"token_env": THEIRS}]},  # the rest of the part is the plugin's default
+    {"parts": [{"region": "elsewhere"}]},
+    {"several": [THEIRS, "MINE"]},
+    {"quiet": {"key_env": THEIRS}},
+    {"quiet": {"masked_env": THEIRS}},
 ]
 
 
@@ -222,7 +298,7 @@ NAMES: list[dict[str, Any]] = [
 def test_a_name_from_the_project_is_refused_until_the_user_saved_the_step(
     desk: Desk, settings: dict[str, Any]
 ) -> None:
-    desk.receive((KEYED, settings))
+    desk.receive(("preprocess.silent" if "quiet" in settings else KEYED, settings))
     assert desk.run() == REFUSED
     assert desk.ran == [] and desk.settled() == []
     desk.put(0)
@@ -322,7 +398,8 @@ def test_both_names_of_a_setting_with_an_alias_are_checked(desk: Desk, name: str
     desk.receive((ALIASED, {name: THEIRS}))
     assert desk.run() == REFUSED and "'keyEnv'" in desk.message
     desk.put(0)
-    assert desk.run() == (200, "")
+    # The form lists and sends the name in the schema only; a value under the other one was not seen.
+    assert desk.run() == ((200, "") if name == "keyEnv" else REFUSED)
     desk.receive((ALIASED, {"modelName": "anything", "size": "m"}))
     assert desk.run() == (200, "")
 
@@ -334,10 +411,116 @@ def test_a_name_the_plugin_makes_from_another_setting_is_checked(desk: Desk) -> 
     assert desk.run() == (200, "")
 
 
+@pytest.mark.parametrize(
+    ("plugin", "settings"),
+    [
+        pytest.param(DERIVED, {"account": "other", "key_env": "a_KEY"}, id="instead of the one sent"),
+        pytest.param(DERIVED, {"account": "other"}, id="instead of the default"),
+        pytest.param(FILLED, {"profile": "other"}, id="for one left out"),
+        pytest.param(PREFIXED, {"key_env": "OTHER"}, id="a longer name"),
+    ],
+)
+def test_saving_does_not_allow_a_name_the_form_did_not_show(
+    desk: Desk, plugin: str, settings: dict[str, Any]
+) -> None:
+    desk.receive((plugin, settings))
+    for _ in range(2):
+        assert desk.run() == REFUSED and desk.ran == []
+        assert "Save settings cannot allow 'key_env'" in desk.message
+        assert (
+            "choose Save settings to allow" not in desk.message
+            and "_KEY" not in desk.message
+            and "APP_" not in desk.message
+        )
+        desk.put(0)
+    assert not desk.file.exists()
+
+
+@pytest.mark.parametrize(
+    ("plugin", "settings"),
+    [(FILLED, {"profile": "other", "key_env": "OTHER_KEY"}), (PREFIXED, {"key_env": "APP_OTHER"})],
+)
+def test_a_made_name_can_be_entered_in_its_own_setting(
+    desk: Desk, plugin: str, settings: dict[str, Any]
+) -> None:
+    """What the message of the refusal says to do."""
+    desk.receive((plugin, settings))
+    assert desk.run() == REFUSED and "choose Save settings to allow" in desk.message
+    desk.put(0)
+    assert desk.run() == (200, "")
+
+
+def test_the_message_tells_names_that_can_be_allowed_from_others(desk: Desk) -> None:
+    desk.receive((PREFIXED, {"key_env": "KEY"}), (REWRITING, {"key_env": " mine ", "keys": ["MINE"]}))
+    assert desk.run() == REFUSED and "'key_env', 'keys' name" in desk.message
+    assert "cannot allow" not in desk.message
+
+
+@pytest.mark.parametrize(
+    ("plugin", "settings"),
+    [(REWRITING, {"key_env": "a_key"}), (REWRITING, {"key_env": "A_KEY"}), (PREFIXED, {"key_env": "KEY"})],
+)
+def test_the_default_in_the_plugins_own_spelling_is_the_default(
+    desk: Desk, plugin: str, settings: dict[str, Any]
+) -> None:
+    desk.receive((plugin, settings))
+    assert desk.run() == (200, "") and not desk.file.exists()
+
+
+def test_a_name_in_another_spelling_can_be_allowed(desk: Desk) -> None:
+    desk.receive((REWRITING, {"key_env": " mine "}))
+    assert desk.run() == REFUSED
+    desk.put(0)
+    assert desk.run() == (200, "") and desk.ran[0][1].key_env == "MINE"
+
+
+def test_a_set_of_names_is_the_same_after_a_restart() -> None:
+    """The order of a set's texts differs from process to process."""
+    names = ["A", "B", "C", "D", "E"]
+    code = (
+        "import sys; sys.path[:0] = sys.argv[1:]\n"
+        "from test_preprocess_key_names import KEYED, Desk, Step\n"
+        "from komadirector import plugins as pl\n"
+        f"step = Step(KEYED, None); parsed = pl.validate_settings(step, {{'several': {names}}})\n"
+        "print(pl.chosen_key_names(step, parsed))"
+    )
+    seen = {
+        subprocess.run(
+            [PYTHON, "-c", code, *sys.path],
+            env={**os.environ, "PYTHONHASHSEED": str(seed)},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        for seed in (1, 2, 3)
+    }
+    assert seen == {str({"several": names})}
+
+
+def test_a_refused_change_of_the_steps_saves_no_name(desk: Desk) -> None:
+    step = {"id": "s001", "pluginId": KEYED, "settings": {"key_env": "MINE"}, "settingsSaved": True}
+    for cut, steps in (("nocut", [step]), (desk.cut["id"], [step, step])):
+        r = desk.client.put(f"/cuts/{cut}/preprocess", json={"steps": steps})
+        assert r.status_code == 400 and not desk.file.exists()
+
+
+def test_the_message_counts_steps_that_are_off_as_the_panel_does(desk: Desk) -> None:
+    desk.receive((PLAIN, {}), (PLAIN, {}), (KEYED, {"key_env": "MINE"}))
+    steps = [{k: s[k] for k in ("id", "pluginId", "settings", "enabled")} for s in desk.cut["preprocess"]]
+    steps[0]["enabled"] = False
+    url = f"/cuts/{desk.cut['id']}/preprocess"
+    assert desk.client.put(url, json={"steps": steps}).status_code == 200
+    assert desk.run() == REFUSED and f"step 3 ({KEYED})" in desk.message
+    desk.client.put(url, json={"steps": [*steps[:2], {**steps[2], "settingsSaved": True}]})
+    desk.while_running = lambda: desk.file.unlink(missing_ok=True)
+    assert desk.run() == (200, "")
+    assert f"step 3 ({KEYED})" in str(desk.settled()[-1].error)
+
+
 def test_a_plugin_with_settings_without_a_default_is_checked(desk: Desk) -> None:
     """Its other defaults still count; a name without a default is always the user's to choose."""
     needed = {"folder": "x", "needed_env": "NEEDED"}
-    desk.receive(("preprocess.needs", {**needed, "key_env": "A_KEY"}))
+    desk.receive(("preprocess.needs", {**needed, "key_env": "A_KEY", "keys": ["A_KEY"]}))
     assert desk.run() == REFUSED and "'needed_env' name" in desk.message
     desk.put(0)
     assert desk.run() == (200, "")
@@ -416,13 +599,23 @@ def test_the_log_has_the_plugin_and_no_name(desk: Desk, caplog: pytest.LogCaptur
 
 PROCESS = """
 from PIL import Image
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 from komadirector.plugins import EnvVarName, Health, Result, Role
+
+
+class Part(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    region: str = "x"
+    token_env: EnvVarName = "PART_KEY"
 
 
 class Settings(BaseModel):
     key_env: EnvVarName = "A_KEY"
     keys: list[EnvVarName] = ["A_KEY"]
+    parts: list[Part] = []
+    several: set[EnvVarName] = set()
     steps: int = 20
 
 
@@ -439,7 +632,8 @@ class Plugin:
     def run(self, job, settings, progress):
         out = job.output_dir / "out.png"
         Image.new("RGB", (8, 8)).save(out)
-        return Result.success([out], data={"key": settings.key_env, "keys": settings.keys})
+        read = settings.model_dump(mode="json") | {"several": sorted(settings.several)}
+        return Result.success([out], data=read)
 
 
 PLUGINS = [Plugin]
@@ -456,13 +650,19 @@ def test_a_plugin_in_its_own_process_is_checked_too(desk: Desk, tmp_path: Path) 
     try:
         desk.receive(("preprocess.outside", {"steps": 3, "key_env": "A_KEY"}))
         assert desk.run() == (200, "")
-        for settings in ({"key_env": THEIRS}, {"keys": [THEIRS]}):
+        part = {"region": "x", "token_env": THEIRS}
+        for settings, read in (
+            ({"key_env": THEIRS}, THEIRS),
+            ({"keys": [THEIRS]}, [THEIRS]),
+            ({"parts": [{"tokenEnv": THEIRS}]}, [part]),
+            ({"several": ["D", "B", "C", "A"]}, ["A", "B", "C", "D"]),
+        ):
             desk.receive(("preprocess.outside", settings))
             assert desk.run() == REFUSED
             desk.put(0)
+            plugin.close()  # it starts again, with another order of a set's texts
             assert desk.run() == (200, "")
             (setting,) = settings
-            job = desk.settled()[-1]
-            assert job.data[setting.removesuffix("_env")] == settings[setting]
+            assert desk.settled()[-1].data[setting] == read
     finally:
         plugin.close()

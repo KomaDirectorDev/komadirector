@@ -21,18 +21,28 @@ import os
 import tempfile
 import threading
 import time
+from collections import deque
 from collections.abc import Mapping
+from contextlib import suppress
+from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, ValidationError
-from pydantic.alias_generators import to_camel
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, SecretBytes, SecretStr, ValidationError
+from pydantic.alias_generators import to_camel, to_snake
 from pydantic_core import to_jsonable_python
 
 from ..fileio import REPLACE_RETRY_SECONDS, replace_file, retry_refused
 from ..project.errors import ProjectWriteError
 from .contract import Plugin
-from .describe import env_var_settings, schema_requires_external, settings_schema
+from .describe import (
+    _schema_nodes,
+    _setting_schemas,
+    env_var_settings,
+    schema_requires_external,
+    settings_schema,
+    validate_settings,
+)
 
 log = logging.getLogger(__name__)
 
@@ -41,33 +51,54 @@ CHECK_WAIT_SECONDS = 0.5
 """How long a check tries again while the file is refused."""
 
 
-def _plain_values(settings: BaseModel) -> dict[str, Any]:
-    """What the plugin reads from its settings, by field: also fields that a dump leaves out."""
-    return {
-        name: to_jsonable_python(getattr(settings, name, None), fallback=lambda value: type(value).__name__)
-        for name in type(settings).model_fields
-    }
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True)
 
 
-def _defaults(plugin: Plugin) -> dict[str, Any]:
-    """The default of each setting that has one."""
-    model = plugin.settings_schema
-    try:
-        return _plain_values(model())
-    except ValidationError:  # some setting has no default
-        fields = {
-            k: f for k, f in model.model_fields.items() if not f.is_required() and not f.default_factory
-        }
-        return {k: to_jsonable_python(f.default, fallback=str) for k, f in fields.items()}
-
-
-def _schema_name(settings: BaseModel, name: str) -> str:
+def _schema_name(model: type[BaseModel], name: str) -> str:
     """The name a field has in the settings schema."""
-    field = type(settings).model_fields[name]
+    field = model.model_fields[name]
     alias = field.validation_alias if field.validation_alias is not None else field.alias
     if isinstance(alias, AliasChoices):  # the schema lists the first
         alias = alias.choices[0]
     return alias if isinstance(alias, str) else name
+
+
+def _plain(value: Any) -> Any:
+    """A setting's value as JSON, as the plugin reads it.
+
+    Models are read field by field, because a dump may leave a field out or mask it. A set is sorted: the
+    order of its texts is another one in each process.
+    """
+    if isinstance(value, BaseModel):
+        model = type(value)
+        named = {_schema_name(model, k): getattr(value, k, None) for k in model.model_fields}
+        return {k: _plain(v) for k, v in {**(value.model_extra or {}), **named}.items()}
+    if is_dataclass(value) and not isinstance(value, type):
+        return {f.name: _plain(getattr(value, f.name, None)) for f in fields(value)}
+    if isinstance(value, Mapping):
+        return {k if type(k) is str else str(_plain(k)): _plain(v) for k, v in value.items()}
+    if isinstance(value, (set, frozenset)):
+        return sorted((_plain(v) for v in value), key=_canonical)
+    if isinstance(value, (list, tuple, deque)):
+        return [_plain(v) for v in value]
+    if isinstance(value, (SecretStr, SecretBytes)):  # JSON would have the same stars for every value
+        return _plain(value.get_secret_value())
+    return to_jsonable_python(value, fallback=lambda other: type(other).__name__)
+
+
+def _defaults(model: type[BaseModel]) -> dict[str, Any]:
+    """The default of each setting that has one, by its name in the settings schema."""
+    try:
+        return dict(_plain(model()))
+    except ValidationError:  # some setting has no default
+        found = {}
+        for name, field in model.model_fields.items():
+            if not field.is_required():
+                with suppress(Exception):  # a factory that needs the other settings
+                    default = field.get_default(call_default_factory=True, validated_data={})
+                    found[_schema_name(model, name)] = _plain(default)
+        return found
 
 
 def _has_text(value: Any) -> bool:
@@ -79,8 +110,17 @@ def _has_text(value: Any) -> bool:
     return isinstance(value, str) and value != ""
 
 
+def _one_order(schema: dict[str, Any], name: str, value: Any) -> Any:
+    """`value`, sorted when the setting is a set: a plugin elsewhere sends one as a list in any order."""
+    if isinstance(value, list) and any(s.get("uniqueItems") is True for s in _setting_schemas(schema, name)):
+        return sorted(value, key=_canonical)
+    return value
+
+
 def chosen_key_names(plugin: Plugin, settings: BaseModel) -> dict[str, Any]:
     """The settings that name an environment variable, other than with the plugin's default.
+
+    The default counts as it is written and as the plugin's own validation leaves it.
 
     Args:
         plugin: The plugin that would run.
@@ -93,17 +133,67 @@ def chosen_key_names(plugin: Plugin, settings: BaseModel) -> dict[str, Any]:
     schema = settings_schema(plugin)
     if not schema_requires_external(schema):  # read whole, and no name anywhere in it
         return {}
-    defaults = _defaults(plugin)
-    changed = {
-        _schema_name(settings, name): value
-        for name, value in _plain_values(settings).items()
-        if _has_text(value) and (name not in defaults or _canonical(value) != _canonical(defaults[name]))
-    }
-    return {name: changed[name] for name in env_var_settings(schema, changed)}
+
+    def other_than(defaults: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+        return {
+            k: v
+            for k, v in values.items()
+            if k not in defaults or _canonical(_one_order(schema, k, defaults[k])) != _canonical(v)
+        }
+
+    values = {k: _one_order(schema, k, v) for k, v in _plain(settings).items() if _has_text(v)}
+    defaults = _defaults(plugin.settings_schema)
+    changed = other_than(defaults, {name: values[name] for name in env_var_settings(schema, values)})
+    known = {name: defaults[name] for name in changed if name in defaults}
+    if known:
+        # Only defaults, never a value of the step: the plugin may make a name from any other setting.
+        with suppress(ValidationError):
+            changed = other_than(_plain(validate_settings(plugin, known)), changed)
+    return changed
 
 
-def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True)
+def _texts(value: Any) -> set[str]:
+    """Every text in a JSON value, without the differences `shown_key_names` leaves aside."""
+    if isinstance(value, dict):
+        return _texts([*value, *value.values()])
+    if isinstance(value, list):
+        return {text for item in value for text in _texts(item)}
+    if not isinstance(value, str):
+        return set()
+    return {value.strip().lower() if value.isascii() else value}
+
+
+def shown_key_names(plugin: Plugin, names: Mapping[str, Any], sent: Mapping[str, Any]) -> dict[str, Any]:
+    """Those of these settings whose every text the user could see in the form.
+
+    A plugin may make a name from another setting. Saving the form must not allow such a name, since the
+    form showed only what the setting itself holds. A text counts as seen when the sent value of this
+    setting or the plugin's default has it, the defaults of its parts included. Upper and lower case and
+    spaces around it make no difference, so a plugin may bring a name into its own spelling.
+
+    Args:
+        plugin: The plugin that would read them.
+        names: Settings and their whole values, from `chosen_key_names`.
+        sent: The step's settings as the form sent them, before validation.
+
+    Returns:
+        The part of `names` that saving the form may allow.
+    """
+    if not names:
+        return {}
+    schema = settings_schema(plugin)
+    defaults = _defaults(plugin.settings_schema)
+
+    def seen(name: str) -> set[str]:
+        texts = _texts([sent.get(name), defaults.get(name)])
+        for part in _setting_schemas(schema, name):
+            for node in _schema_nodes(schema, part)[0]:
+                parts = node.get("properties")
+                keys = list(parts) if isinstance(parts, dict) else []
+                texts |= _texts([node.get("default"), *keys, *map(to_snake, keys)])
+        return texts
+
+    return {name: value for name, value in names.items() if _texts(value) <= seen(name)}
 
 
 def _digest(plugin_id: str, setting: str, value: Any) -> str:
