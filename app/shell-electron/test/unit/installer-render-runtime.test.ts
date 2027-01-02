@@ -9,7 +9,7 @@ import {
   isRenderInvocation,
   packagedRenderEntry,
   packagedRenderEnv,
-} from "../src/render-runtime.ts";
+} from "../../src/render-runtime.ts";
 
 const resources = path.resolve("/install/KomaDirector/resources");
 const exe = path.resolve("/install/KomaDirector/KomaDirector.exe");

@@ -17,7 +17,7 @@ import pytest
 
 from komadirector import logs
 
-# The shell's redaction tests read the same cases (app/shell-electron/test/redact.test.ts).
+# The shell's redaction tests read the same cases (app/shell-electron/test/unit/redact.test.ts).
 CASES_FILE = Path(__file__).parent / "fixtures" / "redaction-cases.json"
 
 

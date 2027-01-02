@@ -8,8 +8,8 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { until } from "./app-driver.ts";
-import { AppEnded, launch } from "./launch.ts";
+import { until } from "../app-driver.ts";
+import { AppEnded, launch } from "../launch.ts";
 
 describe("a start that fails", () => {
   const unowned: string[] = [];
@@ -82,7 +82,7 @@ async function script(...lines: string[]): Promise<{ code: number | null; output
   return { code, output };
 }
 
-const load = (name: string, file: string): string => `import { ${name} } from ${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, file)).href)};`;
+const load = (name: string, file: string): string => `import { ${name} } from ${JSON.stringify(pathToFileURL(path.join(import.meta.dirname, "..", file)).href)};`;
 
 test("the product check counts a start that fails and goes on", async () => {
   const { code, output } = await script(

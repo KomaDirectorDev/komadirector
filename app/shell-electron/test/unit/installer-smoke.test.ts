@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { type TestContext, test } from "node:test";
-import { smokeApp } from "../scripts/smoke-app.mts";
+import { smokeApp } from "../../scripts/smoke-app.mts";
 
 /**
  * Runs the check on a stand-in with this source, which has `connectMs` to answer; resolves to the result, the output,
