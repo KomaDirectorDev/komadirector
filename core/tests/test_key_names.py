@@ -188,6 +188,66 @@ def test_compare_runs_says_that_a_name_differs_but_not_which_it_is() -> None:
     assert out["settingsLeftOut"] == LEFT_OUT and out["same"] is False
 
 
+class TwoPlugins(FakeCore):
+    """Two runs, each of a plugin of its own."""
+
+    def __init__(self, *runs: tuple[type[BaseModel], dict[str, Any]]) -> None:
+        super().__init__(None, *(settings for _, settings in runs))
+        self.models = [model for model, _ in runs]
+
+    def answer(self, request: httpx.Request) -> httpx.Response:
+        kind, _, name = request.url.path.removeprefix("/").partition("/")
+        index = int(name[-1])
+        if kind == "runs":
+            run = {"pluginId": f"generate.p{index}", "seed": 1, "settings": self.runs[index]}
+            return httpx.Response(200, json=run)
+        return httpx.Response(200, json={"settingsSchema": self.models[index].model_json_schema()})
+
+    def compare(self) -> tuple[dict[str, Any], str]:
+        return self.tool("compare_runs", run_a="r0", run_b="r1")
+
+
+class Sampler(BaseModel):
+    steps: int = 20
+    sampler: str = "euler"
+
+
+class Blend(BaseModel):
+    noise: float = 0.1
+    steps: int = 10
+
+
+def test_compare_runs_shows_the_settings_only_one_of_two_plugins_has() -> None:
+    out, _ = TwoPlugins(
+        (Sampler, {"steps": 20, "sampler": "euler"}), (Blend, {"steps": 10, "noise": 0.1})
+    ).compare()
+    assert out["settings"] == {
+        "noise": {"a": None, "b": 0.1},
+        "sampler": {"a": "euler", "b": None},
+        "steps": {"a": 20, "b": 10},
+    }
+    assert "settingsLeftOut" not in out
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_compare_runs_shows_no_name_that_one_of_two_plugins_has(swap: bool) -> None:
+    runs = [(Forms, SAVED), (Blend, {"steps": 10, "noise": 0.1})]
+    out, text = TwoPlugins(*(reversed(runs) if swap else runs)).compare()
+    assert "PROJECTS_CHOICE" not in text
+    assert sorted(out["settings"]) == ["noise", "steps"] and out["settingsLeftOut"] == LEFT_OUT
+
+
+def test_settings_recorded_by_another_name_are_shown_when_the_plugin_has_no_key_names() -> None:
+    """Runs hold the names of the fields, the schema lists their aliases."""
+
+    class Camel(BaseModel):
+        model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+        guidance_scale: float = 7.0
+
+    (run,) = FakeCore(Camel.model_json_schema(), {"guidance_scale": 3.0}).gap()[0]["recentRuns"]
+    assert run["settings"] == {"guidance_scale": 3.0} and "settingsLeftOut" not in run
+
+
 class ChangingCore(FakeCore):
     """Also makes a generation, and has records of the changes an agent made."""
 

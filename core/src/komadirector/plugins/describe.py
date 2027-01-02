@@ -209,8 +209,9 @@ def env_var_settings(schema: Any, names: Iterable[str]) -> tuple[str, ...]:
 
     The one definition of that in the core. Such a name decides which secret a plugin reads, so a value
     from a project must not choose it. Whole settings count: a name may be anywhere in a list, a map, a
-    union or a nested model. So do settings of which the schema does not tell: one it does not list (a
-    plugin may accept a setting by a second name) and one with a reference that cannot be followed.
+    union or a nested model. So do settings of which the schema does not tell: one with a reference that
+    cannot be followed and, in a schema that has such names or lists no setting at all, one it does not
+    list (a plugin may accept a setting by a second name).
 
     Args:
         schema: A plugin settings JSON Schema value.
@@ -221,6 +222,8 @@ def env_var_settings(schema: Any, names: Iterable[str]) -> tuple[str, ...]:
     """
     if schema_problem(schema) is not None:
         return tuple(names)
+    if schema.get("properties") and not schema_requires_external(schema):
+        return ()  # no such name anywhere, so a setting it does not list (a second name) has none either
 
     def may_hold_one(name: str) -> bool:
         for part in (found := _setting_schemas(schema, name)):

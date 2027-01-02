@@ -581,7 +581,8 @@ def build_server(api: CoreApi) -> MCPServer:
         diff = settings_diff(a.get("settings"), b.get("settings"))
         hidden = set()
         for run in (a, b):
-            hidden.update(_without_key_names(await settings_schema(str(run.get("pluginId"))), diff)[1])
+            own = {k: v for k, v in diff.items() if k in (run.get("settings") or {})}
+            hidden.update(_without_key_names(await settings_schema(str(run.get("pluginId"))), own)[1])
         out["settings"] = {k: {"a": v.before, "b": v.after} for k, v in diff.items() if k not in hidden}
         out["same"] = len(out) == 3 and not diff
         if hidden:
