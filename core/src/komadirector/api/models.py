@@ -178,6 +178,8 @@ class SaveAsView(ProjectView):
 
 
 class TimelineBuildView(ProjectView):
+    """The project after a build of its timeline, with the author edits that the build could not keep."""
+
     dropped_edits: list[DroppedTimelineEdit] = Field(
         description="Author edits (FR-14) that the rebuild could not keep, by item: the item is no longer "
         "shown, or the keys of its gap give it another duration"

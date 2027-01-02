@@ -4338,7 +4338,10 @@ export type components = {
              */
             updated: number;
         };
-        /** TimelineBuildView */
+        /**
+         * TimelineBuildView
+         * @description The project after a build of its timeline, with the author edits that the build could not keep.
+         */
         TimelineBuildView: {
             /**
              * Activegaps
