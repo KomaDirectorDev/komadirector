@@ -36,6 +36,10 @@ export function projectName(project: ProjectView): string {
 /**
  * The top bar: project name, project commands and window title. A menu command names the opening it was
  * clicked for, and one for another opening than the one shown is not run; the user is told.
+ *
+ * Its height depends on the window width only: a text that changes is cut off and given in full in its tooltip, and a
+ * control that comes and goes keeps its room (`.topbar` in styles.css). If the bar grew while a mouse button is down,
+ * the workspace would move away from under the pointer and the click would be lost.
  */
 export function TopBar({ project, core, commands, dock }: {
   /** The open project, `null` when none is open, undefined until the first read answered. */
@@ -186,11 +190,16 @@ export function TopBar({ project, core, commands, dock }: {
     void getShell().invoke("window.setTitle", { title, ...(known && { project: shown }) }).catch((error: Error) => setShellError(error.message));
   }, [title, known, renderedOpening, renderedFolder, renderedRevision, renderedUnsaved]);
 
+  const coreState = core.status?.state ?? "…";
+  const coreHealth = core.health && !("error" in core.health) ? `api ${core.health.apiVersion}` : "…";
+  const coreEvents = core.events ?? "…";
+  const appInfo = info ? ` · ${info.version} · ${info.platform} · ${info.shell} shell` : "";
+
   return (
     <header className="topbar">
       <span className="brand">KomaDirector</span>
       <span className="project-name" data-testid="project-name" title={project?.folder}>
-        {project ? projectName(project) : "No project"}
+        <span>{project ? projectName(project) : "No project"}</span>
       </span>
       <button
         type="button"
@@ -205,16 +214,16 @@ export function TopBar({ project, core, commands, dock }: {
       </button>
       <button
         type="button"
-        className={project?.untitled ? "primary" : undefined}
+        className={project?.untitled ? "save-as primary" : "save-as"}
         data-testid="save-as"
         disabled={saveState.saveAs !== null}
         aria-busy={saving || undefined}
         aria-keyshortcuts="Control+Shift+S Meta+Shift+S"
-        title={saveState.saveAs ?? "Give the project a folder of its own (Ctrl+Shift+S)"}
+        title={saving ? saveAsProgressText(saveProgress) : saveState.saveAs ?? "Give the project a folder of its own (Ctrl+Shift+S)"}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => void commands.saveAs()}
       >
-        {saving ? saveAsProgressText(saveProgress) : "Save as…"}
+        <span>{saving ? saveAsProgressText(saveProgress) : "Save as…"}</span>
       </button>
       <nav className="segmented workspace-switcher" aria-label="Workspace">
         {WORKSPACES.map((w) => (
@@ -230,33 +239,35 @@ export function TopBar({ project, core, commands, dock }: {
       <button type="button" disabled={saving} onClick={() => void commands.openProject()}>
         Open…
       </button>
-      {project ? (
-        <button type="button" disabled={saving} onClick={commands.closeProject}>
-          Close
-        </button>
-      ) : null}
-      {shellError ? <span className="error" role="alert">{shellError}</span> : null}
-      {themeError && !settingsOpen ? <span className="error" role="alert" data-testid="theme-error">Could not save theme: {themeError}</span> : null}
+      {/* Without a project it is not there, but keeps its room. */}
+      <button type="button" className={project ? undefined : "room-only"} disabled={saving || !project} onClick={commands.closeProject}>
+        Close
+      </button>
       <Indicators dock={dock} />
-      {update?.state === "available" || update?.state === "downloaded" ? (
-        <button type="button" onClick={() => openSettings("general")}>
-          {update.state === "available" ? "Update available" : "Update ready"}
-        </button>
-      ) : null}
       <button type="button" data-testid="settings-button" title="Settings (Ctrl+,)" onClick={() => openSettings()}>
         <span aria-hidden="true">⚙</span> Settings
       </button>
-      <span className="status" title={info ? `KomaDirector ${info.version} · ${info.platform}` : undefined}>
-        <span className={`dot ${core.status?.state === "ready" && core.events === "open" ? "ok" : "warn"}`} />
-        core <span data-testid="core-state">{core.status?.state ?? "…"}</span>
-        {" · "}
-        <span data-testid="core-health">{core.health && !("error" in core.health) ? `api ${core.health.apiVersion}` : "…"}</span>
-        {" · events "}
-        <span data-testid="core-events">{core.events ?? "…"}</span>
-        <span className="muted" data-testid="app-info">
-          {info ? ` · ${info.version} · ${info.platform} · ${info.shell} shell` : ""}
+      {/* What comes and goes takes its room from the core status, so that the bar never needs another row for it. */}
+      <div className="topbar-end">
+        {update?.state === "available" || update?.state === "downloaded" ? (
+          <button type="button" onClick={() => openSettings("general")}>
+            {update.state === "available" ? "Update available" : "Update ready"}
+          </button>
+        ) : null}
+        {shellError ? <span className="error" role="alert" title={shellError}>{shellError}</span> : null}
+        {themeError && !settingsOpen ? (
+          <span className="error" role="alert" data-testid="theme-error" title={`Could not save theme: ${themeError}`}>Could not save theme: {themeError}</span>
+        ) : null}
+        <span className="status" title={`core ${coreState} · ${coreHealth} · events ${coreEvents}${appInfo}`}>
+          <span className={`dot ${core.status?.state === "ready" && core.events === "open" ? "ok" : "warn"}`} />
+          core <span data-testid="core-state">{coreState}</span>
+          {" · "}
+          <span data-testid="core-health">{coreHealth}</span>
+          {" · events "}
+          <span data-testid="core-events">{coreEvents}</span>
+          <span className="muted" data-testid="app-info">{appInfo}</span>
         </span>
-      </span>
+      </div>
       <dialog ref={settingsDialog} aria-labelledby="settings-title" data-testid="settings-dialog" onClose={() => setSettingsOpen(false)}
         onCancel={(event) => { if (installingUpdate) event.preventDefault(); }}>
         <SettingsDialogBody
