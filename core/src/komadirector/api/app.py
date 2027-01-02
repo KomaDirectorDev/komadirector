@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Mapping, Sequence
-from contextlib import asynccontextmanager
-from http import HTTPStatus
+import sys
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
+from http import HTTPMethod, HTTPStatus
+from types import CodeType
 from typing import Any
 from urllib.parse import parse_qsl
 
@@ -289,7 +291,14 @@ class _ProjectScopeHeaders:
 
 
 _CLIENT_GONE = (ClientDisconnect, WebSocketDisconnect)
-"""What a route gets when its client closes the connection while the route reads or sends."""
+"""What the framework raises in a route whose client closed the connection."""
+
+
+def _forwarding(*calls: Callable[..., object]) -> set[CodeType]:
+    """The code of middleware calls and of the functions in them that only pass a message on."""
+    inner = {"settled", "tracked", "heard"}
+    consts = [c for call in calls for c in (call.__code__, *call.__code__.co_consts)]
+    return {c for c in consts if isinstance(c, CodeType) and c.co_name in {"__call__", *inner}}
 
 
 def _route_name(scope: Scope) -> str:
@@ -297,14 +306,9 @@ def _route_name(scope: Scope) -> str:
     path = getattr(scope.get("route"), "path", None)
     if path is None:
         return "(no route)"
-    return f"{scope['method'] if scope['type'] == 'http' else 'WebSocket'} {path}"
-
-
-def _client_gone(exc: Exception) -> bool:
-    """Whether `exc`, or every member of it when it is a group, says only that the client went away."""
-    if isinstance(exc, ExceptionGroup):
-        return exc.split(_CLIENT_GONE)[1] is None
-    return isinstance(exc, _CLIENT_GONE)
+    if scope["type"] != "http":
+        return f"WebSocket {path}"
+    return f"{scope['method'] if scope['method'] in set(HTTPMethod) else '(other method)'} {path}"
 
 
 class _InternalErrors:
@@ -317,9 +321,12 @@ class _InternalErrors:
     The core's log gets one line, also for a WebSocket route and once the answer has begun: the route
     template, the type and the place in the core's own code. The exception is raised on, and the
     server logs it with its text and traceback. That is a library's record, written in diagnostic mode
-    only, so there is no second one here. Nothing is sent twice because the response has started.
+    only, so there is no second one here. Nothing is sent twice because the response has started. A
+    failure to make or write the line changes neither the answer nor what is raised.
 
-    A client that went away is no error: a debug line, and nothing is raised on.
+    An error that says only that the client went away gives a debug line, if the server reported that
+    too: as a disconnect message, or as the `OSError` of a send (ASGI). The server's own error is raised
+    on, which the server handles; the framework's ends here.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -329,22 +336,55 @@ class _InternalErrors:
         if scope["type"] not in ("http", "websocket"):
             await self.app(scope, receive, send)
             return
-        started = False
+        started = left = False
+        refused: OSError | None = None  # the server's answer to a send, with no other error before it
+
+        def only_left(error: BaseException | None) -> bool:
+            """Whether `error` and all it was raised over say only that the client went away."""
+            for _ in range(logs.MAX_FAILURE_ERRORS):  # a chain may be a loop
+                if error is None or error is refused:
+                    return left or error is not None
+                if type(error) not in _CLIENT_GONE:
+                    return False
+                error = error.__cause__ or error.__context__
+            return False
+
+        async def heard() -> Message:
+            nonlocal left
+            message = await receive()
+            left = left or message["type"] in ("http.disconnect", "websocket.disconnect")
+            return message
 
         async def tracked(message: Message) -> None:
-            nonlocal started
+            nonlocal started, refused
             if message["type"] == "http.response.start":
                 started = True
-            await send(message)
+            before = sys.exception()
+            try:
+                await send(message)
+            except OSError as e:
+                if before is None or only_left(before):
+                    refused = e
+                raise
 
         try:
-            await self.app(scope, receive, tracked)
+            await self.app(scope, heard, tracked)
         except Exception as exc:
-            if _client_gone(exc):
-                log.debug("the client went away: %s", _route_name(scope))
+            gone = False
+            try:
+                gone = only_left(exc)
+                text = _route_name(scope)
+                if not gone:
+                    text += f": {logs.describe_failure(exc, _PASSING)}"
+            except Exception:
+                text = "a request (its details could not be read)"
+            with suppress(Exception):
+                if gone:
+                    log.debug("the client went away: %s", text)
+                else:
+                    log.error("unexpected error in %s", text)
+            if gone and exc is not refused:
                 return
-            failure = logs.describe_failure(exc, _PASSING)
-            log.error("unexpected error in %s: %s", _route_name(scope), failure)
             if scope["type"] == "http" and not started:
                 response = _error_response(
                     "InternalServerError",
@@ -355,8 +395,8 @@ class _InternalErrors:
             raise
 
 
-_PASSING = (_ProjectScopeHeaders.__call__.__code__, _InternalErrors.__call__.__code__)
-"""The middlewares' calls of the rest of the app: in the traceback of every failed request."""
+_PASSING = _forwarding(_ProjectScopeHeaders.__call__, _InternalErrors.__call__)
+"""The middlewares' calls of the rest of the app and of the server: they say nothing about the place."""
 
 
 def _add_error_handlers(app: FastAPI) -> None:

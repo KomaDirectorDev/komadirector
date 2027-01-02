@@ -207,22 +207,33 @@ In code:
 
 ### Unexpected errors
 
-A request that ends with an exception no handler knows is answered 500 with `see the core log`. The core logs it once,
-at `error`, also for a WebSocket route and when the answer has already begun:
+An HTTP request that ends with an exception no handler knows is answered 500 with `see the core log`, unless its answer
+has already begun: then the answer breaks off. The core's innermost error middleware writes one line at `error` for each
+exception that reaches it, also for a WebSocket route and once the answer has begun. A failure in the outer layers (the
+host check, CORS) has no such line. The form of the line, with made-up places:
 
 ```
 unexpected error in GET /img/cut/{cut_id}: PermissionError at komadirector.images:210
 unexpected error in PUT /connections: RuntimeError at komadirector.settings:90 (from OSError at komadirector.fileio:41)
 ```
 
-- The route is its template (`(no route)` when none matched), never the path the client asked for.
-- The place is the module and line of the innermost frame in the core's own code, or `outside the core's own code`. The
-  cause follows in parentheses, the members of an exception group in brackets, at most 8 errors in all
+- The route is its template (`(no route)` when none matched), never the path the client asked for. A method that HTTP
+  does not define is written `(other method)`.
+- A type is named only if Python, the core or an installed package has it under that name; any other (made at run time,
+  or from a plugin's file) is written as its nearest base type that is.
+- The place is the module and line of the innermost frame in a file of the core, or `outside the core's own code`. The
+  cause follows in parentheses, the members of an exception group in brackets, at most 8 errors in all, then one `...`
   (`logs.describe_failure`).
+- If the line cannot be made, a fixed one is written (`unexpected error in a request (its details could not be read)`).
+  A failure of the logging changes neither the answer nor the exception.
 - The text and the traceback come from the server library, which logs the same exception when it ends the request
   (`Exception in ASGI application`). That is a library's record, so it is written in diagnostic mode only, and the core
   adds none of its own.
-- A client that went away while the route read or sent is no error: one `debug` line.
+- A client that went away is no error. If its disconnect ends the route as an exception, and the server reported it, there
+  is one `debug` line; a route that handles the disconnect itself, or an answer that the server drops, has none. An error
+  raised before the disconnect is still logged as one.
+- An operation that logs its own failure and passes the exception on keeps its lines beside this one. Save as does, with
+  two when the project cannot be opened again in its new folder.
 
 ## What to log
 
@@ -419,7 +430,8 @@ name (no folders, query or fragment) and line number; with diagnostic mode on it
     registered elsewhere stays), and a dying process plugin whose error text holds none of its credentials;
 - `core/tests/test_unexpected_errors.py`: a request that ends with an unknown error, on a real server in both modes: one
   line of the core with nothing private in it, the text once and in diagnostic mode only; causes, groups, dependencies,
-  threads, an answer that has begun, WebSocket routes, a client that went away.
+  threads, an answer that has begun, WebSocket routes, a client that went away (also during the handshake), names that
+  are not trusted, a logging that fails.
 - `core/tests/test_plugin_credentials.py`: a real process plugin's health, load failure,
   progress, result failure and raised error never carry a declared credential; close after a restart keeps the
   credentials while an older process's reader runs, and when another caller starts a process during close; Windows
