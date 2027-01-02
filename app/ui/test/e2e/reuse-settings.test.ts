@@ -16,6 +16,7 @@ from komadirector.plugins import EnvVarName, Health, Result, Role
 
 class KeySettings(BaseModel):
     api_key_env: EnvVarName = "MY_SERVICE_KEY"
+    more_key_envs: list[EnvVarName] = []
     steps: int = 20
 
 
@@ -74,13 +75,13 @@ for (const name of browserNames) {
 
     test("keeps the user's variable name and takes the other settings", async () => {
       const [a, b] = (await call(env.client.api.GET("/project"))).project.cuts;
-      const settings = { api_key_env: "SOMEONE_ELSES_CHOICE", steps: 33 };
+      const settings = { api_key_env: "SOMEONE_ELSES_CHOICE", more_key_envs: ["ANOTHER_CHOICE"], steps: 33 };
       await call(
         env.client.api.POST("/jobs", {
           body: { pluginId: ID, gap: [a!.id, b!.id], input: { cut_a: a!.src, cut_b: b!.src }, settings },
         }),
       );
-      assert.deepEqual(await savedRuns(1), [settings]); // the saved run names another variable
+      assert.deepEqual(await savedRuns(1), [settings]); // the saved run names other variables
 
       page = await openUi(browser, env);
       await page.getByTestId("fill-advanced-toggle").click();
@@ -95,7 +96,7 @@ for (const name of browserNames) {
       await page.getByTestId("reuse-run-settings").first().click();
       assert.equal(await key.inputValue(), "MY_OTHER_KEY");
       await page.getByTestId("generate-btn").click();
-      assert.deepEqual((await savedRuns(2))[1], { api_key_env: "MY_OTHER_KEY", steps: 33 });
+      assert.deepEqual((await savedRuns(2))[1], { api_key_env: "MY_OTHER_KEY", more_key_envs: [], steps: 33 });
     });
   });
 }

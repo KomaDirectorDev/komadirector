@@ -77,6 +77,7 @@ from .contract import (
 from .describe import (
     PluginFacts,
     default_settings,
+    env_var_settings,
     schema_names_secret,
     schema_requires_external,
     settings_schema,
@@ -84,6 +85,7 @@ from .describe import (
     validate_settings,
     warn_unknown_schema_extensions,
 )
+from .key_names import KeyNameStore, chosen_key_names, shown_key_names
 from .registry import (
     ENTRY_POINT_GROUP,
     PROJECT_ENTRY_POINT_GROUP,
@@ -197,6 +199,7 @@ __all__ = [
     "IntentStep",
     "Job",
     "JobInput",
+    "KeyNameStore",
     "KeyTiming",
     "LoadProblem",
     "ModelLicence",
@@ -251,9 +254,11 @@ __all__ = [
     "WorkflowValidationResult",
     "WorkflowWriteResult",
     "check_plugin",
+    "chosen_key_names",
     "close_entries",
     "default_settings",
     "discover",
+    "env_var_settings",
     "is_workflow_editable",
     "load_render_timeline",
     "model_licence",
@@ -267,6 +272,7 @@ __all__ = [
     "schema_problem",
     "schema_requires_external",
     "settings_schema",
+    "shown_key_names",
     "supports_conditional_write",
     "unknown_schema_extensions",
     "validate_settings",

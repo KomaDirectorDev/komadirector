@@ -50,7 +50,7 @@ export function SettingsForm({
 
   return (
     <div className="settings-form" data-testid="settings-form">
-      {normalized.envVarFields.length > 0 ? (
+      {normalized.envVarSettings.length > 0 ? (
         <p className="settings-hint" data-testid="env-var-hint">
           Enter environment variable names only — never paste API keys or secrets.
         </p>

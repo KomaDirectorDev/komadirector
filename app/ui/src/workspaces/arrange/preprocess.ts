@@ -70,6 +70,15 @@ export function updateStepSettings(
   }));
 }
 
+/** The steps with the one at `index` saved by the user: its key variable names may be used on this computer. */
+export function saveStepSettings(
+  steps: readonly PreprocessStep[],
+  index: number,
+  settings: Record<string, unknown>,
+): PreprocessStepInput[] {
+  return updateStepSettings(steps, index, settings).map((step, i) => (i === index ? { ...step, settingsSaved: true } : step));
+}
+
 /** Preprocess jobs belonging to `cutId` via the core's `preprocess <cutId> (i/n)` tag. */
 export function cutPreprocessJobs<J extends Pick<Job, "role" | "tag">>(jobs: readonly J[], cutId: string): J[] {
   const prefix = `preprocess ${cutId} `;

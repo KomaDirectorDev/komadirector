@@ -48,6 +48,7 @@ from .route_support import (
     project_changed,
     project_view,
     require_confirmed,
+    require_saved_key_names,
 )
 from .state import (
     CoreState,
@@ -269,6 +270,18 @@ def create_router(state: CoreState) -> APIRouter:
         project_changed(state, "cuts.duplicate", opening=op.opening)
         return CutsResult(cuts=new, project=view)
 
+    def save_key_names(plugin_id: str, settings: dict[str, Any]) -> None:
+        """Remember the key variables the user saw in settings they saved; none in invalid settings."""
+        entry = state.plugins.get_entry(plugin_id)
+        if entry is None:
+            return
+        try:
+            parsed = pl.validate_settings(entry.plugin, settings)
+        except ValidationError:
+            return
+        names = pl.chosen_key_names(entry.plugin, parsed)
+        state.key_names.save(plugin_id, pl.shown_key_names(entry.plugin, names, settings))
+
     @router.put("/cuts/{cut_id}/preprocess", dependencies=[Auth], tags=["cuts"])
     @state.operation("cuts.set_cut_preprocess")
     def set_cut_preprocess(cut_id: str, body: PreprocessStepsRequest) -> ProjectView:
@@ -282,6 +295,10 @@ def create_router(state: CoreState) -> APIRouter:
             for s in body.steps
         ]
         with state.project() as op:
+            preprocess_ops.check_steps(op, cut_id, specs)
+            for s in body.steps:
+                if s.settings_saved:
+                    save_key_names(s.plugin_id, s.settings)  # first: if it fails, nothing was changed
             preprocess_ops.set_steps(op, cut_id, specs)
             view = project_view(op)
         project_changed(state, "cuts.preprocess", opening=op.opening)
@@ -299,13 +316,15 @@ def create_router(state: CoreState) -> APIRouter:
             if cut is None:
                 raise cut_ops.CutError(f"unknown cut {cut_id!r}")
             enabled_steps = [s for s in cut.preprocess if s.enabled]
+            # Named by its place in the panel, which also lists the steps that are off.
+            labels = [f"step {i} ({s.plugin_id})" for i, s in enumerate(cut.preprocess, 1) if s.enabled]
             if not enabled_steps:
                 preprocess_ops.clear_derived(op, cut_id)
                 view = project_view(op)
                 project_changed(state, "cuts.preprocess", opening=op.opening)
                 return PreprocessRunResult(project=view, jobs=[])
             validated: list[tuple[pl.Plugin, dict[str, Any], BaseModel]] = []
-            for step in enabled_steps:
+            for step, label in zip(enabled_steps, labels, strict=True):
                 entry = state.plugins.get_entry(step.plugin_id)
                 if entry is None:
                     raise PluginNotFoundError(f"no plugin {step.plugin_id!r}")
@@ -317,6 +336,7 @@ def create_router(state: CoreState) -> APIRouter:
                     parsed_settings = pl.validate_settings(plugin, step.settings)
                 except ValidationError as e:
                     raise JobError(f"invalid settings for {step.plugin_id}: {e}") from None
+                require_saved_key_names(state, plugin, parsed_settings, step.settings, label)
                 validated.append((plugin, dict(step.settings), parsed_settings))
             # Later steps and their completions belong to this opening only: a reopen of the same folder
             # is a new opening, and must not receive them.
@@ -349,6 +369,9 @@ def create_router(state: CoreState) -> APIRouter:
                         settings_model = pl.validate_settings(live_plugin, settings_values)
                     except ValidationError as e:
                         raise JobError(f"invalid settings for {step.plugin_id}: {e}") from None
+                    require_saved_key_names(
+                        state, live_plugin, settings_model, settings_values, labels[step_idx]
+                    )
                     inp = pl.PreprocessInput(image=cur.resolve(input_rel))
                     runs = state.runs()
                     key = runs.cache_key(live_plugin, inp, settings_model, seed)
