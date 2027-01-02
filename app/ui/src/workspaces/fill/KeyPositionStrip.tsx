@@ -1,12 +1,13 @@
-import { type FormEvent, type KeyboardEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, type PointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import { type ProjectView, useGapActions, useProject, useShownOpening } from "../../core/queries.ts";
+import { type ProjectView, useGapActions, useProject } from "../../core/queries.ts";
 import { applyTracker, useProjectDraft } from "../../state/projectDrafts.ts";
 import { reportDropped, useDroppedWithGap } from "./useDroppedWithGap.ts";
 import {
-  type KeyMove, type TypedOffsets, goneKeyOffsets, keepOffset, liveOffsets, offsetsAfterFailedMove, offsetsAfterMove, offsetsLabel, takeSavedOffset, typeOffset, unappliedOffsets,
+  type KeyMove, type TypedOffsets, goneKeyOffsets, keepOffset, liveOffsets, offsetConflictShown, offsetsAfterFailedMove, offsetsAfterMove, offsetsLabel, takeSavedOffset, typeOffset, unappliedOffsets,
 } from "./keyOffsets.ts";
 import { type GapPair, activeGapList, clampKeyTime, gapEnds, gapPositions, keyMoveRange, movedKeyFrames } from "./model.ts";
+import { wroteNothing } from "./promptFields.ts";
 
 interface Drag {
   keyId: string;
@@ -16,19 +17,34 @@ interface Drag {
   framesPerPixel: number;
 }
 
+/** Pending key moves by project opening, so switching away and back during a Move keeps the target position. */
+const pendingMoves = new Map<string, KeyMove>();
+const pendingMoveListeners = new Set<() => void>();
+const notifyPendingMoves = () => {
+  for (const listener of pendingMoveListeners) listener();
+};
+const subscribePendingMoves = (listener: () => void) => {
+  pendingMoveListeners.add(listener);
+  return () => {
+    pendingMoveListeners.delete(listener);
+  };
+};
+
 /**
  * The gap and its key positions in the newest project the UI holds. The workspace is drawn with a saved change only a
  * timer later than the answer arrives, but the end of a move is drawn at once (`flushSync` in `move`): with the
- * workspace's project, the markers went back to their old positions until that timer. A gap that is gone, or
- * another opening, is left to the workspace, which then takes this strip away.
+ * workspace's project, the markers went back to their old positions until that timer. A gap that is gone in the newest
+ * project of the same opening is marked `gapGone` so the strip does not briefly flash the old key positions before the
+ * workspace unmounts it.
  */
 function useLatestGap(drawnPair: GapPair, drawnProject: ProjectView) {
   const saved = useProject().data;
   return useMemo(() => {
     const latest = saved?.opening === drawnProject.opening ? saved : drawnProject;
     const found = activeGapList(latest).find((gap) => gap.key === drawnPair.key);
+    const gapGone = saved?.opening === drawnProject.opening && !found;
     const [pair, view] = found ? [found, latest] : [drawnPair, drawnProject];
-    return { pair, positions: gapPositions(view.project, pair), revision: view.revision };
+    return { pair, positions: gapPositions(view.project, pair), revision: view.revision, gapGone };
   }, [saved, drawnPair, drawnProject]);
 }
 
@@ -43,14 +59,15 @@ const droppedOffset = (gap: string, id: string, text: string, reason?: "gap" | "
  * with the key, because their offsets are relative to it. The core checks the move again and its
  * refusal is shown here. What is typed for one key stays while others are typed or moved, until its own
  * Move (keyOffsets.ts). When its key is moved by something else meanwhile, a line asks which of the two offsets
- * to keep, and Move is off for that key until then. `drawnPair` is the gap as the workspace drew it from
- * `drawnProject`; the strip itself shows the newest project it can (`useLatestGap`).
+ * to keep, and Move, drag and nudge are off for that key until then. `drawnPair` is the gap as the workspace drew it
+ * from `drawnProject`; the strip itself shows the newest project it can (`useLatestGap`) and sends `drawnProject.opening`.
  */
 export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { pair: GapPair; project: ProjectView }) {
-  const { pair, positions, revision } = useLatestGap(drawnPair, drawnProject);
+  const { pair, positions, revision, gapGone } = useLatestGap(drawnPair, drawnProject);
   const { setKeyTime } = useGapActions();
-  // Changes name the opening rendered when the user acts.
-  const opening = useShownOpening();
+  // Send the opening of `drawnProject` (not `useShownOpening()`), so an interaction right after a switch before re-render
+  // never sends a key from the previous project to the new opening.
+  const { opening } = drawnProject;
   const trackRef = useRef<HTMLDivElement>(null);
   const [selectedByGap, setSelectedByGap] = useState<Record<string, string>>({});
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -58,6 +75,7 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
   const [typed, setTyped] = useState<TypedOffsets>({});
   /** The move the core has not answered; only one at a time. */
   const [moving, setMoving] = useState<KeyMove | null>(null);
+  const pendingMove = useSyncExternalStore(subscribePendingMoves, () => pendingMoves.get(opening) ?? null);
 
   const [applies] = useState(applyTracker);
 
@@ -69,14 +87,19 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
     console.info(`fill: saved keys changed under typed offsets; ${Object.keys(typed).length - Object.keys(offsets).length} left out, ${asked} wait for the user's choice`);
     setTyped(offsets);
   }
-  // A typed offset whose key went away while the gap stayed is named once with its text.
+  // A typed offset whose key went away while the gap stayed is named once with its text (held while its Move is in flight).
   const committedTyped = useRef<TypedOffsets>({});
   useEffect(() => {
-    const gone = goneKeyOffsets(committedTyped.current, keys).map(({ id, text }) => droppedOffset(pair.key, id, text, "key"));
+    if (gapGone) return;
+    const gone = goneKeyOffsets(committedTyped.current, keys, moving).map(({ id, text }) => droppedOffset(pair.key, id, text, "key"));
     committedTyped.current = typed;
     reportDropped(gone);
-  }, [typed, keys, pair.key]);
-  const unapplied = unappliedOffsets(offsets, moving);
+  }, [typed, keys, pair.key, moving, gapGone]);
+  const offsetsRef = useRef<TypedOffsets>(offsets);
+  useLayoutEffect(() => {
+    offsetsRef.current = offsets;
+  });
+  const unapplied = unappliedOffsets(offsets, moving, keys);
   useProjectDraft(unapplied.length > 0, {
     label: offsetsLabel(unapplied), content: unapplied.flatMap((id) => [id, offsets[id]?.text]), about: gapEnds(pair.key), gapOnly: true, applying: applies.pending,
   });
@@ -85,34 +108,47 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
     const text = offsets[id]?.text;
     return text === undefined || (moving?.keyId === id && text === String(moving.to)) ? [] : [droppedOffset(pair.key, id, text)];
   }));
-  if (keys.length === 0) return null;
+  if (gapGone || keys.length === 0) return null;
   const selected = keys.find((key) => key.id === selectedByGap[pair.key]) ?? keys[0]!;
   const range = keyMoveRange(pair, positions, selected.id);
-  const pendingMove = setKeyTime.isPending ? setKeyTime.variables : undefined;
-  const shown = draft ?? (pendingMove ? { keyId: pendingMove.keyId, timeFrames: pendingMove.timeFrames } : null);
+  const moveInFlight = setKeyTime.isPending || pendingMove !== null;
+  const shown = draft ?? (pendingMove ? { keyId: pendingMove.keyId, timeFrames: pendingMove.to } : null);
   const shownRange = shown ? keyMoveRange(pair, positions, shown.keyId) : undefined;
   const frames = shown && shownRange ? movedKeyFrames(positions, shownRange, shown.timeFrames) : undefined;
   const frameOf = (id: string, fallback: number) => frames?.get(id) ?? fallback;
 
   const select = (keyId: string) => setSelectedByGap((prev) => ({ ...prev, [pair.key]: keyId }));
-  const move = (keyId: string, timeFrames: number) => {
+  const move = (keyId: string, timeFrames: number, applyTyped: boolean) => {
     const from = keys.find((key) => key.id === keyId)?.timeFrames;
     if (from === undefined || from === timeFrames) return;
     const sending: KeyMove = { keyId, from, to: timeFrames };
-    const sent = offsets[keyId];
+    const sent = applyTyped ? offsets[keyId] : undefined;
+    pendingMoves.set(opening, sending);
+    notifyPendingMoves();
     setMoving(sending);
+    const clearPending = () => {
+      if (pendingMoves.get(opening) === sending) {
+        pendingMoves.delete(opening);
+        notifyPendingMoves();
+      }
+    };
     const send = async () => {
       try {
         const answer = await setKeyTime.mutateAsync({ opening, keyId, timeFrames });
         // Drawn at once: leaving looks for drafts as soon as this resolves. Only this key's offset is applied; one typed
-        // since, and those of the other keys, stay.
+        // since, and those of the other keys, stay. Update `committedTyped` too so an answer missing the moved key
+        // does not report the applied offset as dropped.
+        committedTyped.current = offsetsAfterMove(committedTyped.current, sending, sent, answer.revision);
         flushSync(() => {
+          clearPending();
           setTyped((now) => offsetsAfterMove(now, sending, sent, answer.revision));
           setMoving(null);
         });
       } catch (error) {
+        const refused = wroteNothing(error);
         flushSync(() => {
-          setTyped((now) => offsetsAfterFailedMove(now, sending));
+          clearPending();
+          setTyped((now) => offsetsAfterFailedMove(now, sending, refused));
           setMoving(null);
         });
         throw error;
@@ -121,7 +157,8 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
     // Refused: `setKeyTime.error` says why below, and what was typed stays in its field.
     applies.track(send()).catch(() => {
       console.info("fill: a key was not moved; what was typed for it stays");
-      if (sent) reportDroppedWithGap([droppedOffset(pair.key, keyId, sent.text)]); // unless its gap went away meanwhile
+      // Only report if `sent` was still the active offset (skipped by unmount while Move was in flight).
+      if (sent && offsetsRef.current[keyId] === sent) reportDroppedWithGap([droppedOffset(pair.key, keyId, sent.text)]);
     });
   };
 
@@ -129,7 +166,7 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
     select(keyId);
     const keyRange = keyMoveRange(pair, positions, keyId);
     const width = trackRef.current?.getBoundingClientRect().width ?? 0;
-    if (!keyRange || span === undefined || width <= 0 || setKeyTime.isPending) return;
+    if (!keyRange || span === undefined || width <= 0 || moveInFlight || offsets[keyId]?.savedChanged) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     setDrag({ keyId, pointerId: event.pointerId, startX: event.clientX, startTime: keyRange.timeFrames, framesPerPixel: span / width });
@@ -144,13 +181,13 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
   };
   const endDrag = (event: PointerEvent<HTMLDivElement>, commit: boolean) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
-    if (commit && draft) move(draft.keyId, draft.timeFrames);
+    if (commit && draft) move(draft.keyId, draft.timeFrames, false);
     setDrag(null);
     setDraft(null);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>, keyId: string) => {
     const keyRange = keyMoveRange(pair, positions, keyId);
-    if (!keyRange || setKeyTime.isPending) return;
+    if (!keyRange || moveInFlight || offsets[keyId]?.savedChanged) return;
     const steps: Record<string, number> = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -10, PageUp: 10 };
     let wanted: number | undefined;
     if (event.key in steps) wanted = keyRange.timeFrames + steps[event.key]!;
@@ -158,7 +195,7 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
     else if (event.key === "End" && keyRange.max !== undefined) wanted = keyRange.max;
     if (wanted === undefined) return;
     event.preventDefault();
-    move(keyId, clampKeyTime(keyRange, wanted));
+    move(keyId, clampKeyTime(keyRange, wanted), false);
   };
 
   /** The two answers when the saved offset of `key` changed under what is typed for it. Keeping it moves nothing yet. */
@@ -175,7 +212,7 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
     fieldValue === clampKeyTime(range, fieldValue);
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (fieldValid && !savedChanged && !setKeyTime.isPending) move(selected.id, fieldValue);
+    if (fieldValid && !savedChanged && !moveInFlight) move(selected.id, fieldValue, true);
   };
   const noRoom = range !== undefined && range.max !== undefined && range.max < range.min;
 
@@ -206,20 +243,20 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
               : "no room to move"}
           </span>
           <button type="submit" className="mini" data-testid="key-offset-apply"
-            disabled={!fieldValid || savedChanged || noRoom || setKeyTime.isPending || fieldValue === selected.timeFrames}>
+            disabled={!fieldValid || savedChanged || noRoom || moveInFlight || fieldValue === selected.timeFrames}>
             Move
           </button>
         </form>
       </div>
-      {keys.filter((key) => offsets[key.id]?.savedChanged).map((key) => (
+      {keys.filter((key) => offsetConflictShown(offsets[key.id], key.timeFrames)).map((key) => (
         <div key={key.id} className="banner row" role="status" data-testid="saved-offset-changed" data-key={key.id}>
           <span>
             The saved offset of key {key.id} changed while you were editing (now {key.timeFrames}). Yours ({offsets[key.id]?.text || "empty"}) is kept and not applied.
           </span>
-          <button type="button" disabled={setKeyTime.isPending} onClick={() => choose(key, true)}>
+          <button type="button" disabled={moveInFlight} onClick={() => choose(key, true)}>
             Keep mine
           </button>
-          <button type="button" disabled={setKeyTime.isPending} onClick={() => choose(key, false)}>
+          <button type="button" disabled={moveInFlight} onClick={() => choose(key, false)}>
             Take the saved one
           </button>
         </div>

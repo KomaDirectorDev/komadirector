@@ -212,10 +212,21 @@ export function FillInspector({
   });
   // Suggested steps are kept per gap like the intent, so only leaving Fill or the project stops for them.
   const suggestions = useStepSuggestions();
-  const { all: allSuggestions, discard: discardSuggestions } = suggestions;
+  const { all: allSuggestions, discard: discardSuggestions, reconcile: reconcileSuggestions } = suggestions;
+  const descriptionOf = (gap: GapPair) => (intentDrafts[gap.key] ?? readIntent(gap.gap)).description;
+  // Clear stale `editedWhileAsked` flags once a gap's description matches its suggestions again.
+  useEffect(() => {
+    reconcileSuggestions((key) => {
+      const gap = allGaps.find((candidate) => candidate.key === key);
+      return gap ? (intentDrafts[gap.key] ?? readIntent(gap.gap)).description : undefined;
+    });
+  }, [allSuggestions, reconcileSuggestions, allGaps, intentDrafts]);
+  // Previous gap records so `goneSuggestions` still sees the description of a gap whose cut was deleted.
+  const lastGapRecords = useRef(project.gaps);
   // Suggested steps whose gap is gone have nothing to be added to: the user is told and gets their text to copy.
   useEffect(() => {
-    const { keys, inputs } = goneSuggestions(allSuggestions, intentDrafts, { gaps: allGaps, records: project.gaps });
+    const { keys, inputs } = goneSuggestions(allSuggestions, intentDrafts, { gaps: allGaps, records: project.gaps }, lastGapRecords.current);
+    lastGapRecords.current = project.gaps;
     if (keys.length === 0) return;
     reportDropped(inputs);
     for (const key of keys) {
@@ -239,7 +250,7 @@ export function FillInspector({
         const gap = gaps.find((candidate) => candidate.key === key);
         return [key, shownIntent(savedNow, unsavedFields(gap ? liveIntent(edit, savedNow, gapPositions(drawn, gap)) : edit))];
       }));
-      reportDropped([...goneIntents(drafts, now, saving).inputs, ...goneSuggestions(suggested, drafts, now).inputs]);
+      reportDropped([...goneIntents(drafts, now, saving).inputs, ...goneSuggestions(suggested, drafts, now, drawn.gaps).inputs]);
     };
     const requests = new Map(intentRequests.current);
     report(edits, steps, (key) => requests.has(key));
@@ -251,7 +262,6 @@ export function FillInspector({
       done.then(over, over);
     }
   }, [opening, projectNow]);
-  const descriptionOf = (gap: GapPair) => (intentDrafts[gap.key] ?? readIntent(gap.gap)).description;
   usePluginWork(allGaps.flatMap((gap) => (suggestionsFor(suggestions.all, gap.key, descriptionOf(gap))?.suggesting ? gapEnds(gap.key) : [])), true);
   const stepsOf = (gap: GapPair) => suggestionsFor(suggestions.all, gap.key, descriptionOf(gap))?.items ?? [];
   const notAdded = allGaps.flatMap(stepsOf);

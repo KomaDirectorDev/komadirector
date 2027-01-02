@@ -77,18 +77,24 @@ export const gonePrompts = (drafts: Readonly<Record<string, FieldDraft<string>>>
     };
   }), now, saving);
 
-/** The suggested intent steps, by gap key, whose gap is gone. Hidden unedited steps are cleaned up without a line. */
+/**
+ * The suggested intent steps, by gap key, whose gap is gone. Hidden unedited steps are cleaned up without a line.
+ * When another client deletes a cut, the gap's record is removed from `records` too; `previousRecords` keeps the
+ * description it had right before the deletion so unedited suggestions that were visible are still named.
+ */
 export function goneSuggestions(
   all: SuggestionsByGap,
   drafts: Readonly<Record<string, IntentDraft>>,
   { gaps, records }: GapsNow,
+  previousRecords: readonly Gap[] = [],
 ): GoneDrafts {
   const keys: string[] = [];
   const inputs: DroppedInput[] = [];
   for (const key of Object.keys(all)) {
     if (gaps.some((gap) => gap.key === key)) continue;
     keys.push(key);
-    const description = (drafts[key] ?? readIntent(gapRecord(records, key))).description;
+    const record = gapRecord(records, key) ?? gapRecord(previousRecords, key);
+    const description = (drafts[key] ?? readIntent(record)).description;
     const visible = suggestionsFor(all, key, description);
     for (const item of visible?.items ?? []) {
       inputs.push({ gap: key, what: "a suggested step", text: item.text });

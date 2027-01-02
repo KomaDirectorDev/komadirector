@@ -40,33 +40,52 @@ const isOfMove = (keyId: string, typed: TypedOffset, move: KeyMove | null): move
 /** Whether `text` is the number `frames`. */
 const says = (text: string, frames: number): boolean => text.trim() !== "" && Number(text) === frames;
 
+/**
+ * Whether the conflict banner for `offset` should be shown over `saved`: `saved` differs from what the user typed over
+ * (`savedChanged`), and the field does not currently say `saved`. Reaching equality by typing only hides the banner;
+ * `savedChanged` stays until the user chooses or `saved` returns to `on`.
+ */
+export function offsetConflictShown(offset: TypedOffset | undefined, saved: number): boolean {
+  return offset?.savedChanged === true && !says(offset.text, saved);
+}
+
 /** `offset` now that the project holds `saved` for its key: itself, marked for the user's choice, or null when there is nothing to choose. */
 function overSaved(offset: TypedOffset, saved: number): TypedOffset | null {
+  if (offset.sent === saved) {
+    // The user's own Move whose answer was lost landed: advance `on` without asking.
+    if (says(offset.text, saved)) return null;
+    return { text: offset.text, on: saved };
+  }
   if (saved === offset.on) {
     // The saved one is back to what it was typed over: there is nothing to choose any more.
-    return offset.savedChanged ? { text: offset.text, on: offset.on } : offset;
+    return offset.savedChanged
+      ? { text: offset.text, on: offset.on, ...(offset.sent !== undefined && { sent: offset.sent }) }
+      : offset;
   }
-  if (says(offset.text, saved)) return null; // the project holds what was typed
   if (offset.savedChanged) return offset;
-  // Typed back to what it was: no edit, unless it was typed over what the user's own Move saved. Not asked of one marked
-  // before, which can pass that number while it is typed on.
-  if (offset.text === String(offset.on) && offset.sent !== saved) return null;
+  // Typed back to what it was: no edit (a lost Move that landed is handled above).
+  if (offset.text === String(offset.on)) return null;
   return { text: offset.text, on: offset.on, savedChanged: true };
 }
 
 /**
  * The typed offsets over what the project (`keys`, in version `revision`) holds; `typed` itself when nothing changes.
- * One whose key is gone, or that the project holds by now, is left out; one whose key was moved is marked
- * `savedChanged`. The offset a `move` is under way for waits for its answer: the core's event can show what it saves
- * before that.
+ * One whose key is gone, or whose lost Move landed with no further typing, is left out; one whose key was moved
+ * elsewhere is marked `savedChanged` (also when the typed text temporarily equals `saved`, so typing through `saved`
+ * never dismisses the choice or lets a later change overwrite it). The offset a `move` is under way for waits for its
+ * answer, even if the key disappears meanwhile.
  */
 export function liveOffsets(typed: TypedOffsets, keys: readonly SavedKey[], revision: number, move: KeyMove | null): TypedOffsets {
   const live: Record<string, TypedOffset> = {};
   for (const [id, offset] of Object.entries(typed)) {
+    if (isOfMove(id, offset, move)) {
+      live[id] = offset;
+      continue;
+    }
     const saved = keys.find((key) => key.id === id)?.timeFrames;
     if (saved === undefined) continue; // the key is gone
     const notShownYet = offset.since !== undefined && revision < offset.since;
-    const now = notShownYet || isOfMove(id, offset, move) ? offset : overSaved(offset, saved);
+    const now = notShownYet ? offset : overSaved(offset, saved);
     if (now) live[id] = now;
   }
   const same = Object.entries(typed).every(([id, offset]) => live[id] === offset);
@@ -100,24 +119,36 @@ export function offsetsAfterMove(typed: TypedOffsets, move: KeyMove, sent: Typed
   return { ...typed, [move.keyId]: { text: now.text, on: move.to, since: revision } };
 }
 
-/** The typed offsets once `move` ended in an error. What is typed for its key stays, also if the project turns out to hold the move. */
-export function offsetsAfterFailedMove(typed: TypedOffsets, move: KeyMove): TypedOffsets {
+/**
+ * The typed offsets once `move` ended in an error. After a refusal (`refused: true`, 4xx) the core wrote nothing for
+ * certain, so `sent` is not recorded. Otherwise the core can have saved `move.to`, so `sent` is recorded.
+ */
+export function offsetsAfterFailedMove(typed: TypedOffsets, move: KeyMove, refused = false): TypedOffsets {
+  if (refused) return typed;
   const now = typed[move.keyId];
   return now && isOfMove(move.keyId, now, move) ? { ...typed, [move.keyId]: { ...now, sent: move.to } } : typed;
 }
 
-/** The keys whose typed offset would be lost now: it differs from the saved one, or its Move or the user's choice is still open. */
-export function unappliedOffsets(typed: TypedOffsets, move: KeyMove | null): string[] {
+/**
+ * The keys whose typed offset would be lost now: it differs from the saved offset, or its Move is still open.
+ * One whose text equals the current saved offset is not unapplied, even while `savedChanged` stays recorded.
+ */
+export function unappliedOffsets(typed: TypedOffsets, move: KeyMove | null, keys?: readonly SavedKey[]): string[] {
   return Object.entries(typed)
-    .filter(([id, offset]) => isOfMove(id, offset, move) || offset.savedChanged || offset.text !== String(offset.on))
+    .filter(([id, offset]) => {
+      if (isOfMove(id, offset, move)) return true;
+      const saved = keys?.find((key) => key.id === id)?.timeFrames;
+      if (saved !== undefined && says(offset.text, saved)) return false;
+      return offset.savedChanged === true || offset.text !== String(offset.on);
+    })
     .map(([id]) => id);
 }
 
-/** The unapplied typed offsets whose key is no longer in `keys`. One typed back to its saved value is not named. */
-export function goneKeyOffsets(typed: TypedOffsets, keys: readonly SavedKey[]): { id: string; text: string }[] {
+/** The unapplied typed offsets whose key is no longer in `keys`. One whose Move is still in flight or typed back is not named. */
+export function goneKeyOffsets(typed: TypedOffsets, keys: readonly SavedKey[], move: KeyMove | null = null): { id: string; text: string }[] {
   const present = new Set(keys.map((key) => key.id));
   return Object.entries(typed)
-    .filter(([id, offset]) => !present.has(id) && (offset.savedChanged === true || offset.text !== String(offset.on)))
+    .filter(([id, offset]) => !present.has(id) && !isOfMove(id, offset, move) && (offset.savedChanged === true || offset.text !== String(offset.on)))
     .map(([id, offset]) => ({ id, text: offset.text }));
 }
 

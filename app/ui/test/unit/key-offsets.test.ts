@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  type KeyMove, type TypedOffsets, goneKeyOffsets, keepOffset, liveOffsets, offsetsAfterFailedMove, offsetsAfterMove, offsetsLabel, takeSavedOffset, typeOffset, unappliedOffsets,
+  type KeyMove, type TypedOffsets, goneKeyOffsets, keepOffset, liveOffsets, offsetConflictShown, offsetsAfterFailedMove, offsetsAfterMove, offsetsLabel, takeSavedOffset, typeOffset, unappliedOffsets,
 } from "../../src/workspaces/fill/keyOffsets.ts";
 
 const saved = (offsets: Record<string, number>) => Object.entries(offsets).map(([id, timeFrames]) => ({ id, timeFrames }));
@@ -35,7 +35,9 @@ test("an offset typed on after Move stays on the version of that Move only", () 
   assert.equal(liveOffsets(after, saved({ k1: 3 }), 6, null), after, "the page does not show the answer yet");
   assert.equal(liveOffsets(after, saved({ k1: 5 }), 7, null), after);
   assert.deepEqual(liveOffsets(after, saved({ k1: 4 }), 8, null), { k1: { text: "3", on: 5, savedChanged: true } }, "moved again elsewhere");
-  assert.deepEqual(liveOffsets(after, saved({ k1: 3 }), 8, null), {}, "moved elsewhere to what was typed");
+  const movedToTyped = liveOffsets(after, saved({ k1: 3 }), 8, null);
+  assert.equal(offsetConflictShown(movedToTyped.k1, 3), false, "moved elsewhere to what was typed: banner hidden");
+  assert.deepEqual(unappliedOffsets(movedToTyped, null, saved({ k1: 3 })), [], "nothing unapplied while equal to saved");
 });
 
 test("an offset stays and waits for the user's choice once its key was moved by something else", () => {
@@ -56,13 +58,18 @@ test("an offset stays and waits for the user's choice once its key was moved by 
   assert.deepEqual(takeSavedOffset(asked, "k1"), { k2: typed.k2 });
 });
 
-test("there is nothing to choose when the saved offset is what was typed, what it was before, or nothing was changed", () => {
+test("the conflict banner hides when the saved offset is what was typed, and clears when it returns or nothing was changed", () => {
   const typed = type({}, "k1", 3, "5");
-  assert.deepEqual(liveOffsets(typed, saved({ k1: 5 }), 2, null), {}, "saved elsewhere as typed");
+  const sameAsTyped = liveOffsets(typed, saved({ k1: 5 }), 2, null);
+  assert.equal(sameAsTyped.k1?.savedChanged, true, "savedChanged stays recorded until the user chooses");
+  assert.equal(offsetConflictShown(sameAsTyped.k1, 5), false, "banner hidden while equal to saved");
+  assert.deepEqual(unappliedOffsets(sameAsTyped, null, saved({ k1: 5 })), [], "nothing unapplied while equal to saved");
   assert.deepEqual(liveOffsets(type({}, "k1", 3, "3"), saved({ k1: 6 }), 2, null), {}, "typed back before");
   assert.deepEqual(liveOffsets(typed, saved({ k2: 3 }), 2, null), {}, "the key is gone");
   const asked = liveOffsets(typed, saved({ k1: 6 }), 2, null);
-  assert.deepEqual(liveOffsets(asked, saved({ k1: 5 }), 3, null), {});
+  const nowFive = liveOffsets(asked, saved({ k1: 5 }), 3, null);
+  assert.equal(offsetConflictShown(nowFive.k1, 5), false);
+  assert.deepEqual(unappliedOffsets(nowFive, null, saved({ k1: 5 })), []);
   assert.deepEqual(liveOffsets(asked, saved({ k1: 3 }), 3, null), typed, "back where it was: Move works as before");
 });
 
@@ -126,4 +133,43 @@ test("what is typed during a Move that was saved but whose answer was lost stays
   assert.deepEqual(unappliedOffsets(refused, null), [], "refused: typed back is no edit");
   assert.deepEqual(liveOffsets(refused, saved({ k1: 6 }), 2, null), {}, "nor once something else moves the key");
   assert.deepEqual(offsetsAfterFailedMove({}, move), {});
+});
+
+test("typing through the new saved value keeps savedChanged and does not overwrite mid-typing", () => {
+  // Point 1: typed 5, saved becomes 6, retyping 64 passes through 6 without dismissing savedChanged.
+  const asked = liveOffsets(type({}, "k1", 3, "5"), saved({ k1: 6 }), 2, null);
+  const atSix = liveOffsets(type(asked, "k1", 6, "6"), saved({ k1: 6 }), 2, null);
+  assert.equal(atSix.k1?.savedChanged, true, "passing through 6 keeps savedChanged");
+  const atSixtyFour = liveOffsets(type(atSix, "k1", 6, "64"), saved({ k1: 6 }), 2, null);
+  assert.equal(atSixtyFour.k1?.savedChanged, true, "64 still waits for the user's choice");
+
+  // Point 2: saved becomes 6 while 6 of 64 is in the field, then changes to 7 or user finishes 64.
+  const typingSix = type({}, "k1", 3, "6");
+  const savedSix = liveOffsets(typingSix, saved({ k1: 6 }), 2, null);
+  assert.equal(savedSix.k1?.savedChanged, true);
+  assert.equal(liveOffsets(savedSix, saved({ k1: 7 }), 3, null).k1?.text, "6", "6 is kept when saved changes to 7");
+  assert.equal(liveOffsets(type(savedSix, "k1", 6, "64"), saved({ k1: 6 }), 2, null).k1?.savedChanged, true);
+});
+
+test("a lost Move with continued typing advances on without a conflict question", () => {
+  const sent = type({}, "k1", 3, "5");
+  const on = type(sent, "k1", 3, "7");
+  const eventFirst = liveOffsets(offsetsAfterFailedMove(liveOffsets(on, saved({ k1: 5 }), 2, move), move), saved({ k1: 5 }), 2, null);
+  const errorFirst = liveOffsets(liveOffsets(offsetsAfterFailedMove(on, move), saved({ k1: 3 }), 1, null), saved({ k1: 5 }), 2, null);
+  for (const after of [eventFirst, errorFirst]) {
+    assert.deepEqual(after, { k1: { text: "7", on: 5 } }, "user's own Move landed: no conflict question");
+  }
+});
+
+test("a refused Move does not record sent, so retyping the previous value asks no question later", () => {
+  const sent = type({}, "k1", 3, "5");
+  const refused = offsetsAfterFailedMove(sent, move, true);
+  const back = type(refused, "k1", 3, "3");
+  assert.deepEqual(liveOffsets(back, saved({ k1: 5 }), 2, null), {}, "no question when another actor moves to 5");
+});
+
+test("a moving key stays in liveOffsets and is skipped by goneKeyOffsets until Move settles", () => {
+  const sent = type({}, "k1", 3, "5");
+  assert.deepEqual(liveOffsets(sent, saved({ k2: 4 }), 2, move), sent, "kept while Move is in flight");
+  assert.deepEqual(goneKeyOffsets(sent, saved({ k2: 4 }), move), [], "not reported while Move is in flight");
 });
