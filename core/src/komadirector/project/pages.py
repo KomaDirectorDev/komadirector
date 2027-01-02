@@ -50,7 +50,7 @@ class SplitsCutsConflictError(PageError):
 
 
 class SplitsJobError(PageError):
-    """An unfinished job makes something for a gap the splits would remove; nothing was written."""
+    """An unfinished job makes something for a cut or gap the splits would remove; nothing was written."""
 
 
 @dataclass(frozen=True)
@@ -394,6 +394,12 @@ def _check_cuts_seen(
     if [c.id for c in seen if c.id in present] != [cut_id for cut_id in order if cut_id in steps_seen]:
         log.info("page splits refused: the order of the cuts changed since")
         raise SplitsCutsConflictError("the order of the cuts changed meanwhile; nothing was saved")
+    last = max((i for i, cut_id in enumerate(order) if cut_id in own), default=-1)
+    if [cut_id for cut_id in order if cut_id not in gone] != left and any(
+        cut_id not in steps_seen for cut_id in order[first + 1 : last]
+    ):
+        log.info("page splits refused: a cut was inserted between this page's cuts since")
+        raise SplitsCutsConflictError("the order of the cuts changed meanwhile; nothing was saved")
 
 
 def apply_splits(
@@ -408,7 +414,7 @@ def apply_splits(
     was: Sequence[PageSplit] | None = None,
     cuts_was: Sequence[CutSeen] | None = None,
     work_was: Mapping[str, str] | None = None,
-    filling: Collection[tuple[str, str]] = (),
+    filling: Collection[tuple[str, ...]] = (),
 ) -> tuple[Page, list[Cut]]:
     """Apply edited split polygons to `page_id`, cropping cuts into `cuts/` and updating the project.
 
@@ -436,7 +442,8 @@ def apply_splits(
         was: Optional saved splits of the page this Apply was made from.
         cuts_was: Optional cuts of the project, in their order, this Apply was made from.
         work_was: Optional `cut_work` of the project this Apply was made from.
-        filling: The gaps, each by its two ends, that an unfinished job makes something for.
+        filling: The gaps and cuts, each by its endpoint ids (or `(cut_id,)`), that an unfinished job
+            makes something for.
 
     Returns:
         Updated `(page, cuts)` tuple.
@@ -445,7 +452,7 @@ def apply_splits(
         SplitsConflictError: `was` was given and the page's saved splits changed meanwhile.
         SplitsCutsConflictError: `cuts_was` or `work_was` was given, and something it does not
             have would go.
-        SplitsJobError: A gap in `filling` would go away with a removed cut.
+        SplitsJobError: A cut or gap in `filling` would go away with a removed cut.
         PageError: The page, polygons, or cut IDs are invalid.
     """
     page_idx, page = _find_page(op, page_id)
@@ -537,9 +544,9 @@ def apply_splits(
         removed_gap_ids = {g.id for g in removed_tree}
         removed_keys = {key.id for key in op.project.keys if key.parent_gap_id in removed_gap_ids}
         if any(end in gone or end in removed_keys for ends in filling for end in ends):
-            log.info("page splits refused: a job for a gap they remove has not finished")
+            log.info("page splits refused: a job for a cut or gap they remove has not finished")
             raise SplitsJobError(
-                "a job for a gap these splits remove has not finished; wait for it or cancel it. "
+                "a job for a cut or gap these splits remove has not finished; wait for it or cancel it. "
                 "Nothing was saved"
             )
         gaps = [g for g in op.project.gaps if g not in removed]
@@ -647,7 +654,7 @@ def apply_segment_run(
     record: RunRecord,
     *,
     apply: bool = True,
-    filling: Collection[tuple[str, str]] = (),
+    filling: Collection[tuple[str, ...]] = (),
 ) -> tuple[Page, list[Cut]]:
     """Populate `page_id` splits from a succeeded `segment` run record (`filling` as in `apply_splits`)."""
     if record.role != "segment":

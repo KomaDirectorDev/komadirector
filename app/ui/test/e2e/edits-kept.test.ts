@@ -400,7 +400,7 @@ for (const name of browserNames) {
       assert.equal(await offsetChanged().count(), 0);
     });
 
-    test("the saved offset can be taken instead; one saved as typed, or with nothing typed, shows without a question", LIMIT, async () => {
+    test("the saved offset can be taken instead; one saved as typed hides the question, and with nothing typed it follows without a question", LIMIT, async () => {
       const { id } = await typeKeyOffset("5");
       const offset = page.getByTestId("key-offset-input");
       await moveKey(id, 4);
@@ -409,13 +409,23 @@ for (const name of browserNames) {
       assert.equal(await offset.inputValue(), "4");
       assert.equal(await savedOffset(id), 4);
 
+      // With nothing typed, another move updates the field without a question.
+      await moveKey(id, 3);
+      assert.equal(await offset.inputValue(), "3");
+      assert.equal(await offsetChanged().count(), 0);
+
+      // When saved matches what was typed, the banner hides and nothing is unapplied,
+      // but a subsequent external move keeps the typed text and asks instead of overwriting it.
       await offset.fill("5");
       await moveKey(id, 5);
       await page.locator(`[data-testid=key-marker][data-key="${id}"]:not(.typed)`).waitFor();
       assert.equal(await offsetChanged().count(), 0);
-      await moveKey(id, 3);
-      assert.equal(await offset.inputValue(), "3", "nothing typed was left behind");
-      assert.equal(await offsetChanged().count(), 0);
+      await moveKey(id, 4);
+      await offsetChanged().filter({ hasText: "(now 4). Yours (5)" }).waitFor();
+      assert.equal(await offset.inputValue(), "5");
+      await offsetChanged().getByRole("button", { name: "Take the saved one" }).click();
+      await offsetChanged().waitFor({ state: "detached" });
+      assert.equal(await offset.inputValue(), "4");
       await page.getByTestId("workspace-timeline").click();
       await page.locator("[data-testid=workspace-timeline][aria-pressed=true]").waitFor();
     });

@@ -665,7 +665,8 @@ function abortError(): Error {
  * Waits for a submitted job to reach a terminal state via core events, supporting cancellation
  * via `AbortSignal`. The job is also fetched once up front (already-finished / cached jobs)
  * and again whenever the event stream (re)opens, so a job that finishes before the stream is
- * connected is not missed.
+ * connected is not missed. `timeoutMs` counts only from when the job starts running, never
+ * while it waits in the queue.
  */
 export function waitForJobResult(
   getJob: (jobId: string) => Promise<Job>,
@@ -697,16 +698,27 @@ export function waitForJobResult(
       cb();
     };
 
+    const startTimer = () => {
+      if (settled || timer !== null) return;
+      timer = setTimeout(() => {
+        finish(() => reject(new Error(`Timed out waiting for job ${jobId}.`)));
+      }, timeoutMs);
+    };
+
+    const observe = (job: Job) => {
+      if (TERMINAL_STATES.has(job.state)) {
+        finish(() => resolve(job));
+      } else if (job.state === "running") {
+        startTimer();
+      }
+    };
+
     const onAbort = () => finish(() => reject(abortError()));
 
     const check = () => {
       if (settled) return;
       void getJob(jobId).then(
-        (job) => {
-          if (TERMINAL_STATES.has(job.state)) {
-            finish(() => resolve(job));
-          }
-        },
+        (job) => observe(job),
         (err: unknown) => {
           finish(() => reject(err instanceof Error ? err : new Error(String(err))));
         },
@@ -715,15 +727,9 @@ export function waitForJobResult(
 
     signal?.addEventListener("abort", onAbort, { once: true });
 
-    timer = setTimeout(() => {
-      finish(() => reject(new Error(`Timed out waiting for job ${jobId}.`)));
-    }, timeoutMs);
-
     const stop = subscribe((event) => {
       if ((event.type === "job.changed" || event.type === "job.progress") && event.job.id === jobId) {
-        if (TERMINAL_STATES.has(event.job.state)) {
-          finish(() => resolve(event.job));
-        }
+        observe(event.job);
       }
     }, check);
     if (settled) {

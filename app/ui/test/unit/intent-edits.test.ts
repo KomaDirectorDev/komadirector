@@ -196,7 +196,7 @@ test("the text of a saved field stays as it was typed, whichever comes first: th
 
 test("a save that goes out over a field kept as typed leaves the text on screen", () => {
   const now = { ...saved, description: "rain and" };
-  const stored = live(intentSaved(type({ description: "rain and " }), { description: "rain and " }, 1), now);
+  const stored = live(intentSaved(intentSent(type({ description: "rain and " }), saved, { description: "rain and " }), { description: "rain and " }, 1), now);
   const sent = live(intentSent(stored, now, { description: "mine" }), now);
   const after = live(intentSaved(sent, { description: "mine" }, 1), { description: "mine" });
   assert.equal(shownIntent({ ...saved, description: "mine" }, after).description, "rain and ");
@@ -205,7 +205,7 @@ test("a save that goes out over a field kept as typed leaves the text on screen"
 
 test("typing on after a save and back to the text it left is no change again", () => {
   const now = { ...saved, description: "rain and" };
-  const stored = live(intentSaved(type({ description: "rain and " }), { description: "rain and " }, 1), now);
+  const stored = live(intentSaved(intentSent(type({ description: "rain and " }), saved, { description: "rain and " }), { description: "rain and " }, 1), now);
   const on = live(type({ description: "rain and w" }, now, stored), now);
   assert.deepEqual(Object.keys(unsavedFields(on)), ["description"]);
   const back = live(type({ description: "rain and " }, now, on), now);
@@ -307,7 +307,7 @@ test("while an action waits, a field saved elsewhere is asked about, and the ans
 /** The camera saved without the space the user typed after it, changed for the action of click 1, and put back. */
 function putBackToStored() {
   const now = { ...saved, camera: "pan" };
-  const stored = live(intentSaved(type({ camera: "pan " }), { camera: "pan " }, 0), now);
+  const stored = live(intentSaved(intentSent(type({ camera: "pan " }), saved, { camera: "pan " }), { camera: "pan " }, 0), now);
   const clicked = intentClicked(type({ camera: "zoom" }, now, stored), now, { camera: "zoom" }, 1);
   return { now, stored, put: live(type({ camera: "pan " }, now, clicked), now) };
 }
@@ -354,4 +354,39 @@ test("a field put back while an action waits follows a value saved elsewhere, wi
   }
   const queued = type({ camera: "" }, saved, intentQueued(type({ camera: "zoom" }), saved, { camera: "zoom" }, 1));
   assert.deepEqual(live(intentTurn(live(queued, elsewhere), 1), elsewhere), {}, "the same after a save that waited");
+});
+
+test("a delayed save response does not bring a conflict when the user already typed on a newer saved value", () => {
+  // User saves "rain"; event lands with "rain" and clears the edit; assistant saves "they leave";
+  // user types "they leave now" on top of "they leave"; then the delayed response for "rain" arrives.
+  const sent = intentSent(type({ description: "rain" }), saved, { description: "rain" });
+  const afterEvent = live(sent, { description: "rain" });
+  assert.deepEqual(afterEvent, {});
+  const assistantNow = { ...saved, description: "they leave" };
+  const typedOnAssistant = type({ description: "they leave now" }, assistantNow, afterEvent);
+  const afterResponse = live(intentSaved(typedOnAssistant, { description: "rain" }, 1), { description: "they leave" });
+  assert.deepEqual(askedFields(afterResponse), [], "no conflict prompt for the visible value the user typed over");
+  assert.deepEqual(afterResponse, { description: { value: "they leave now", on: "they leave" } });
+});
+
+test("empty step rows are removed only for Save intent (dropEmpty) and kept for Generate", () => {
+  const withEmpty = [step("turns"), step("")];
+  // Save intent (`dropEmpty = true`): empty step row is removed while trailing spaces on non-empty steps stay.
+  const sentSave = intentSent(type({ steps: withEmpty }), saved, { steps: withEmpty }, true);
+  for (const after of [live(sentSave, { steps: [step("turns")] }), live(intentSaved(sentSave, { steps: withEmpty }, 1), { steps: [step("turns")] })]) {
+    assert.deepEqual(shownIntent(saved, after).steps, [step("turns")], "empty step row is gone after Save intent");
+    assert.deepEqual(after, {});
+  }
+  const withSpaceAndEmpty = [step("turns "), step("  ")];
+  const sentSpaced = intentSent(type({ steps: withSpaceAndEmpty }), saved, { steps: withSpaceAndEmpty }, true);
+  for (const after of [live(sentSpaced, { steps: [step("turns")] }), live(intentSaved(sentSpaced, { steps: withSpaceAndEmpty }, 1), { steps: [step("turns")] })]) {
+    assert.deepEqual(shownIntent(saved, after).steps, [step("turns ")], "trailing space stays, empty row is gone");
+    assert.deepEqual(unsavedFields(after), {});
+  }
+  // Generate (`dropEmpty = false`): empty step row stays on screen so focus is never lost.
+  const sentGen = intentSent(type({ steps: withEmpty }), saved, { steps: withEmpty });
+  for (const after of [live(sentGen, { steps: [step("turns")] }), live(intentSaved(sentGen, { steps: withEmpty }, 1), { steps: [step("turns")] })]) {
+    assert.deepEqual(shownIntent(saved, after).steps, withEmpty, "empty step row stays after Generate");
+    assert.deepEqual(unsavedFields(after), {});
+  }
 });
