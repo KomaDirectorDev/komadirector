@@ -9,7 +9,7 @@ import { type AssistantStatus, newerStatus, uiAction } from "../assistant/model.
 import { type Job, type JobList, scopeJobs } from "../jobs/model.ts";
 import { useUi } from "../state/ui.ts";
 import { useDiscardWarning } from "../frame/discardWarning.ts";
-import { ASSISTANT_MUTATION } from "../frame/saveCheck.ts";
+import { ASSISTANT_MUTATION, INTENT_MUTATION, PROMPT_MUTATION } from "../frame/saveCheck.ts";
 import { applySaveAsHello, applySaveAsProgress, shouldIgnoreSaveProgress } from "../frame/saveAsState.ts";
 import { type EditCommand, useCutUndoState } from "../workspaces/arrange/cutUndo.ts";
 import { useImportState } from "../workspaces/arrange/importState.ts";
@@ -1029,6 +1029,7 @@ export function useGapActions() {
   const gapPath = (after: string, before: string, opening: string) => ({ params: { path: { after, before } }, ...inOpening(opening) });
   return {
     setIntent: useMutation({
+      mutationKey: INTENT_MUTATION,
       mutationFn: ({ after, before, opening, ...body }: InOpening<{ after: string; before: string } & Schema<"GapIntentRequest">>) =>
         call(client.api.PUT("/gaps/{after}/{before}/intent", { ...gapPath(after, before, opening), body })),
       onMutate: started,
@@ -1051,6 +1052,7 @@ export function useGapActions() {
       onSuccess: doneProject,
     }),
     setPrompt: useMutation({
+      mutationKey: PROMPT_MUTATION,
       // Only the given texts are written; the core keeps the other one.
       mutationFn: ({ after, before, opening, ...body }: InOpening<{ after: string; before: string } & Schema<"GapPromptRequest">>) =>
         call(client.api.PUT("/gaps/{after}/{before}/prompt", { ...gapPath(after, before, opening), body })),

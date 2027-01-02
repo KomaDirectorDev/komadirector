@@ -335,6 +335,8 @@ export function MaskEditor({ pair, prompts, candidate, onClose }: {
       const check = await validateSettings.mutateAsync({ pluginId: plugin.id, values: pruned });
       if (!check.ok) {
         setIssues(check.issues);
+        console.info("mask: settings validation failed; the mask stays");
+        reportDropped(dropped()); // unless its gap went away meanwhile
         return;
       }
       setIssues([]);

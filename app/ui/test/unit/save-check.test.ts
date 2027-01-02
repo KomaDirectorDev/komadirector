@@ -2,7 +2,9 @@ import { CoreError } from "@komadirector/core-client";
 import { type Mutation, MutationCache, QueryClient } from "@tanstack/react-query";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { ASSISTANT_MUTATION, type SaveCheck, keptTextStopsRestart, saveReport, settleProjectEdits } from "../../src/frame/saveCheck.ts";
+import {
+  ASSISTANT_MUTATION, INTENT_MUTATION, NO_ANSWER, PROMPT_MUTATION, type SaveCheck, keptTextStopsRestart, saveReport, settleProjectEdits,
+} from "../../src/frame/saveCheck.ts";
 import { applyTracker, hasProjectDrafts, registerDraft, trackProjectEdit } from "../../src/state/projectDrafts.ts";
 import { SPLITS_CONFLICT, SPLITS_CONFLICT_MESSAGE, applyThrownError } from "../../src/workspaces/arrange/splits.ts";
 
@@ -109,6 +111,47 @@ describe("settleProjectEdits", () => {
     const outcome = await result;
     assert.equal(outcome.kind, "failed");
     assert.match(outcome.kind === "failed" ? outcome.error.message : "", /No space left/);
+  });
+
+  test("a failed prompt save superseded by a newer successful prompt save for the same gap and field is not reported", async () => {
+    const p = project();
+    const first = p.edit({ opening: "a", after: "c1", before: "c2", text: "old" }, PROMPT_MUTATION);
+    const second = p.edit({ opening: "a", after: "c1", before: "c2", text: "new" }, PROMPT_MUTATION);
+    const result = settleProjectEdits(p.check);
+    first.fail(new Error("transient write error"));
+    second.answer();
+    assert.deepEqual(await result, { kind: "done", unapplied: [] });
+  });
+
+  test("a failed prompt save for text is still reported when only negative prompt succeeds", async () => {
+    const p = project();
+    const first = p.edit({ opening: "a", after: "c1", before: "c2", text: "old" }, PROMPT_MUTATION);
+    const second = p.edit({ opening: "a", after: "c1", before: "c2", negative: "blurry" }, PROMPT_MUTATION);
+    const result = settleProjectEdits(p.check);
+    first.fail(new Error("text failed"));
+    second.answer();
+    const outcome = await result;
+    assert.equal(outcome.kind, "failed");
+    assert.match(outcome.kind === "failed" ? outcome.error.message : "", /text failed/);
+  });
+
+  test("a failed intent save superseded by a retry that succeeds for the same gap is not reported", async () => {
+    const p = project();
+    const first = p.edit({ opening: "a", after: "c1", before: "c2" }, INTENT_MUTATION);
+    const second = p.edit({ opening: "a", after: "c1", before: "c2" }, INTENT_MUTATION);
+    const result = settleProjectEdits(p.check);
+    first.fail(new Error("intent conflict"));
+    second.answer();
+    assert.deepEqual(await result, { kind: "done", unapplied: [] });
+  });
+
+  test("Save stops waiting and fails with NO_ANSWER when a request hangs", async () => {
+    const p = project();
+    const hung = p.edit();
+    const outcome = await settleProjectEdits({ ...p.check, timeoutMs: 80 });
+    assert.equal(outcome.kind, "failed");
+    assert.equal(outcome.kind === "failed" ? outcome.error.message : "", NO_ANSWER);
+    hung.answer();
   });
 
   test("waits for a queued timeline edit that has not sent its request yet", async () => {
