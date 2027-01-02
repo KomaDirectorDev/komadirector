@@ -38,7 +38,23 @@ export function buildMenu(send: (command: MenuCommand) => void): Menu {
         ...(isMac ? [] : [{ type: "separator" as const }, { role: "quit" as const }]),
       ],
     },
-    { role: "editMenu" },
+    {
+      label: "Edit",
+      submenu: [
+        // The UI decides what these two do: text in a field, or the cuts of the Grid. The keys go to the page, which
+        // leaves them to a text field that has the focus.
+        { ...item("edit.undo", "Undo", "CmdOrCtrl+Z"), registerAccelerator: false },
+        { ...item("edit.redo", "Redo", isMac ? "Shift+Cmd+Z" : "Ctrl+Y"), registerAccelerator: false },
+        { type: "separator" },
+        { role: "cut" },
+        { role: "copy" },
+        { role: "paste" },
+        ...(isMac ? [{ role: "pasteAndMatchStyle" as const }] : []),
+        { role: "delete" },
+        ...(isMac ? [] : [{ type: "separator" as const }]),
+        { role: "selectAll" },
+      ],
+    },
     {
       label: "View",
       submenu: [

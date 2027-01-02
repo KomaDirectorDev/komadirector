@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from komadirector import plugins as pl
 from komadirector.api import ApiConfig, create_app
 from komadirector.api.state import CoreState
+from komadirector.connections import SECRET_ENV
 from PIL import Image
 from pydantic import ValidationError
 
@@ -201,6 +202,51 @@ def test_multi_reference_generation_and_mask_support(tmp_path: Path, monkeypatch
     masked_body = captured[-1]["body"]
     assert masked_body["generationConfig"]["imageConfig"] == {"aspectRatio": "2:3", "imageSize": "2K"}
     assert len([p for p in masked_body["contents"][0]["parts"] if "inlineData" in p]) == 4
+
+
+OTHER_CREDENTIALS = sorted(set(SECRET_ENV) - {"GEMINI_API_KEY"})
+
+
+@pytest.mark.parametrize("name", [*OTHER_CREDENTIALS, OTHER_CREDENTIALS[0].lower()])
+def test_another_credential_of_the_app_is_never_the_gemini_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    """Whoever wrote the name (a saved run, the assistant, the user): the job is refused before it is
+    queued, nothing is sent, and no value is in the answer or the log."""
+    caplog.set_level("DEBUG")
+    sent: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json=_gemini_response((1, 2, 3)))
+
+    registry = pl.PluginRegistry()
+    registry.load_builtin([lambda: GeminiGenerate(transport=httpx.MockTransport(handler))])
+    state = CoreState(plugins=registry)
+    state.require_opening = False
+    auth = {"Authorization": "Bearer t"}
+    app = create_app(ApiConfig(token="t", allowed_hosts=["testserver"]), state)
+    with TestClient(app, headers=auth) as c:
+        monkeypatch.setenv(name, "value-of-another-credential")
+        created = c.post("/project/create", json={"folder": str(tmp_path / "proj")})
+        assert created.status_code == 200
+        files = [str(_save_cut(tmp_path / f"{i}.png", (40 * i, 80, 120))) for i in (1, 2)]
+        assert c.post("/cuts/import", json={"files": files}).status_code == 200
+        job = {
+            "pluginId": "generate.gemini",
+            "input": {"cut_a": "cuts/c001.png", "cut_b": "cuts/c002.png"},
+            "settings": {"api_key_env": name},
+        }
+        refused = c.post("/jobs", json=job)
+        assert refused.status_code == 400, refused.text
+        assert "another credential" in refused.text and name in refused.text
+        assert c.get("/jobs").json()["jobs"] == [] and sent == []
+        assert "value-of-another-credential" not in refused.text + caplog.text
+
+
+@pytest.mark.parametrize("name", ["GEMINI_API_KEY", "gemini_api_key", "MY_GEMINI_KEY", "KOMADIRECTOR_TOKENS"])
+def test_a_name_of_the_users_own_is_kept(name: str) -> None:
+    assert GeminiGenerateSettings(api_key_env=name).api_key_env == name
 
 
 def test_errors_are_sanitized_and_cancellation_stops_batch(

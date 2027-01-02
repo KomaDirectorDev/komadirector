@@ -30,6 +30,7 @@ from .errors import (
     ProjectWriteError,
     UnopenableProjectError,
 )
+from .history import CutHistory
 from .migrations import CURRENT_VERSION, migrate
 from .model import Project, ProjectSettings
 from .repair import repair_zero_frames
@@ -104,7 +105,8 @@ class OpenProject:
     quarantines only that folder, never one that later took its name. `prompt_writes` names the last
     write of each prompt field in this opening; it is in memory only and kept across Save as, and a
     save that removes a gap removes the gap's writes. It is replaced, never changed in place: the
-    committed snapshot shares it.
+    committed snapshot shares it. `history` holds the steps of Undo and Redo of the cuts in the same way:
+    in memory only, kept across Save as, and ended by Close, another Open and a restart.
     """
 
     folder: Path
@@ -115,6 +117,7 @@ class OpenProject:
     incarnation: str = field(default_factory=new_incarnation, compare=False)
     identity: FolderIdentity | None = field(default=None, compare=False)
     prompt_writes: PromptWrites = field(default_factory=dict, compare=False)
+    history: CutHistory = field(default_factory=CutHistory, compare=False)
 
     @property
     def session(self) -> str:

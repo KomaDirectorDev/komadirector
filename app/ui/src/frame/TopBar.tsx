@@ -1,14 +1,16 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import type { CoreConnection } from "../core/useCore.ts";
+import { OPENING_UNKNOWN } from "../core/projectScope.ts";
 import { type ProjectView, useSetting, useSettings, useShownOpening } from "../core/queries.ts";
 import { SettingsDialogBody, type SettingsSection } from "../settings/SettingsDialog.tsx";
-import { type AppInfo, getShell } from "../shell/index.ts";
+import { type AppInfo, MENU_DISABLED_AT_START, getShell } from "../shell/index.ts";
 import { type Workspace, useUi } from "../state/ui.ts";
 import { THUMB_SIZES, isThumbSize } from "../workspaces/arrange/grid.ts";
+import { useEditCommands, watchTextFocus } from "../workspaces/arrange/useCutUndo.ts";
 import type { Dock } from "../assistant/useDock.ts";
 import { Indicators } from "./Indicators.tsx";
 import { renderedProject, type useProjectCommands } from "./projectCommands.ts";
-import type { ProjectCommand } from "./notRun.ts";
+import type { OpeningCommand } from "./notRun.ts";
 import { REOPEN_LAST_KEY, isReopenLast } from "./resume-model.ts";
 import { type SaveMenuItem, disabledMenuCommands, isSaveShortcut } from "./saveCommands.ts";
 import { saveAsProgressText, useSaveAsState } from "./saveAsState.ts";
@@ -124,13 +126,16 @@ export function TopBar({ project, core, commands, dock }: {
   }, [themeReady, theme]);
 
   // The shell's menu reports clicks with the opening the core had announced; the UI decides what they do. A
-  // project command for another opening than the one shown was clicked while the screen was behind (or is
+  // project command, or Undo and Redo, for another opening than the one shown was clicked while the screen was behind (or is
   // delivered late): it is never applied to what is shown now, and the user is told.
   const shownOpening = useShownOpening();
+  const { onMenu: onEditMenu, disabled: disabledEdits } = useEditCommands(project, installingUpdate);
   const onMenu = useEffectEvent((command: string, opening: string | undefined) => {
     if (installingUpdate) return;
-    if (command.startsWith("project.") && opening !== undefined && opening !== shownOpening) {
-      commands.refuseForOtherProject(command as ProjectCommand, opening);
+    // Before the first read answers no project is shown, so Undo and Redo can only mean the text of a field.
+    const named = command.startsWith("project.") || (command.startsWith("edit.") && shownOpening !== OPENING_UNKNOWN);
+    if (named && opening !== undefined && opening !== shownOpening) {
+      commands.refuseForOtherProject(command as OpeningCommand, opening);
       return;
     }
     if (command === "project.new") void commands.newProject();
@@ -138,6 +143,7 @@ export function TopBar({ project, core, commands, dock }: {
     else if (command === "project.save") void commands.save();
     else if (command === "project.saveAs") void commands.saveAs();
     else if (command === "project.close") void commands.closeProject();
+    else if (command === "edit.undo" || command === "edit.redo") onEditMenu(command === "edit.undo" ? "undo" : "redo");
     else if (command === "app.settings") openSettings();
     else if (command === "help.about") aboutDialog.current?.showModal();
     else if (command === "help.openLogs") void getShell().invoke("log.openFolder").catch((error: Error) => setShellError(error.message));
@@ -145,16 +151,22 @@ export function TopBar({ project, core, commands, dock }: {
   });
   useEffect(() => getShell().listen("menu.command", ({ command, opening }) => onMenu(command, opening)), []);
 
-  // The menu shows the same state as the buttons below: the shell only draws what it is told. When
-  // this bar goes away (the core stopped or restarts) no project is known, so both items are off.
+  // The menu shows the same state as the buttons below and the keys: the shell only draws what it is told. When
+  // this bar goes away (the core stopped or restarts) no project is known, so these items are off.
   const { saveState } = commands;
-  const disabledItems = disabledMenuCommands(saveState).join(" ");
+  const disabledItems = [...disabledMenuCommands(saveState), ...disabledEdits].join(" ");
   useEffect(() => {
-    const items = disabledItems === "" ? [] : (disabledItems.split(" ") as SaveMenuItem[]);
-    void getShell().invoke("menu.setDisabled", { commands: items }).catch((error: Error) => setShellError(error.message));
+    const items = disabledItems === "" ? [] : (disabledItems.split(" ") as (SaveMenuItem | (typeof disabledEdits)[number])[]);
+    let told: string | null = null;
+    return watchTextFocus((inText) => {
+      const commands = inText ? items.filter((item) => !item.startsWith("edit.")) : items;
+      if (commands.join(" ") === told) return;
+      told = commands.join(" ");
+      void getShell().invoke("menu.setDisabled", { commands }).catch((error: Error) => setShellError(error.message));
+    });
   }, [disabledItems]);
   useEffect(() => () => {
-    void getShell().invoke("menu.setDisabled", { commands: ["project.save", "project.saveAs"] }).catch(() => undefined);
+    void getShell().invoke("menu.setDisabled", { commands: [...MENU_DISABLED_AT_START] }).catch(() => undefined);
   }, []);
 
   // The window title follows the project (the contract owns the title, not <title>).

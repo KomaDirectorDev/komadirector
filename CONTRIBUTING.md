@@ -1,6 +1,7 @@
 # Contributing to KomaDirector
 
 Please read these terms before submitting a change. The [development guide](docs/contributing.md) covers code checks and documentation.
+To report a security weakness, follow [SECURITY.md](SECURITY.md) instead of opening an issue or pull request.
 
 ## Licensing Split and Contribution Terms
 

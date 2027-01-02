@@ -2,7 +2,8 @@
  * The job queue drawer (wireframe "5. Job queue"): every core job with progress, cancel and
  * retry; failures show the plugin's own error. Pausing the queue holds queued jobs; running ones go on.
  */
-import { useJobActions, useJobs, useShownOpening } from "../core/queries.ts";
+import { useJobActions, useJobs, useOpeningNow, useShownOpening } from "../core/queries.ts";
+import { useTrustQuestion } from "../plugins/useTrustQuestion.ts";
 import { type Job, canCancel, canFinalize, canRetry, drawerOrder, isFinished, isUnsaved, jobDetail, jobTitle, keptUnsavedText } from "./model.ts";
 
 /** The Jobs drawer: every job of the open project with cancel, retry, finalize and "Save results again". */
@@ -11,10 +12,18 @@ export function JobDrawer({ onClose }: { onClose: () => void }) {
   const actions = useJobActions();
   // Every control names the opening on screen when it is clicked.
   const opening = useShownOpening();
+  const openingNow = useOpeningNow();
+  const trust = useTrustQuestion();
+  // A retry or a final runs the pack as it is now, which may have been edited since the job ran.
+  const askTrust = (job: Job) => ({
+    onError: (err: unknown) => {
+      if (openingNow() === opening) trust.ask(err, job.pluginId);
+    },
+  });
   const list = jobs.data;
   const finished = list?.jobs.filter(isFinished).length ?? 0;
   const unfinished = list?.jobs.filter((j) => !isFinished(j)).length ?? 0;
-  const error = [actions.cancel, actions.retry, actions.pause, actions.resume, actions.clear, actions.finalize, actions.cancelMany, actions.saveAgain].find((m) => m.error)?.error;
+  const error = [actions.cancel, actions.retry, actions.pause, actions.resume, actions.clear, actions.finalize, actions.cancelMany, actions.saveAgain].find((m) => m.error && !trust.answered(m.error))?.error;
   // The last "Clear finished" speaks only for the project it was clicked in.
   const kept = actions.clear.data && actions.clear.variables?.opening === opening ? keptUnsavedText(actions.clear.data.keptUnsaved, list?.jobs ?? []) : null;
   return (
@@ -68,8 +77,8 @@ export function JobDrawer({ onClose }: { onClose: () => void }) {
                 key={job.id}
                 job={job}
                 onCancel={() => actions.cancel.mutate({ id: job.id, opening })}
-                onRetry={() => actions.retry.mutate({ id: job.id, opening })}
-                onFinalize={() => actions.finalize.mutate({ id: job.id, opening })}
+                onRetry={() => actions.retry.mutate({ id: job.id, opening }, askTrust(job))}
+                onFinalize={() => actions.finalize.mutate({ id: job.id, opening }, askTrust(job))}
                 onSaveAgain={() => actions.saveAgain.mutate({ id: job.id, opening })}
                 saving={actions.saveAgain.isPending && actions.saveAgain.variables?.id === job.id}
               />

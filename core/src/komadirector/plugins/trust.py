@@ -9,7 +9,9 @@ Trust records live in `<config_dir>/trusted-workflows.json` — strictly outside
 so a downloaded project can never pre-trust itself.
 
 A record comes from the user's confirmation, or from an approved Apply or Create that wrote the pack into
-the project folder. A write to a remote store adds none.
+the project folder. An Apply to a project pack that has no record adds none: the edit does not confirm the
+rest of the pack. An Apply or Create that the user did not see on a card adds none, nor does a write to
+a remote store.
 
 A file that cannot be read right now is not an empty one: nothing counts as trusted meanwhile, and
 a change is refused, so the records in it are never replaced by a file without them.

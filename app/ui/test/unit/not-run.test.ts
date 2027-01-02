@@ -23,6 +23,11 @@ describe("whyNotRun", () => {
     assert.deepEqual(whyNotRun(work("project.save"), { ...idle, running: work("project.saveAs") }), repeated);
   });
 
+  test("Undo and Redo of the menu are named too", () => {
+    assert.match(whyNotRun(work("edit.undo"), idle).text!, /^Undo did not run: the open project had just changed\./);
+    assert.equal(whyNotRun(work("edit.redo"), idle).reason, "project-changed");
+  });
+
   test("Open of another folder is another wish", () => {
     const running = work("project.open", "a", "/one");
     assert.equal(whyNotRun(work("project.open", "a", "/one"), { ...idle, running }).reason, "repeated");

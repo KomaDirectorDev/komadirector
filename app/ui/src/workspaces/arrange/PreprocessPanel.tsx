@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
-import { type Cut, useJobs, usePlugins, useProjectActions, useShownOpening } from "../../core/queries.ts";
+import { type Cut, useJobs, useOpeningNow, usePlugins, useProjectActions, useShownOpening } from "../../core/queries.ts";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
 import { missingPluginText, type Plugin } from "../../plugins/model.ts";
 import { normalizeSettingsSchema, pruneHiddenValues } from "../../plugins/settingsSchema.ts";
+import { useTrustQuestion } from "../../plugins/useTrustQuestion.ts";
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
 import { preferredPlugin } from "../fill/model.ts";
 import {
@@ -40,6 +41,8 @@ export function PreprocessPanel({
   const actions = useProjectActions();
   // Changes name the opening rendered when the user acts.
   const opening = useShownOpening();
+  const openingNow = useOpeningNow();
+  const trust = useTrustQuestion();
 
   const preprocessPlugins = useMemo(
     () => (pluginsQuery.data?.plugins ?? []).filter((p) => p.role === "preprocess"),
@@ -63,13 +66,27 @@ export function PreprocessPanel({
   const running = isCutPreprocessRunning(jobs, cut.id) || actions.runCutPreprocess.isPending;
   const steps = cut.preprocess;
   const enabledCount = steps.filter((s) => s.enabled).length;
+  const runError = actions.runCutPreprocess.error;
   const errorMessage =
     actions.setCutPreprocess.error?.message ??
-    actions.runCutPreprocess.error?.message ??
+    (trust.answered(runError) ? undefined : runError?.message) ??
     latestCutPreprocessError(jobs, cut.id);
 
   const commitSteps = (nextSteps: ReturnType<typeof addStep>) => {
     actions.setCutPreprocess.mutate({ opening, cutId: cut.id, steps: nextSteps });
+  };
+
+  const run = () => {
+    actions.runCutPreprocess.mutate(
+      { opening, cutId: cut.id, useCache: true },
+      {
+        onError: (err) => {
+          // The core checks the steps in their order, so it refused the first one that is not confirmed.
+          const refused = steps.find((s) => s.enabled && pluginById.get(s.pluginId)?.projectTrusted === false);
+          if (refused && openingNow() === opening) trust.ask(err, refused.pluginId);
+        },
+      },
+    );
   };
 
   const handleAdd = () => {
@@ -210,7 +227,7 @@ export function PreprocessPanel({
           className="primary"
           data-testid="preprocess-run"
           disabled={running || enabledCount === 0}
-          onClick={() => actions.runCutPreprocess.mutate({ opening, cutId: cut.id, useCache: true })}
+          onClick={run}
         >
           {running ? "Running…" : "Run"}
         </button>

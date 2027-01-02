@@ -3,7 +3,7 @@
  * mutations write it and put the answer straight into the cache, and core events invalidate what changed.
  */
 import { type CoreClient, CoreError, type CoreEvent, PROJECT_WARNING_HEADER, type Schema, call, callWithResponse } from "@komadirector/core-client";
-import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { type AssistantStatus, newerStatus, uiAction } from "../assistant/model.ts";
 import { type Job, type JobList, scopeJobs } from "../jobs/model.ts";
@@ -11,6 +11,7 @@ import { useUi } from "../state/ui.ts";
 import { useDiscardWarning } from "../frame/discardWarning.ts";
 import { ASSISTANT_MUTATION } from "../frame/saveCheck.ts";
 import { applySaveAsHello, applySaveAsProgress, shouldIgnoreSaveProgress } from "../frame/saveAsState.ts";
+import { type EditCommand, useCutUndoState } from "../workspaces/arrange/cutUndo.ts";
 import { useImportState } from "../workspaces/arrange/importState.ts";
 import { SPLITS_CONFLICT, SPLITS_CUTS_CONFLICT } from "../workspaces/arrange/splits.ts";
 import { stepsNotSaved, stepsSaved } from "../workspaces/arrange/stepErrors.ts";
@@ -659,12 +660,14 @@ export function useRevertWorkflow() {
 }
 
 /** Inspect a project-local workflow pack's safety report and trust status. */
+/** What the user confirms of a workflow pack; asked again at each opening of the dialog (`isFetchedAfterMount`). */
 export function usePluginTrust(pluginId: string | null) {
   const client = useCoreClient();
   return useQuery({
     queryKey: keys.pluginTrust(coreKey(client), pluginId ?? ""),
     queryFn: () => call(client.api.GET("/plugins/{plugin_id}/trust", { params: { path: { plugin_id: pluginId! } } })),
     enabled: pluginId !== null,
+    refetchOnMount: "always",
   });
 }
 
@@ -751,8 +754,8 @@ export function useTimelineActions(folder: string) {
           : call(client.api.POST("/timeline/build", { body: { folder }, ...inOpening(opening) })),
       onMutate: started,
       // The answer also lists the edits the rebuild dropped (`droppedEdits`); the cache keeps the project.
-      onSuccess: ({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork }, vars, context) =>
-        doneProject({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork }, vars, context),
+      onSuccess: ({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork, undo, redo }, vars, context) =>
+        doneProject({ folder, project, untitled, hasContent, activeGaps, timelineOutOfDate, cutSoftLimit, session, opening, revision, jobScope, promptWrites, cutWork, undo, redo }, vars, context),
     }),
     editItem: useMutation({
       mutationFn: ({ index, opening, ...body }: InOpening<{ index: number } & Omit<Schema<"TimelineItemEditRequest">, "folder">>) =>
@@ -786,6 +789,46 @@ export type InOpening<T> = T & { opening: string };
 /** The header options for a captured opening. */
 export function inOpening(opening: string): { headers: Record<string, string> } {
   return { headers: openingHeader(opening) };
+}
+
+/** Marks the removals, moves, Undos and Redos of the cuts, so that `useCutChanges` sees them on their way. */
+const CUT_CHANGE = ["cut-change"];
+/** Moves and removals reach the core in the order they were made. One that waits for its turn is on its way too. */
+const CUT_ORDER = { id: "cut-order" };
+
+/**
+ * Whether a removal, move, Undo or Redo of the cuts is on its way: `underWay` as last drawn, and `isUnderWay` right now
+ * for a page that shows `project`. There a change is over only when its answer is drawn: before, the page still shows
+ * the step from before it.
+ */
+export function useCutChanges(): { underWay: boolean; isUnderWay: (project: ProjectView) => boolean } {
+  const queryClient = useQueryClient();
+  const core = coreKey(useCoreClient());
+  const underWay = useIsMutating({ mutationKey: CUT_CHANGE }) > 0;
+  const isUnderWay = (project: ProjectView) => {
+    const now = queryClient.getQueryData<ProjectView | null>(keys.project(core));
+    return queryClient.isMutating({ mutationKey: CUT_CHANGE }) > 0 || now?.undo?.step !== project.undo?.step || now?.redo?.step !== project.redo?.step;
+  };
+  return { underWay, isUnderWay };
+}
+
+/** Undo or Redo `step`, the next one of the cuts that the user saw. The core refuses it when it is not the next any more. */
+export function useCutSteps() {
+  const client = useCoreClient();
+  const queryClient = useQueryClient();
+  const core = coreKey(client);
+  const { started, doneProject } = projectAnswers(queryClient, core);
+  return useMutation({
+    mutationKey: CUT_CHANGE,
+    mutationFn: ({ command, step, opening }: InOpening<{ command: EditCommand; step: string }>) => {
+      const request = { body: { step }, ...inOpening(opening) };
+      return call(command === "undo" ? client.api.POST("/cuts/undo", request) : client.api.POST("/cuts/redo", request));
+    },
+    onMutate: started,
+    onSuccess: doneProject,
+    // Refused or not answered: the steps shown may be old.
+    onError: () => queryClient.invalidateQueries({ queryKey: keys.project(core) }),
+  });
 }
 
 /** Project and cut operations. Each answer carries the new project, which replaces the cached one. */
@@ -908,6 +951,8 @@ export function useProjectActions() {
         ? queryClient.invalidateQueries({ queryKey: keys.project(core) }) : undefined,
     }),
     move: useMutation({
+      mutationKey: CUT_CHANGE,
+      scope: CUT_ORDER,
       mutationFn: ({ opening, ...body }: InOpening<{ ids: string[]; index: number }>) => call(client.api.POST("/cuts/move", { body, ...inOpening(opening) })),
       // Show the new order at once; the core's answer replaces it (or the refetch restores it on failure).
       onMutate: async ({ ids, index, opening }) => {
@@ -931,9 +976,14 @@ export function useProjectActions() {
       onError: () => void queryClient.invalidateQueries({ queryKey: keys.project(core) }),
     }),
     remove: useMutation({
+      mutationKey: CUT_CHANGE,
+      scope: CUT_ORDER,
       mutationFn: ({ ids, opening }: InOpening<{ ids: string[] }>) => call(client.api.POST("/cuts/delete", { body: { ids }, ...inOpening(opening) })),
       onMutate: started,
-      onSuccess: doneProject,
+      onSuccess: (view, vars, context) => {
+        doneProject(view, vars, context);
+        if (view.undo) useCutUndoState.setState({ removed: { step: view.undo.step, revision: view.revision } });
+      },
     }),
     duplicate: useMutation({
       mutationFn: ({ ids, opening }: InOpening<{ ids: string[] }>) => call(client.api.POST("/cuts/duplicate", { body: { ids }, ...inOpening(opening) })),

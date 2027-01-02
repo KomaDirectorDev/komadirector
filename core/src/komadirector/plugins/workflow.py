@@ -103,6 +103,10 @@ class WorkflowSafetyReport(_WorkflowModel):
     models: list[dict[str, JsonValue]] = Field(default_factory=list)
     model_licence: ModelLicence = Field(default_factory=lambda: ModelLicence(status="unknown"))
     summary: str = ""
+    contents: list[str] = Field(
+        default_factory=list,
+        description="Everything in the pack as plain-language lines, for the user who confirms it",
+    )
 
 
 class WorkflowRevisionSummary(_WorkflowModel):

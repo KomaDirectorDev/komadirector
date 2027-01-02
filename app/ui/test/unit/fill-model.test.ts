@@ -100,7 +100,7 @@ function sampleProject(): ProjectView {
     revision: 0,
     opening: "w1",
     jobScope: "w1",
-    promptWrites: [], cutWork: {},
+    promptWrites: [], cutWork: {}, undo: null, redo: null,
     activeGaps: [
       ["c001", "c002"],
       ["c002", "c003"],

@@ -1014,8 +1014,8 @@ void app.whenReady().then(() => {
   });
   serveUi();
   Menu.setApplicationMenu(buildMenu((command) => {
-    // A click names the opening announced when it happened: the UI drops a project command for another
-    // one than it shows.
+    // A click names the opening announced when it happened: the UI drops a project command, Undo and Redo for
+    // another one than it shows.
     const opening = core.opening;
     if (updates.status.state !== "installing") send("menu.command", { command, ...(opening !== undefined && { opening }) });
   }));

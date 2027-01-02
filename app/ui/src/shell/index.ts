@@ -27,6 +27,7 @@ export {
   type Theme,
   type Unsubscribe,
   type UpdateStatus,
+  MENU_DISABLED_AT_START,
   UPDATE_CHECK_ON_LAUNCH,
 } from "@komadirector/shell-contract";
 

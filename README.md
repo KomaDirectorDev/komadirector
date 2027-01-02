@@ -102,6 +102,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the contribution terms.
 - [Repository guide and architecture rules](AGENTS.md)
 - [App and shell](app/AGENTS.md), [core and API](core/AGENTS.md), and [plugin contract and runners](plugins/AGENTS.md)
 - [Plugin authoring guide](docs/plugin-authoring.md) and [example plugins](examples/README.md)
+- [Security](SECURITY.md): how to report a weakness in private
 - [Logging guide](docs/logging.md) and [contributing & API docs guide](docs/contributing.md)
 
 ## License and artwork

@@ -770,6 +770,17 @@ def test_a_plugins_own_negative_prompt_stays_a_setting(desk: Desk, monkeypatch: 
     ]
 
 
+def test_the_card_of_a_generate_call_shows_every_setting_the_agent_chose(desk: Desk) -> None:
+    """The name of a key's variable too, as it was written. A call that leaves it out shows none: the
+    job then uses the plugin's default."""
+    args = generate_args(desk)
+    for settings in ({"api_key_env": "MY_OWN_KEY"}, {}):
+        assert desk.approve("generate_candidates", {**args, "settings": settings}).json()["granted"]
+        card = desk.service._entries[-1]
+        assert card.status == "allowed"
+        assert json.loads(card.detail)["settings"] == settings
+
+
 def test_a_job_with_another_negative_prompt_than_the_saved_one_gets_no_approval(desk: Desk) -> None:
     """No mode and no Always allow lets the agent choose the text itself, or leave the saved one out."""
     good = generate_args(desk)
