@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from pathlib import Path
 
+import lost_workers
 import pytest
 import stuck_tests
 
@@ -11,8 +12,9 @@ from komadirector.settings import CONFIG_ENV
 
 
 def pytest_configure(config: pytest.Config) -> None:
-    """Print a test that hangs, and a failed one, before the run ends."""
+    """Print a test that hangs, and a failed one, before the run ends; fail a run that lost a worker."""
     stuck_tests.register(config)
+    lost_workers.register(config)
 
 
 @pytest.fixture(autouse=True)

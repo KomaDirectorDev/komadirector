@@ -172,6 +172,43 @@ def _attach_model_versions(
     return enriched
 
 
+def _declared_licence(pack: WorkflowPack) -> ModelLicence:
+    declared = pack.mapping.model_license
+    if declared is None:
+        return ModelLicence(status="unknown")
+    values = declared.model_dump(exclude_unset=True)
+    if any(model.parameter for model in pack.mapping.models):
+        values["notes"] = (
+            "Applies to the pack's default models. Check the terms for any replacement or add-on. "
+            + declared.notes
+        ).strip()
+    try:
+        return ModelLicence.model_validate(values)
+    except ValidationError:
+        return ModelLicence(status="unknown", notes="The workflow pack supplied invalid licence metadata.")
+
+
+def _resolved_model_licence(pack: WorkflowPack, active_models: Sequence[dict[str, Any]]) -> ModelLicence:
+    mapping = pack.mapping
+    default_files = {}
+    for model in mapping.models:
+        parameter = mapping.parameters.get(model.parameter) if model.parameter is not None else None
+        default_files[model.node, model.input] = (
+            parameter.default
+            if parameter is not None
+            else pack.workflow[model.node]["inputs"].get(model.input)
+        )
+    if any(model["file"] != str(default_files[model["node"], model["input"]]) for model in active_models):
+        return ModelLicence(status="unknown", notes="This run used a replacement or add-on model.")
+    return _declared_licence(pack)
+
+
+def _default_model_ref(pack: WorkflowPack, active_models: Sequence[dict[str, Any]] = ()) -> str:
+    if active_models:
+        return f"comfyui:{pack.mapping.id}:{active_models[0]['file']}"
+    return f"comfyui:{pack.mapping.id}"
+
+
 class ComfyUIPlugin:
     """Generic KomaDirector plugin backed by one ComfyUI workflow pack over HTTP."""
 
@@ -359,35 +396,8 @@ class ComfyUIPlugin:
 
     @property
     def model_licence(self) -> ModelLicence:
-        declared = self.pack.mapping.model_license
-        if declared is None:
-            return ModelLicence(status="unknown")
-        values = declared.model_dump(exclude_unset=True)
-        if any(model.parameter for model in self.pack.mapping.models):
-            values["notes"] = (
-                "Applies to the pack's default models. Check the terms for any replacement or add-on. "
-                + declared.notes
-            ).strip()
-        try:
-            return ModelLicence.model_validate(values)
-        except ValidationError:
-            return ModelLicence(
-                status="unknown", notes="The workflow pack supplied invalid licence metadata."
-            )
-
-    def _resolved_model_licence(self, active_models: Sequence[dict[str, Any]]) -> ModelLicence:
-        mapping = self.pack.mapping
-        default_files = {}
-        for model in mapping.models:
-            parameter = mapping.parameters.get(model.parameter) if model.parameter is not None else None
-            default_files[model.node, model.input] = (
-                parameter.default
-                if parameter is not None
-                else self.pack.workflow[model.node]["inputs"].get(model.input)
-            )
-        if any(model["file"] != str(default_files[model["node"], model["input"]]) for model in active_models):
-            return ModelLicence(status="unknown", notes="This run used a replacement or add-on model.")
-        return self.model_licence
+        """The licence the active pack declares for its default models."""
+        return _declared_licence(self.pack)
 
     def _client(self) -> ComfyUIClient:
         # The token first: the core sets the address before the token, so a token read here never goes with
@@ -494,6 +504,7 @@ class ComfyUIPlugin:
 
     def _resolve_inputs(
         self,
+        pack: WorkflowPack,
         job: Job,
         *,
         seed_value: int | None,
@@ -503,7 +514,7 @@ class ComfyUIPlugin:
         progress: Progress,
     ) -> dict[str, Any]:
         resolved: dict[str, Any] = {}
-        for name, binding in self.pack.mapping.inputs.items():
+        for name, binding in pack.mapping.inputs.items():
             raw = self._resolve_single_binding(job, binding, seed_value=seed_value)
             if isinstance(raw, Path):
                 resolved[name] = self._upload_cached(
@@ -546,45 +557,46 @@ class ComfyUIPlugin:
             val = binding.fallback_value
         return val
 
-    def _default_model_ref(self, active_models: Sequence[dict[str, Any]] = ()) -> str:
-        if active_models:
-            return f"comfyui:{self.id}:{active_models[0]['file']}"
-        return f"comfyui:{self.id}"
-
     def run(self, job: Job, settings: BaseModel, progress: Progress) -> Result:
-        """Execute this workflow pack on the configured ComfyUI server over HTTP."""
+        """Execute this workflow pack on the configured ComfyUI server over HTTP.
+
+        The whole job, its record included, uses the pack that is active as it starts: on a plugin
+        server an edit may swap the active pack while the job runs, and counts from the next job on.
+        """
+        pack = self.pack
+        role = pack.mapping.role
         progress.check_cancelled()
-        if self.role is Role.GENERATE:
+        if role is Role.GENERATE:
             if not isinstance(job.input, GenerateInput):
                 return Result.failure(
-                    f"{self.id} expects GenerateInput, got {type(job.input).__name__}",
+                    f"{pack.mapping.id} expects GenerateInput, got {type(job.input).__name__}",
                     seed=job.seed,
-                    model=self._default_model_ref(),
+                    model=_default_model_ref(pack),
                 )
             if job.input.mask is not None and job.input.base is None:
                 return Result.failure(
                     "a mask needs a base image to apply to",
                     seed=job.seed,
-                    model=self._default_model_ref(),
+                    model=_default_model_ref(pack),
                 )
             total = job.input.count
             file_prefix = "cand"
             default_ext = ".png"
-        elif self.role is Role.MOTION:
+        elif role is Role.MOTION:
             if not isinstance(job.input, MotionInput):
                 return Result.failure(
-                    f"{self.id} expects MotionInput, got {type(job.input).__name__}",
+                    f"{pack.mapping.id} expects MotionInput, got {type(job.input).__name__}",
                     seed=job.seed,
-                    model=self._default_model_ref(),
+                    model=_default_model_ref(pack),
                 )
             total = 1
             file_prefix = "clip"
             default_ext = ".mp4"
         else:
             return Result.failure(
-                f"{self.id}: unsupported role {self.role.value!r}",
+                f"{pack.mapping.id}: unsupported role {role.value!r}",
                 seed=job.seed,
-                model=self._default_model_ref(),
+                model=_default_model_ref(pack),
             )
 
         client = self._client()
@@ -607,7 +619,7 @@ class ComfyUIPlugin:
             except ComfyUIUnreachableError as exc:
                 if "cannot reach ComfyUI" in str(exc):
                     return Result.failure(
-                        f"{exc}{UNREACHABLE_HINT}", seed=job.seed, model=self._default_model_ref()
+                        f"{exc}{UNREACHABLE_HINT}", seed=job.seed, model=_default_model_ref(pack)
                     )
                 object_info = {}
             system_stats = client.get_system_stats(http, progress=progress)
@@ -618,7 +630,7 @@ class ComfyUIPlugin:
                 progress.check_cancelled()
                 step_label = (
                     f"generating candidate {index + 1}/{total}"
-                    if self.role is Role.GENERATE
+                    if role is Role.GENERATE
                     else "generating motion clip"
                 )
                 progress.report(index / total, step_label)
@@ -629,6 +641,7 @@ class ComfyUIPlugin:
                 cand_bytes = 0
                 try:
                     resolved = self._resolve_inputs(
+                        pack,
                         job,
                         seed_value=cand_seed,
                         uploaded=uploaded,
@@ -636,7 +649,7 @@ class ComfyUIPlugin:
                         http=http,
                         progress=progress,
                     )
-                    workflow, run_models = apply_mapping(self.pack, settings, resolved)
+                    workflow, run_models = apply_mapping(pack, settings, resolved)
                     active_models = _attach_model_versions(run_models, system_stats)
                     last_workflow = workflow
                     prompt_id = client.queue_prompt(http, workflow, client_id=client_id, progress=progress)
@@ -646,8 +659,8 @@ class ComfyUIPlugin:
                     history_entry = client.wait_for_history(http, prompt_id, progress=progress)
                     media_items = _extract_history_outputs(
                         history_entry,
-                        output_nodes=self.pack.mapping.outputs.nodes,
-                        media_keys=self.pack.mapping.outputs.media_keys,
+                        output_nodes=pack.mapping.outputs.nodes,
+                        media_keys=pack.mapping.outputs.media_keys,
                     )
                     if not media_items:
                         raise ComfyUIError(f"ComfyUI prompt {prompt_id} produced no output files")
@@ -682,23 +695,23 @@ class ComfyUIPlugin:
                         return Result.failure(
                             str(exc),
                             seed=job.seed,
-                            model=self._default_model_ref(active_models),
+                            model=_default_model_ref(pack, active_models),
                         )
                     partial_error = f"candidate {index + 1}/{total}: {exc}"
                     break
-                done_label = f"candidate {index + 1}/{total}" if self.role is Role.GENERATE else "clip ready"
+                done_label = f"candidate {index + 1}/{total}" if role is Role.GENERATE else "clip ready"
                 progress.report((index + 1) / total, done_label)
 
         provenance = collect_provenance(
-            last_workflow if last_workflow is not None else self.pack.workflow,
+            last_workflow if last_workflow is not None else pack.workflow,
             object_info=object_info,
             system_stats=system_stats,
             installed_custom_nodes=installed_custom_nodes,
         )
         data: dict[str, Any] = {
-            "pack_id": self.id,
-            "workflow_hash": self.pack.workflow_hash,
-            "mapping_hash": self.pack.mapping_hash,
+            "pack_id": pack.mapping.id,
+            "workflow_hash": pack.workflow_hash,
+            "mapping_hash": pack.mapping_hash,
             "comfyui_version": provenance["comfyui_version"],
             "prompt_ids": prompt_ids,
             "models": active_models,
@@ -707,16 +720,16 @@ class ComfyUIPlugin:
             "output_count": len(outputs),
             "requested_count": total,
         }
-        if self.pack.revision is not None:
-            data["workflow_revision"] = self.pack.revision
-        if self.pack.workflow_snapshot is not None:
-            data["workflow_snapshot"] = self.pack.workflow_snapshot
-        if self.pack.mapping_snapshot is not None:
-            data["mapping_snapshot"] = self.pack.mapping_snapshot
-        licence = self._resolved_model_licence(active_models)
+        if pack.revision is not None:
+            data["workflow_revision"] = pack.revision
+        if pack.workflow_snapshot is not None:
+            data["workflow_snapshot"] = pack.workflow_snapshot
+        if pack.mapping_snapshot is not None:
+            data["mapping_snapshot"] = pack.mapping_snapshot
+        licence = _resolved_model_licence(pack, active_models)
         data[DATA_MODEL_LICENCE] = licence.to_json()
-        if self.pack.mapping.model_license is not None:
-            data["model_license"] = self.pack.mapping.model_license.model_dump(
+        if pack.mapping.model_license is not None:
+            data["model_license"] = pack.mapping.model_license.model_dump(
                 mode="json", exclude={"no_service_use", "attribution_required"}
             )
         if partial_error is not None:
@@ -726,5 +739,5 @@ class ComfyUIPlugin:
             outputs,
             data=data,
             seed=job.seed,
-            model=self._default_model_ref(active_models),
+            model=_default_model_ref(pack, active_models),
         )

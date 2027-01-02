@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import { after, before, describe, test } from "node:test";
 import type { Browser } from "playwright-core";
-import { BROWSERS, browserNames, unrouteAndWait } from "./harness.ts";
+import { BROWSERS, browserNames, listenForBrowser, unrouteAndWait } from "./harness.ts";
 
 const ROUNDS = 25;
 const STEP_TIMEOUT_MS = 5_000;
@@ -30,14 +30,10 @@ for (const name of browserNames) {
     let browser: Browser;
 
     before(async () => {
-      server = http.createServer((req, res) => {
+      ({ server, origin: base } = await listenForBrowser(() => http.createServer((req, res) => {
         res.writeHead(200, { "content-type": "text/plain" });
         res.end(req.url ?? "/");
-      });
-      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-      const address = server.address();
-      assert.ok(address && typeof address !== "string", "local server must bind a port");
-      base = `http://127.0.0.1:${address.port}`;
+      })));
       browser = await BROWSERS[name]!.launch();
     });
 
