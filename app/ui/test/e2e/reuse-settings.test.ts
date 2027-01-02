@@ -85,6 +85,8 @@ for (const name of browserNames) {
 
       page = await openUi(browser, env);
       await page.getByTestId("fill-advanced-toggle").click();
+      // A lost click (#166) is reported here; later steps also find some of their controls in the Intent view.
+      await page.getByTestId("fill-advanced-settings").waitFor();
       await page.getByTestId("generate-plugin-select").selectOption(ID);
       const key = page.locator("#plugin-settings-generate_key-test_api_key_env");
       const steps = page.locator("#plugin-settings-generate_key-test_steps");
