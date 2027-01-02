@@ -2,7 +2,7 @@
 // Without an app: the shell's log and the process are stand-ins.
 import assert from "node:assert/strict";
 import { type TestContext, test } from "node:test";
-import { type QuitLimits, quitProgress, waitForQuit } from "./app-quit.ts";
+import { type QuitLimits, quitProgress, waitForQuit } from "../app-quit.ts";
 
 const line = (text: string): string => `2026-12-24T16:15:20.399+09:00 INFO    shell-main main: ${text}\n`;
 const READY = line("core ready");

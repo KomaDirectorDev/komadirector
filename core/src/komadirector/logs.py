@@ -46,13 +46,14 @@ import os
 import queue
 import re
 import sys
+import sysconfig
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Iterator, Mapping, MutableSequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, MutableSequence
 from datetime import datetime
 from pathlib import Path
-from types import TracebackType
+from types import CodeType, ModuleType, TracebackType
 from typing import Literal
 from urllib.parse import quote, quote_plus
 
@@ -461,6 +462,82 @@ def log_error_detail(logger: logging.Logger, error: BaseException, level: int = 
     message is empty). Pair it with a default record that carries `describe_error(error)`."""
     if str(error):
         logger.log(level, "%s: %s", type(error).__name__, str(error), extra={"raw": True})
+
+
+MAX_FAILURE_ERRORS = 8
+"""How many errors `describe_failure` names: causes and members of groups count."""
+
+
+def _trusted_module(name: object) -> ModuleType | None:
+    """The imported module `name` if it is a file of the core, or of Python or an installed package."""
+    module = sys.modules.get(name) if isinstance(name, str) else None
+    if module is None or not isinstance(name, str):
+        return None
+    top, *inner = name.split(".")
+    if top in sys.stdlib_module_names:
+        return module
+    file = Path(getattr(module, "__file__", None) or "")
+    if top == __name__.partition(".")[0]:
+        stem = file.parent if file.stem == "__init__" else file.with_suffix("")
+        return module if stem == Path(__file__).parent.joinpath(*inner) else None
+    installed = (sysconfig.get_path("purelib"), sysconfig.get_path("platlib"))
+    return module if any(file.is_relative_to(folder) for folder in installed) else None
+
+
+def _known_type(error: BaseException) -> str:
+    """The name of the error's type, or of its nearest base that its own trusted module has by that name."""
+    for cls in type(error).__mro__:
+        module = _trusted_module(cls.__module__)
+        name: str = cls.__name__
+        if module is not None and vars(module).get(name) is cls:
+            return name
+    return "BaseException"
+
+
+def _core_place(error: BaseException, passing: Collection[CodeType]) -> str:
+    """Where in the core's own code `error` happened, `at <module>:<line>`: the innermost such frame."""
+    package = __name__.partition(".")[0]
+    place = "outside the core's own code"
+    for frame, line in traceback.walk_tb(error.__traceback__):
+        name = str(frame.f_globals.get("__name__"))
+        if name.partition(".")[0] != package or frame.f_code in passing:
+            continue
+        module = _trusted_module(name)
+        if module is not None and vars(module) is frame.f_globals:
+            place = f"at {name}:{line}"
+    return place
+
+
+def describe_failure(error: BaseException, passing: Collection[CodeType] = ()) -> str:
+    """What failed and where in the core's own code, for a default log record.
+
+    Args:
+        error: The error, with its traceback.
+        passing: Code that only calls the rest of the app (a middleware), so its frames say nothing
+            about where an error happened.
+
+    Returns:
+        The error's type and the module and line of its innermost frame in the core, then the same for
+        its cause, or the error it was raised while handling, and for the members of a group: at most
+        `MAX_FAILURE_ERRORS`, and one `...` for what is left out. A type that is not one of Python, the
+        core or an installed package is named as its nearest base that is. Never a message or a path.
+    """
+    seen: set[int] = set()
+
+    def describe(e: BaseException) -> str:
+        if id(e) in seen or len(seen) >= MAX_FAILURE_ERRORS:
+            return "..."
+        seen.add(id(e))
+        text = f"{_known_type(e)} {_core_place(e, passing)}"
+        if isinstance(e, BaseExceptionGroup):
+            members = [describe(member) for member in e.exceptions[:MAX_FAILURE_ERRORS]]
+            shown = [member for member in members if member != "..."]
+            left_out = ["..."] if len(shown) < len(e.exceptions) else []
+            text += f" [{', '.join(shown + left_out)}]"
+        cause = e.__context__ if e.__cause__ is None and not e.__suppress_context__ else e.__cause__
+        return f"{text} (from {describe(cause)})" if cause is not None else text
+
+    return describe(error)
 
 
 # ---------------------------------------------------------------------------------------- context

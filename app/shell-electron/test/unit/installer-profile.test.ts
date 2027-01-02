@@ -4,11 +4,11 @@ import path from "node:path";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { buildSync } from "esbuild";
-import { PRODUCT_NAME, UPDATE_TEST_APP } from "../installer/config.ts";
-import { settingsPath } from "../src/theme.ts";
+import { PRODUCT_NAME, UPDATE_TEST_APP } from "../../installer/config.ts";
+import { settingsPath } from "../../src/theme.ts";
 
 const startup = buildSync({
-  entryPoints: [path.resolve(import.meta.dirname, "../src/main.ts")],
+  entryPoints: [path.resolve(import.meta.dirname, "../../src/main.ts")],
   bundle: true,
   packages: "external",
   platform: "node",
