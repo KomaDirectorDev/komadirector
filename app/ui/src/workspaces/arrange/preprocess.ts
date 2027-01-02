@@ -79,17 +79,13 @@ export function saveStepSettings(
   return updateStepSettings(steps, index, settings).map((step, i) => (i === index ? { ...step, settingsSaved: true } : step));
 }
 
-/** Preprocess jobs belonging to `cutId`, matched by structured `cutId` when present or the legacy tag. */
-export function cutPreprocessJobs<J extends Pick<Job, "role" | "tag"> & { cutId?: string | null }>(jobs: readonly J[], cutId: string): J[] {
-  const prefix = `preprocess ${cutId} `;
-  const exact = `preprocess ${cutId}`;
-  return jobs.filter(
-    (job) => job.role === "preprocess" && (job.cutId != null ? job.cutId === cutId : job.tag === exact || job.tag.startsWith(prefix)),
-  );
+/** Preprocess jobs belonging to `cutId`, matched by structured `cutId`. */
+export function cutPreprocessJobs<J extends Pick<Job, "role" | "cutId">>(jobs: readonly J[], cutId: string): J[] {
+  return jobs.filter((job) => job.role === "preprocess" && job.cutId === cutId);
 }
 
 /** Whether a preprocess job of `cutId` has not finished. */
-export function isCutPreprocessRunning(jobs: readonly (Pick<Job, "role" | "state" | "tag"> & { cutId?: string | null })[], cutId: string): boolean {
+export function isCutPreprocessRunning(jobs: readonly Pick<Job, "role" | "state" | "cutId">[], cutId: string): boolean {
   return cutPreprocessJobs(jobs, cutId).some((j) => j.state === "queued" || j.state === "running");
 }
 

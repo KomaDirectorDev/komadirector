@@ -395,7 +395,9 @@ def _check_cuts_seen(
         log.info("page splits refused: the order of the cuts changed since")
         raise SplitsCutsConflictError("the order of the cuts changed meanwhile; nothing was saved")
     last = max((i for i, cut_id in enumerate(order) if cut_id in own), default=-1)
-    if any(cut_id not in steps_seen for cut_id in order[first + 1 : last]):
+    if [cut_id for cut_id in order if cut_id not in gone] != left and any(
+        cut_id not in steps_seen for cut_id in order[first + 1 : last]
+    ):
         log.info("page splits refused: a cut was inserted between this page's cuts since")
         raise SplitsCutsConflictError("the order of the cuts changed meanwhile; nothing was saved")
 

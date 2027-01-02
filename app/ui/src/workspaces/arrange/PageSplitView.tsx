@@ -259,7 +259,7 @@ export function PageSplitView({
           const check = await validateSettings.mutateAsync({ pluginId: plugin.id, values: cleanSettings });
           return check.ok ? { ok: true, settings: check.settings ?? cleanSettings } : { ok: false, issues: check.issues };
         },
-        submit: async (settings, signal) => {
+        submit: async (settings) => {
           const submitted = await call(
             client.api.POST("/jobs", {
               body: {
@@ -268,7 +268,6 @@ export function PageSplitView({
                 settings: settings as Record<string, never>,
                 tag: `segment ${page.name ?? page.id}`,
               },
-              ...(signal && { signal }),
               ...inOpening(opening),
             }),
           );
@@ -286,6 +285,7 @@ export function PageSplitView({
             submittedId,
             { signal },
           ),
+        cancelJob: (jobId) => call(client.api.POST("/jobs/{job_id}/cancel", { params: { path: { job_id: jobId } }, ...inOpening(opening) })),
         jobs: async (signal) =>
           (await call(client.api.GET("/jobs", signal ? { signal } : undefined))).jobs.filter((job) => job.opening === null || job.opening === opening),
         apply: (runId, revision) => actions.applyPageSegmentRun.mutateAsync({ opening, pageId: page.id, runId, revision }),
@@ -659,9 +659,9 @@ export function PageSplitView({
         ) : null}
         {segmenting ? (
           <div className="banner row" role="status" data-testid="segmenting-status">
-            <span>Running {run.running}…</span>
+            <span>{run.applying ? `Applying splits from ${run.running}…` : `Running ${run.running}…`}</span>
             <button type="button" data-testid="cancel-segment" onClick={() => cancelSegmentRun(page.id)}>
-              Cancel
+              {run.applying ? "Stop waiting" : "Cancel"}
             </button>
           </div>
         ) : null}

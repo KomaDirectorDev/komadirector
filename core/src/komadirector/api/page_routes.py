@@ -45,14 +45,14 @@ def create_router(state: CoreState) -> APIRouter:
         """Write the splits a segmentation run found to its page.
 
         Answers 409 `SplitsJobError` without writing anything while an unfinished job makes something
-        for a gap that would go away with a replaced cut.
+        for a cut or gap that would go away with a replaced cut.
         """
         with state.project() as op:
             record = state.runs().get(body.run_id)
             if record is None:
                 raise JobNotFoundError(f"no run {body.run_id!r}")
             page, cuts = page_ops.apply_segment_run(
-                op, page_id, record, apply=body.apply, filling=state.gaps_being_filled()
+                op, page_id, record, apply=body.apply, filling=state.splits_being_blocked()
             )
             view = project_view(op)
         project_changed(state, "pages.splits", opening=op.opening)
@@ -68,8 +68,8 @@ def create_router(state: CoreState) -> APIRouter:
         409 `SplitsConflictError` without writing anything. `cutsWas` does the same for the
         preprocessing steps and the order of the cuts, and `workWas` for the other work on removed
         cuts (409 `SplitsCutsConflictError`). While an
-        unfinished job makes something for a gap that would go away with a removed cut, the answer is
-        409 `SplitsJobError`.
+        unfinished job makes something for a cut or gap that would go away with a removed cut, the
+        answer is 409 `SplitsJobError`.
         """
         with state.project() as op:
             before_rev = op.revision
@@ -97,7 +97,7 @@ def create_router(state: CoreState) -> APIRouter:
                 was=was,
                 cuts_was=cuts_was,
                 work_was=body.work_was,
-                filling=state.gaps_being_filled(),
+                filling=state.splits_being_blocked(),
             )
             changed = op.revision != before_rev
             view = project_view(op)

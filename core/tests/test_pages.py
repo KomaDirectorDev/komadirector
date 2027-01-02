@@ -1140,3 +1140,51 @@ def test_cut_work_and_apply_splits_track_run_outputs_including_nested_children(t
     # With up-to-date work_was, removing `second` prunes both root and child run.outputs from the timeline.
     page_ops.apply_splits(op, page.id, [BOXES[0], BOXES[2]], cut_ids=[first, third], work_was=seen_child)
     assert [t.ref for t in op.project.timeline] == [first, third]
+
+
+def test_api_delete_and_redo_cut_are_not_blocked_by_preprocess_job(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """Only splits look at `cutId`; deleting a cut and redoing that removal stay allowed."""
+    _page, (first, second, third) = _split_page(client, tmp_path)
+    _call(
+        client,
+        "PUT",
+        f"/cuts/{second}/preprocess",
+        {"steps": [{"pluginId": "preprocess.fake-tone", "settings": {}}]},
+    )
+    _call(client, "POST", "/jobs/pause")
+    _call(client, "POST", f"/cuts/{second}/preprocess/run", {"useCache": False})
+
+    deleted = _call(client, "POST", "/cuts/delete", {"ids": [second]})
+    assert [c["id"] for c in deleted["project"]["cuts"]] == [first, third]
+
+    undone = _call(client, "POST", "/cuts/undo", {"step": deleted["undo"]["step"]})
+    assert [c["id"] for c in undone["project"]["cuts"]] == [first, second, third]
+
+    redone = _call(client, "POST", "/cuts/redo", {"step": undone["redo"]["step"]})
+    assert [c["id"] for c in redone["project"]["cuts"]] == [first, third]
+
+
+def test_api_splits_allow_inserted_cut_whose_place_does_not_change(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """A cut inserted before a removed trailing cut keeps its place and is not refused."""
+    page, (first, second, third) = _split_page(client, tmp_path)
+    seen = _cuts_was(_call(client, "GET", "/project"))
+    extra = _make_page_image(tmp_path / "extra.png", (64, 64))
+    inserted = _call(client, "POST", "/cuts/import", {"files": [str(extra)], "index": 2})["cuts"][0]["id"]
+    assert [c["id"] for c in _call(client, "GET", "/project")["project"]["cuts"]] == [
+        first,
+        second,
+        inserted,
+        third,
+    ]
+    body = {
+        "polygons": [BOXES[0], BOXES[1]],
+        "cutIds": [first, second],
+        "was": page["splits"],
+        "cutsWas": seen,
+    }
+    applied = _call(client, "PUT", f"/pages/{page['id']}/splits", body)
+    assert [c["id"] for c in applied["project"]["project"]["cuts"]] == [first, second, inserted]

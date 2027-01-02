@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import type { Browser, Dialog, Page } from "playwright-core";
+import { fetchRoute } from "../../../test/fetch-route.ts";
 import { BROWSERS, type Env, browserNames, openUi, saveOnFailure, settleShownGap, startEnv, unrouteAndWait, writeImages } from "./harness.ts";
 
 const box = (top: number, bottom: number) => [[5, top], [95, top], [95, bottom], [5, bottom]];
@@ -118,7 +119,7 @@ for (const name of browserNames) {
       await sent;
       const job = await generate();
       release();
-      await splitError("The splits were not applied because a job for a cut or gap they remove has not finished.");
+      await splitError("The splits were not applied because a job for a cut or gap they remove has not finished. Wait for it, resume the queue if it is paused, or cancel it, then apply them again.");
       assert.deepEqual(await order(), cutIds);
       assert.equal(await page.locator("[data-testid=split-polygon]").count(), 2, "the edits stay");
 
@@ -337,6 +338,95 @@ for (const name of browserNames) {
       await page.getByTestId("apply-splits").filter({ hasText: /^Apply splits$/ }).waitFor();
       assert.deepEqual(await order(), [cutIds[0], cutIds[2]]);
       assert.equal((await call(env.client.api.GET("/jobs"))).jobs.length, jobsBefore, "late validate did not submit a job");
+    });
+
+    test("Cancel cancels a queued segmentation job, including when POST /jobs answers after Cancel", async () => {
+      await openPage();
+      await call(env.client.api.POST("/jobs/pause"));
+      let releaseSubmit!: () => void;
+      const submitGate = new Promise<void>((resolve) => (releaseSubmit = resolve));
+      releasers.push(releaseSubmit);
+      let submitSent!: () => void;
+      const sent = new Promise<void>((resolve) => (submitSent = resolve));
+      let submittedId = "";
+      await page.route("**/jobs", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        const response = await fetchRoute(route);
+        const body = (await response.json()) as { id: string };
+        submittedId = body.id;
+        submitSent();
+        await submitGate;
+        await route.fulfill({ response });
+      }, { times: 1 });
+
+      await page.getByTestId("run-segment").click();
+      await sent;
+      await page.getByTestId("cancel-segment").filter({ hasText: "Cancel" }).click();
+      await page.getByTestId("segmenting-status").waitFor({ state: "detached" });
+      releaseSubmit();
+
+      const deadline = Date.now() + 10_000;
+      let state = "";
+      while (state !== "cancelled") {
+        assert.ok(Date.now() < deadline, `job ${submittedId} is cancelled (was ${state})`);
+        state = (await call(env.client.api.GET("/jobs/{job_id}", { params: { path: { job_id: submittedId } } }))).state;
+        if (state !== "cancelled") await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.deepEqual(await order(), cutIds);
+    });
+
+    test("Stop waiting while from-run is held before the core warns and later shows the written splits", async () => {
+      await openPage();
+      const { sent, release } = await hold(FROM_RUN);
+      await page.getByTestId("run-segment").click();
+      await sent;
+      const stopBtn = page.getByTestId("cancel-segment");
+      await stopBtn.filter({ hasText: "Stop waiting" }).waitFor();
+      await stopBtn.click();
+      await page.getByTestId("segmenting-status").waitFor({ state: "detached" });
+      await splitError("Stopped waiting: the splits may still be written. Check the page before splitting again.");
+      assert.deepEqual(await order(), cutIds);
+
+      // Releasing the held from-run writes the new splits and the page updates to show the truth.
+      release();
+      const deadline = Date.now() + 10_000;
+      while ((await order()).join(",") === cutIds.join(",")) {
+        assert.ok(Date.now() < deadline, "new splits committed after release");
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      const nextIds = await order();
+      await page.locator("[data-testid=split-list-item]").filter({ hasText: nextIds[0]! }).waitFor({ timeout: 10_000 });
+    });
+
+    test("Stop waiting after from-run wrote with its answer kept back rereads and shows the written splits", async () => {
+      await openPage();
+      let releaseAnswer!: () => void;
+      const answerGate = new Promise<void>((resolve) => (releaseAnswer = resolve));
+      releasers.push(releaseAnswer);
+      let written!: () => void;
+      const committed = new Promise<void>((resolve) => (written = resolve));
+      await page.route(FROM_RUN, async (route) => {
+        const response = await fetchRoute(route);
+        written();
+        await answerGate;
+        await route.fulfill({ response });
+      }, { times: 1 });
+
+      await page.getByTestId("run-segment").click();
+      await committed;
+      const nextIds = await order();
+      assert.notDeepEqual(nextIds, cutIds, "the core already wrote the new cuts");
+
+      const stopBtn = page.getByTestId("cancel-segment");
+      await stopBtn.filter({ hasText: "Stop waiting" }).waitFor();
+      await stopBtn.click();
+      await page.getByTestId("segmenting-status").waitFor({ state: "detached" });
+      await splitError("Stopped waiting: the splits may still be written. Check the page before splitting again.");
+      await page.locator("[data-testid=split-list-item]").filter({ hasText: nextIds[0]! }).waitFor({ timeout: 10_000 });
+
+      // Letting the kept-back HTTP answer arrive later does no harm.
+      releaseAnswer();
+      assert.deepEqual(await order(), nextIds);
     });
   });
 }

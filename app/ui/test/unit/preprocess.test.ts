@@ -44,7 +44,7 @@ const makeJob = (overrides: Partial<Job> = {}): Job => ({
   elapsedSec: null,
   opening: null,
   jobScope: null,
-  cutId: null,
+  cutId: "c001",
   saveError: null,
   outputs: [],
   data: {},
@@ -120,9 +120,9 @@ describe("arrange preprocess helpers", () => {
   });
 
   test("cutPreprocessJobs, isCutPreprocessRunning, and stepStatus reflect live jobs", () => {
-    const running = makeJob({ id: "j1", tag: "preprocess c001 (1/2)", state: "running", progress: 0.4 });
-    const otherCut = makeJob({ id: "j2", tag: "preprocess c002 (1/1)", state: "running" });
-    const failed = makeJob({ id: "j3", tag: "preprocess c001 (2/2)", pluginId: "preprocess.b", state: "failed" });
+    const running = makeJob({ id: "j1", cutId: "c001", tag: "preprocess c001 (1/2)", state: "running", progress: 0.4 });
+    const otherCut = makeJob({ id: "j2", cutId: "c002", tag: "preprocess c002 (1/1)", state: "running" });
+    const failed = makeJob({ id: "j3", cutId: "c001", tag: "preprocess c001 (2/2)", pluginId: "preprocess.b", state: "failed" });
 
     assert.deepEqual(
       cutPreprocessJobs([running, otherCut, failed], "c001").map((j) => j.id),
@@ -149,14 +149,15 @@ describe("arrange preprocess helpers", () => {
       null,
     );
 
-    // Structured cutId wins over tag: matches even with another tag, and ignores a matching tag for another cut.
+    // Structured cutId is authoritative: matches even with another tag, and ignores a tag-only or other-cut job.
     const byCutId = makeJob({ id: "j6", cutId: "c001", tag: "custom label", state: "queued" });
     const otherCutId = makeJob({ id: "j7", cutId: "c009", tag: "preprocess c001 (1/1)", state: "running" });
+    const tagOnly = makeJob({ id: "j8", cutId: null, tag: "preprocess c001 (1/1)", state: "running" });
     assert.deepEqual(
-      cutPreprocessJobs([byCutId, otherCutId], "c001").map((j) => j.id),
+      cutPreprocessJobs([byCutId, otherCutId, tagOnly], "c001").map((j) => j.id),
       ["j6"],
     );
     assert.equal(isCutPreprocessRunning([byCutId], "c001"), true);
-    assert.equal(isCutPreprocessRunning([otherCutId], "c001"), false);
+    assert.equal(isCutPreprocessRunning([otherCutId, tagOnly], "c001"), false);
   });
 });
