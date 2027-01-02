@@ -145,6 +145,8 @@ for (const name of browserNames) {
 
       // A2: type 5, type back to saved 4, then nudge right to 5 -> field shows 5, not .typed, and leaving does not stop.
       await offsetInput().fill("5");
+      // With another offset typed, Move is enabled once the page has finished the nudge above; until then arrow keys do nothing.
+      await page.locator("[data-testid=key-offset-apply]:enabled").waitFor();
       await offsetInput().fill("4");
       await marker(k1).focus();
       const nudgeA2 = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith(`/keys/${k1}/time`) && response.ok());
@@ -162,12 +164,15 @@ for (const name of browserNames) {
       // B3: dragging a key with a typed offset moves the key without replacing the typed text.
       await marker(k2).focus();
       await offsetInput().fill("5");
+      // The page has finished the nudge of k1; until then a drag does not start.
+      await page.locator("[data-testid=key-offset-apply]:enabled").waitFor();
       await dragToLeft(k2);
       await page.locator(`[data-testid=key-marker][data-key="${k2}"][aria-valuenow="1"].dragging`).waitFor();
       await page.mouse.up();
-      await page.locator(`[data-testid=key-marker][data-key="${k2}"][aria-valuenow="1"]`).waitFor();
-      // Move re-enables only after React processes the drag response and clears pendingMove.
+      // Move is enabled again once the page has handled the answer to the drag, also a refusal. Only then does the marker
+      // show the saved offset: while the answer is missing it shows the target.
       await page.locator("[data-testid=key-offset-apply]:enabled").waitFor();
+      await page.locator(`[data-testid=key-marker][data-key="${k2}"][aria-valuenow="1"]`).waitFor();
       assert.equal(await offsetInput().inputValue(), "5", "dragging must not replace typed text");
     });
 
@@ -239,13 +244,14 @@ for (const name of browserNames) {
       });
       try {
         const asked = page.waitForRequest("**/settings/validate");
+        const saved = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith("/intent") && response.ok());
         // Generate submits POST /jobs only after `saveIntent` (and its flushSync) has finished.
         const submitted = page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/jobs");
         await page.getByTestId("generate-btn").click();
         await asked;
         await step1.focus();
         release();
-        await submitted;
+        await Promise.all([saved, submitted]);
       } finally {
         await unrouteAndWait(page, release);
       }
@@ -312,9 +318,10 @@ for (const name of browserNames) {
       await offsetInput().fill("5");
       await marker(k1).focus();
       await marker(k1).press("ArrowLeft");
-      await page.locator(`[data-testid=key-marker][data-key="${k1}"][aria-valuenow="3"]`).waitFor();
-      // Move re-enables only after React processes the nudge response and clears pendingMove.
+      // Move is enabled again once the page has handled the answer to the nudge, also a refusal. Only then does the marker
+      // show the saved offset: while the answer is missing it shows the target.
       await page.locator("[data-testid=key-offset-apply]:enabled").waitFor();
+      await page.locator(`[data-testid=key-marker][data-key="${k1}"][aria-valuenow="3"]`).waitFor();
       assert.equal(await offsetInput().inputValue(), "5", "nudging never replaces typed text");
     });
 
@@ -496,8 +503,8 @@ for (const name of browserNames) {
       assert.equal(await intentField("Description").inputValue(), "they leave now");
       assert.equal(await page.getByTestId("saved-intent-changed").count(), 0, "no conflict for the visible value the user typed over");
 
-      // Forced opposite order (the CI race): the other actor saves before the page reads "rain" from GET /project.
-      // While the save response is held, "rain" stays; once the response arrives, the newer saved value shows with no conflict.
+      // Forced opposite order (the CI race): the other actor saves before the page reads "storm" from GET /project.
+      // While the save response is held, "storm" stays; once the response arrives, the newer saved value shows with no conflict.
       await pressSaveIntent();
       let releasePut!: () => void;
       let releaseGet!: () => void;
@@ -521,11 +528,15 @@ for (const name of browserNames) {
         await intentField("Description").fill("storm");
         await saveIntentBtn().click();
         await coreHasOwn;
-        // Another actor overwrites before any GET /project returns "storm".
+        // Another actor overwrites before any GET /project returns "storm", and fills in Keep, which the user did not change.
         await call(env.client.api.PUT("/gaps/{after}/{before}/intent", {
-          params: { path: { after: a, before: b } }, body: { intent: { description: "clear sky" }, keyIds: [] },
+          params: { path: { after: a, before: b } }, body: { intent: { description: "clear sky", keep: ["hat"] }, keyIds: [] },
         }));
         releaseGet();
+        // "hat" on screen: the page holds the other actor's save, and its own is still unanswered.
+        await page.waitForFunction(() => [...document.querySelectorAll("[data-testid=intent-card] textarea")].some((field) => (field as HTMLTextAreaElement).value === "hat"));
+        assert.equal(await intentField("Description").inputValue(), "storm", "the user's text stays until its save is answered");
+        assert.equal(await page.getByTestId("saved-intent-changed").count(), 0, "no question while the save is unanswered");
         // Release the delayed PUT response; the page adopts "clear sky" cleanly with no conflict banner.
         releasePut();
         await page.waitForFunction(() => (document.querySelector("[data-testid=intent-card] textarea") as HTMLTextAreaElement | null)?.value === "clear sky");
