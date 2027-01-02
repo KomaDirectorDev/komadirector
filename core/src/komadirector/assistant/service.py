@@ -2174,10 +2174,13 @@ class AssistantService:
                     self._unsaved[target.instance] = self._project
                 self._plan_id = None
                 self._request = text
-                self._set_state("busy", "working")
-                assert target.prompts is not None
-                target.queued = time.monotonic()
-                _on_loop(target.loop, target.prompts.put_nowait, (text, blocks))
+                try:
+                    self._set_state("busy", "working")
+                    target.queued = time.monotonic()
+                    self._hand_over(target, (text, blocks))
+                except Exception as e:
+                    self._not_handed_over(target, e)
+                    raise AssistantError("the message did not reach the agent; send it again") from e
             log.info("assistant message queued for thread %d", target.instance)
 
         with timer:
@@ -2190,6 +2193,39 @@ class AssistantService:
             else:
                 commit_now()
         await self._save_beside_loop(target, "a message")
+
+    @staticmethod
+    def _hand_over(thread: AssistantThread, message: Prompt) -> None:
+        """Queue `message` for the agent. Unlike `_on_loop` this fails when the thread's loop is closed:
+        nobody would ever take the message."""
+        assert thread.prompts is not None
+        if thread.loop is None or thread.loop is _running_loop():
+            thread.prompts.put_nowait(message)
+        else:
+            thread.loop.call_soon_threadsafe(thread.prompts.put_nowait, message)
+
+    def _not_handed_over(self, thread: AssistantThread, error: Exception) -> None:
+        """Under the lock: nothing runs for the message just accepted, so the user can send again.
+
+        The message stays in the conversation, with a notice, and counts as unsaved until a save has it:
+        the next turn's, or the one at the thread's end. Never raises: the request fails with its reason.
+        """
+        log.warning(
+            "assistant thread %d: a message could not be handed to the agent (%s)",
+            thread.instance,
+            logs.describe_error(error),
+        )
+        logs.log_error_detail(log, error)
+        try:
+            self._set_state("ready", thread=thread)
+            self._new(
+                "notice",
+                thread,
+                title="Not sent",
+                text="The message above did not reach the agent. You can send it again.",
+            )
+        except Exception as e:  # the state is set before it is announced; a client reads it again
+            log.warning("assistant status after a failed message not sent (%s)", logs.describe_error(e))
 
     def cancel_target(self) -> tuple[Any, str] | None:
         """What `cancel_session` acts on, taken now (under the caller's opening check).
