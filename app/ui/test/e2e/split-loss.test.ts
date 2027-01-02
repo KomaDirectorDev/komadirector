@@ -282,5 +282,24 @@ for (const name of browserNames) {
       await splitError("The splits were not applied because work on a cut they remove, or the order of the cuts, changed first.");
       assert.deepEqual(await order(), [cutIds[0], inserted, cutIds[1], cutIds[2]]);
     });
+
+    test("an unanswered segmentation request can be cancelled, and a late answer does no harm", async () => {
+      await openPage();
+      const { sent, release } = await hold("**/plugins/*/validate");
+      await page.getByTestId("run-segment").click();
+      await sent;
+      await page.getByTestId("segmenting-status").waitFor();
+      await page.getByTestId("cancel-segment").click();
+      await page.getByTestId("segmenting-status").waitFor({ state: "detached" });
+
+      // Release the unanswered validate response after Cancel: it must not submit a job or overwrite splits.
+      const jobsBefore = (await call(env.client.api.GET("/jobs"))).jobs.length;
+      release();
+      await deleteSecond();
+      await page.getByTestId("apply-splits").click();
+      await page.getByTestId("apply-splits").filter({ hasText: /^Apply splits$/ }).waitFor();
+      assert.deepEqual(await order(), [cutIds[0], cutIds[2]]);
+      assert.equal((await call(env.client.api.GET("/jobs"))).jobs.length, jobsBefore, "late validate did not submit a job");
+    });
   });
 }

@@ -142,6 +142,7 @@ export function PageSplitView({
   /** The segmentation started on this page; the ones of other pages say and block nothing here. */
   const run = useSegmentRuns((s) => s.pages[page.id]);
   const startSegmentRun = useSegmentRuns((s) => s.start);
+  const cancelSegmentRun = useSegmentRuns((s) => s.cancel);
   const dismissRun = useSegmentRuns((s) => s.dismiss);
   const segmenting = run?.running != null;
   /** Why something failed, by page ID: an answer can come after the user went to another page. */
@@ -258,7 +259,7 @@ export function PageSplitView({
           const check = await validateSettings.mutateAsync({ pluginId: plugin.id, values: cleanSettings });
           return check.ok ? { ok: true, settings: check.settings ?? cleanSettings } : { ok: false, issues: check.issues };
         },
-        submit: async (settings) => {
+        submit: async (settings, signal) => {
           const submitted = await call(
             client.api.POST("/jobs", {
               body: {
@@ -267,6 +268,7 @@ export function PageSplitView({
                 settings: settings as Record<string, never>,
                 tag: `segment ${page.name ?? page.id}`,
               },
+              ...(signal && { signal }),
               ...inOpening(opening),
             }),
           );
@@ -274,7 +276,7 @@ export function PageSplitView({
         },
         wait: (submittedId, signal) =>
           waitForJobResult(
-            (jobId) => call(client.api.GET("/jobs/{job_id}", { params: { path: { job_id: jobId } } })),
+            (jobId) => call(client.api.GET("/jobs/{job_id}", { params: { path: { job_id: jobId } }, signal })),
             (onEvent, onOpen) =>
               client.events(onEvent, {
                 onState: (s) => {
@@ -284,7 +286,8 @@ export function PageSplitView({
             submittedId,
             { signal },
           ),
-        jobs: async () => (await call(client.api.GET("/jobs"))).jobs.filter((job) => job.opening === null || job.opening === opening),
+        jobs: async (signal) =>
+          (await call(client.api.GET("/jobs", signal ? { signal } : undefined))).jobs.filter((job) => job.opening === null || job.opening === opening),
         apply: (runId, revision) => actions.applyPageSegmentRun.mutateAsync({ opening, pageId: page.id, runId, revision }),
         reread: rereadProject,
       });
@@ -655,9 +658,12 @@ export function PageSplitView({
           </div>
         ) : null}
         {segmenting ? (
-          <p className="banner muted" data-testid="segmenting-status">
-            Running {run.running}…
-          </p>
+          <div className="banner row" role="status" data-testid="segmenting-status">
+            <span>Running {run.running}…</span>
+            <button type="button" data-testid="cancel-segment" onClick={() => cancelSegmentRun(page.id)}>
+              Cancel
+            </button>
+          </div>
         ) : null}
 
         <div

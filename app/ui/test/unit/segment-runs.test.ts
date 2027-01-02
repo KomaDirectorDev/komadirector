@@ -7,7 +7,7 @@ import { type DraftSave, draftsToSave, hasProjectDrafts, registerDraft, register
 import { gapEnds, gapKey, gapTag } from "../../src/workspaces/fill/model.ts";
 import { applyQuestion, replaceQuestion } from "../../src/workspaces/arrange/attachedWork.ts";
 import { SPLITS_JOB } from "../../src/workspaces/arrange/splits.ts";
-import { KEPT_CHANGING, type SegmentSteps, type SegmentedProject, gainedWork, makesFor, notApplied, useSegmentRuns } from "../../src/workspaces/arrange/segmentRuns.ts";
+import { KEPT_CHANGING, REQUEST_TIMED_OUT, type SegmentSteps, type SegmentedProject, gainedWork, makesFor, notApplied, useSegmentRuns } from "../../src/workspaces/arrange/segmentRuns.ts";
 
 const runs = () => useSegmentRuns.getState();
 const run = (page: string) => runs().pages[page];
@@ -475,3 +475,86 @@ test("only a result kept out by a job says to deal with that job before another 
   assert.match(notApplied(["gaps", JOB]), /\. Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again to replace them\.$/);
   assert.match(notApplied(["gaps"]), /\. Run it again to replace them\.$/);
 });
+
+for (const stepName of ["check", "submit", "jobs", "apply", "reread"] as const) {
+  test(`cancelling frees a page stuck on an unanswered ${stepName} request, and a late answer does no harm`, async () => {
+    let resolveLate!: () => void;
+    let submitted = 0;
+    const applied: string[] = [];
+    const hang = () => new Promise<never>((resolve) => {
+      resolveLate = () => resolve(undefined as never);
+    });
+    const steps: Partial<SegmentSteps> = {
+      check: async () => (stepName === "check" ? (await hang(), { ok: true as const, settings: {} }) : { ok: true as const, settings: {} }),
+      submit: async () => {
+        if (stepName === "submit") await hang();
+        submitted += 1;
+        return `job-${submitted}`;
+      },
+      wait: async (id) => ({ id, state: "succeeded" }),
+      jobs: async () => (stepName === "jobs" ? (await hang(), []) : []),
+      apply: async (id) => {
+        if (stepName === "apply") await hang();
+        if (stepName === "reread") throw new CoreError("ProjectChangedError", "changed", 409);
+        applied.push(id);
+      },
+      reread: async () => {
+        if (stepName === "reread") await hang();
+      },
+    };
+    const first = runs().start("p1", "segment.any", project(), { project, ...steps } as SegmentSteps);
+    while (!resolveLate) await tick();
+    assert.equal(run("p1")?.running, "segment.any");
+
+    runs().cancel("p1");
+    assert.deepEqual(run("p1"), { running: null, error: null, issues: [] });
+
+    // A second run can start right away; the late answer to the first must not clobber it or write.
+    const second = started("p1");
+    assert.equal(run("p1")?.running, "segment.any");
+    resolveLate();
+    await first;
+    await tick();
+    assert.equal(run("p1")?.running, "segment.any", "the late answer did not clear the second run");
+    if (stepName !== "apply") assert.deepEqual(applied, [], "the cancelled run never applied");
+    if (stepName === "check") assert.equal(submitted, 0, "the cancelled check never submitted");
+    await second.finish({ state: "succeeded" });
+    assert.deepEqual(second.applied, ["job of p1"]);
+  });
+
+  test(`an unanswered ${stepName} request times out, and a late answer does no harm`, async () => {
+    let resolveLate!: () => void;
+    let submitted = 0;
+    const applied: string[] = [];
+    const hang = () => new Promise<never>((resolve) => {
+      resolveLate = () => resolve(undefined as never);
+    });
+    const steps: SegmentSteps = {
+      project,
+      check: async () => (stepName === "check" ? (await hang(), { ok: true as const, settings: {} }) : { ok: true as const, settings: {} }),
+      submit: async () => {
+        if (stepName === "submit") await hang();
+        submitted += 1;
+        return `job-${submitted}`;
+      },
+      wait: async (id) => ({ id, state: "succeeded" }),
+      jobs: async () => (stepName === "jobs" ? (await hang(), []) : []),
+      apply: async (id) => {
+        if (stepName === "apply") await hang();
+        if (stepName === "reread") throw new CoreError("ProjectChangedError", "changed", 409);
+        applied.push(id);
+      },
+      reread: async () => {
+        if (stepName === "reread") await hang();
+      },
+    };
+    await runs().start("p1", "segment.any", project(), steps, { requestTimeoutMs: 20 });
+    assert.deepEqual(run("p1"), { running: null, error: REQUEST_TIMED_OUT, issues: [] });
+    // Late answer after timeout does nothing.
+    resolveLate();
+    await tick();
+    assert.deepEqual(run("p1"), { running: null, error: REQUEST_TIMED_OUT, issues: [] });
+    if (stepName !== "apply") assert.deepEqual(applied, []);
+    if (stepName === "check") assert.equal(submitted, 0);
+  });
+}
