@@ -15,8 +15,41 @@ export interface SaveNotice {
 
 /** `mutationKey` of the assistant's controls: they name an opening but change no project, and may take long. */
 export const ASSISTANT_MUTATION = ["assistant"] as const;
+/** `mutationKey` of gap prompt saves so a newer successful save of the same gap and field supersedes an earlier failure. */
+export const PROMPT_MUTATION = ["prompt"] as const;
+/** `mutationKey` of gap intent saves so a successful retry for the same gap supersedes an earlier conflict failure. */
+export const INTENT_MUTATION = ["intent"] as const;
+/**
+ * `mutationKey` of long project edits (imports, undo of an import, page splits): Save and Save as do not run their
+ * timeout while one of these is pending, and start it once the last one finishes.
+ */
+export const LONG_EDIT_MUTATION = ["long-edit"] as const;
 
 type AnyMutation = Mutation<unknown, Error, unknown, unknown>;
+
+interface GapMutationVars {
+  after?: unknown;
+  before?: unknown;
+  text?: unknown;
+  negative?: unknown;
+}
+
+/** Whether a failed prompt or intent mutation was superseded by a later successful save for the same gap and fields. */
+function superseded(edit: AnyMutation, all: readonly AnyMutation[]): boolean {
+  const key = edit.options.mutationKey?.[0];
+  if (key !== PROMPT_MUTATION[0] && key !== INTENT_MUTATION[0]) return false;
+  const vars = edit.state.variables as GapMutationVars | undefined;
+  const later = all.filter((other) =>
+    other.mutationId > edit.mutationId
+    && other.state.status === "success"
+    && other.options.mutationKey?.[0] === key
+    && (other.state.variables as GapMutationVars | undefined)?.after === vars?.after
+    && (other.state.variables as GapMutationVars | undefined)?.before === vars?.before,
+  );
+  if (key === INTENT_MUTATION[0]) return later.length > 0;
+  const fields = (["text", "negative"] as const).filter((field) => vars?.[field] !== undefined);
+  return fields.length > 0 && fields.every((field) => later.some((other) => (other.state.variables as GapMutationVars | undefined)?.[field] !== undefined));
+}
 
 /** The project Save was asked for, and how to notice that another one is shown. */
 export interface SaveCheck {
@@ -25,13 +58,20 @@ export interface SaveCheck {
   opening: string;
   openingNow: () => string | undefined;
   onOpeningChange: (changed: () => void) => () => void;
+  /** Maximum time Save waits for edits before failing with `NO_ANSWER`; defaults to `SAVE_TIMEOUT_MS`. */
+  timeoutMs?: number;
 }
 
 /**
  * `switched`: another project is shown, so nothing is said about this one. `failed`: an edit was not written.
- * `done`: every edit was, and `unapplied` names the drafts that are still only on screen.
+ * `timed-out`: Save reached its limit while edits were still pending (`SAVE_NO_ANSWER`).
+ * `done`: every edit was written, and `unapplied` names the drafts that are still only on screen.
  */
-export type SaveOutcome = { kind: "switched" } | { kind: "failed"; error: Error } | { kind: "done"; unapplied: string[] };
+export type SaveOutcome =
+  | { kind: "switched" }
+  | { kind: "failed"; error: Error }
+  | { kind: "timed-out" }
+  | { kind: "done"; unapplied: string[] };
 
 /** How often Save sends drafts typed again while it waited, before it names them instead. */
 const COMMIT_ROUNDS = 3;
@@ -47,8 +87,14 @@ export interface LeaveLimits {
   timeoutMs: number;
 }
 
-/** What the user is told when the core did not answer within `LeaveLimits`. */
+/** How long Save waits for pending non-long edits before returning `timed-out` instead of staying on "Saving…". */
+export const SAVE_TIMEOUT_MS = 5_000;
+
+/** What the user is told when leaving timed out (`LeaveLimits`). */
 export const NO_ANSWER = "The core did not answer in time";
+
+/** What the user is told when Save or Save as timed out while edits were still pending. */
+export const SAVE_NO_ANSWER = "Not saved yet: the core has not answered.";
 
 /**
  * Saves the drafts that can be saved, waits for the opening's edits and reports how they ended. A draft being applied
@@ -56,7 +102,7 @@ export const NO_ANSWER = "The core did not answer in time";
  * `done`, however other edits ended.
  */
 export async function settleProjectEdits(
-  { mutations, opening, openingNow, onOpeningChange }: SaveCheck,
+  { mutations, opening, openingNow, onOpeningChange, timeoutMs = SAVE_TIMEOUT_MS }: SaveCheck,
   leaving?: LeaveLimits,
 ): Promise<SaveOutcome> {
   /** The edits waited for: those on their way when asked, and those that start meanwhile. */
@@ -68,33 +114,53 @@ export async function settleProjectEdits(
   };
   const scan = () => mutations.getAll().forEach(watch);
   let wake: () => void = () => {};
+  const longPending = () =>
+    [...edits].some((edit) => edit.state.status === "pending" && edit.options.mutationKey?.[0] === LONG_EDIT_MUTATION[0]);
+  let late = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const startTimer = (ms: number) => {
+    timer = setTimeout(() => {
+      late = true;
+      wake();
+    }, ms);
+  };
+  /** For Save / Save as, pauses the limit while any long edit is pending and starts it once the last one finishes. */
+  const syncTimer = () => {
+    if (leaving) return;
+    if (longPending()) {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    } else if (timer === undefined && !late) {
+      startTimer(timeoutMs);
+    }
+  };
   const stops = [
     mutations.subscribe((event) => {
       if (event.mutation) watch(event.mutation);
+      syncTimer();
       wake();
     }),
     onDraftsSettled(() => wake()),
     onOpeningChange(() => wake()),
   ];
   const switched = () => openingNow() !== opening;
-  let late = false;
-  const timer = leaving && setTimeout(() => {
-    late = true;
-    wake();
-  }, leaving.timeoutMs);
+  if (leaving) startTimer(leaving.timeoutMs);
   /** Waits until `done`, the time is up, or another opening is shown: a request of the old one may never answer. */
   const until = async (done: () => boolean): Promise<void> => {
     for (;;) {
       // A turn of the event loop first: a queued edit starts, and a draft that was saved is unregistered.
       await new Promise((resolve) => setTimeout(resolve, 0));
       scan();
+      syncTimer();
       if (switched() || done() || late) return;
       await new Promise<void>((resolve) => (wake = resolve));
     }
   };
   try {
     scan();
-    let refused: Error | null = null;
+    syncTimer();
     /** Refused drafts: one whose apply failed has nothing under way any more, but the user must hear why. */
     const refusals = new Map<DraftSave, Error>();
     for (let round = 0; round < COMMIT_ROUNDS; round += 1) {
@@ -108,7 +174,6 @@ export async function settleProjectEdits(
         void Promise.resolve()
           .then(commit)
           .catch((reason: unknown) => {
-            refused ??= asError(reason);
             refusals.set(draft, asError(reason));
           })
           .finally(() => {
@@ -117,21 +182,24 @@ export async function settleProjectEdits(
           });
       }
       const answered = () => open === 0 && !hasQueuedEdits();
-      await until(() => answered() && (leaving !== undefined || [...edits].every((edit) => edit.state.status !== "pending")));
+      const settled = () => answered() && (leaving !== undefined || [...edits].every((edit) => edit.state.status !== "pending"));
+      await until(settled);
       if (switched()) return { kind: "switched" };
+      if (!settled()) return leaving ? { kind: "failed", error: new Error(NO_ANSWER) } : { kind: "timed-out" };
       if (leaving) {
-        if (!answered()) return { kind: "failed", error: new Error(NO_ANSWER) };
         const left = draftsToSave();
         const refusal = left.map((draft) => refusals.get(draft)).find((error) => error !== undefined);
         if (refusal) return { kind: "failed", error: refusal };
         if (!left.some((draft) => draft.commit)) break; // all typed text is saved
       }
-      const failed = [...edits].find((edit) => edit.state.status === "error");
+      const all = [...edits];
+      const failed = all.find((edit) => edit.state.status === "error" && !superseded(edit, all));
       if (failed) {
         const raw = asError(failed.state.error);
         return { kind: "failed", error: [...refusals.values()].find((error) => error.cause === raw) ?? raw };
       }
-      if (refused) return { kind: "failed", error: refused };
+      const refusal = draftsToSave().map((draft) => refusals.get(draft)).find((error) => error !== undefined);
+      if (refusal) return { kind: "failed", error: refusal };
     }
     return { kind: "done", unapplied: unappliedLabels(draftsToSave().filter((draft) => !draft.leaveOnly)) };
   } finally {

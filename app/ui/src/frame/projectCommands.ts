@@ -18,7 +18,7 @@ import { type ViewMove, type WorkspaceSwitch, guardWorkspace, useUi } from "../s
 import { activeGapList, resolveActiveGap, resolveShownGap } from "../workspaces/fill/model.ts";
 import { CLOSE_HELD_LOG, type Told, askAgainText, closeHeldBy, keepsProject, useLeaving, wouldLose } from "./leaving.ts";
 import { type CommandWork, type NotRunReason, type OpeningCommand, type ProjectCommand, whyNotRun } from "./notRun.ts";
-import { type LeaveLimits, type SaveNotice, type SaveOutcome, saveReport, settleProjectEdits, unappliedLabels } from "./saveCheck.ts";
+import { type LeaveLimits, SAVE_NO_ANSWER, type SaveNotice, type SaveOutcome, saveReport, settleProjectEdits, unappliedLabels } from "./saveCheck.ts";
 import { SAVE_BLOCKED, saveCommands } from "./saveCommands.ts";
 
 const log = uiLog("frame/projectCommands");
@@ -321,7 +321,7 @@ export function useProjectCommands() {
    * Everything that takes what is on screen away goes through `leave`: it saves what is typed first and
    * stops once, naming what would be lost.
    */
-  const { leave, waiting, stoppedBy, resultsChanged } = useLeaving({
+  const { leave, waiting, stoppedBy, resultsChanged, clearWhenSettled } = useLeaving({
     settle: (opening, timeoutMs) => settleEdits(opening, { timeoutMs }),
     shownOpening,
     setNotice: (next, about) => setNotice(next, about),
@@ -534,6 +534,7 @@ export function useProjectCommands() {
       // the original alike. When that fails nothing is copied, and the text is still in its field.
       const typed = await settleEdits(target.opening);
       if (typed.kind === "failed") throw new Error(`Not saved: ${typed.error.message}`, { cause: typed.error });
+      if (typed.kind === "timed-out") throw new Error(SAVE_NO_ANSWER);
       if (typed.kind === "switched" || !snapshotIsShown({ ...target, revision: 0 }, projectRef.current)) {
         console.info("project: the project changed while Save as saved what was typed; not copied");
         dropStale(asked);
@@ -669,10 +670,14 @@ export function useProjectCommands() {
     setNotice({ kind: "info", text: "Saving…" });
     console.info("project: save started");
     let answer: SaveNotice | null = null;
+    let timedOut = false;
     try {
       const outcome = await settleEdits(opening);
       if (outcome.kind === "failed") throw outcome.error;
-      if (outcome.kind === "done") {
+      if (outcome.kind === "timed-out") {
+        timedOut = true;
+        answer = { kind: "failed", text: SAVE_NO_ANSWER };
+      } else if (outcome.kind === "done") {
         const report = saveReport(outcome.unapplied, await unsavedJobs());
         answer = { kind: report.saved ? "saved" : "info", text: report.text };
       }
@@ -692,6 +697,7 @@ export function useProjectCommands() {
     }
     console.info(`project: save finished (${answer?.kind ?? "switched"})`);
     setNotice(answer);
+    if (timedOut && answer) clearWhenSettled(answer);
   }
 
   /** Save as for the untitled project on screen, captured when the user acts. */

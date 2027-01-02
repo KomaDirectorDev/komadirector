@@ -93,6 +93,20 @@ for (const name of browserNames) {
       await page.getByTestId("no-project").waitFor();
     });
 
+    test("clicking another gap keeps the unsaved job-results notice on screen (#27)", async () => {
+      await projectWithCuts(env, 3);
+      const { folder } = await project();
+      await shows(folder);
+      await loseResult();
+      await button("Close").click();
+      const shown = notice(`${ONE} Close again to leave without saving it.`);
+      await shown.waitFor();
+      await page.getByTestId("gap-select").nth(1).click();
+      await page.locator("[data-testid=gap-row]").nth(1).and(page.locator("[data-active=true]")).waitFor();
+      await settleShownGap(env, page);
+      assert.equal(await shown.count(), 1, "the unsaved job-results notice stays after clicking another gap");
+    });
+
     test("New and Open stop once each; another command does not count as the same", async () => {
       const folder = await start();
       await page.evaluate((f) => (globalThis as unknown as WithDriver).__komaDirectorMockDriver.stubOpenDialog([f]), other);

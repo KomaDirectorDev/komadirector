@@ -2,7 +2,9 @@ import { CoreError } from "@komadirector/core-client";
 import { type Mutation, MutationCache, QueryClient } from "@tanstack/react-query";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { ASSISTANT_MUTATION, type SaveCheck, keptTextStopsRestart, saveReport, settleProjectEdits } from "../../src/frame/saveCheck.ts";
+import {
+  ASSISTANT_MUTATION, INTENT_MUTATION, LONG_EDIT_MUTATION, PROMPT_MUTATION, type SaveCheck, keptTextStopsRestart, saveReport, settleProjectEdits,
+} from "../../src/frame/saveCheck.ts";
 import { applyTracker, hasProjectDrafts, registerDraft, trackProjectEdit } from "../../src/state/projectDrafts.ts";
 import { SPLITS_CONFLICT, SPLITS_CONFLICT_MESSAGE, applyThrownError } from "../../src/workspaces/arrange/splits.ts";
 
@@ -109,6 +111,98 @@ describe("settleProjectEdits", () => {
     const outcome = await result;
     assert.equal(outcome.kind, "failed");
     assert.match(outcome.kind === "failed" ? outcome.error.message : "", /No space left/);
+  });
+
+  test("a failed prompt save superseded by a newer successful prompt save for the same gap and field is not reported", async () => {
+    const p = project();
+    const first = p.edit({ opening: "a", after: "c1", before: "c2", text: "old" }, PROMPT_MUTATION);
+    const second = p.edit({ opening: "a", after: "c1", before: "c2", text: "new" }, PROMPT_MUTATION);
+    const result = settleProjectEdits(p.check);
+    first.fail(new Error("transient write error"));
+    second.answer();
+    assert.deepEqual(await result, { kind: "done", unapplied: [] });
+  });
+
+  test("a failed prompt save for text is still reported when only negative prompt succeeds", async () => {
+    const p = project();
+    const first = p.edit({ opening: "a", after: "c1", before: "c2", text: "old" }, PROMPT_MUTATION);
+    const second = p.edit({ opening: "a", after: "c1", before: "c2", negative: "blurry" }, PROMPT_MUTATION);
+    const result = settleProjectEdits(p.check);
+    first.fail(new Error("text failed"));
+    second.answer();
+    const outcome = await result;
+    assert.equal(outcome.kind, "failed");
+    assert.match(outcome.kind === "failed" ? outcome.error.message : "", /text failed/);
+  });
+
+  test("a failed intent save superseded by a retry that succeeds for the same gap is not reported", async () => {
+    const p = project();
+    const first = p.edit({ opening: "a", after: "c1", before: "c2" }, INTENT_MUTATION);
+    const second = p.edit({ opening: "a", after: "c1", before: "c2" }, INTENT_MUTATION);
+    const result = settleProjectEdits(p.check);
+    first.fail(new Error("intent conflict"));
+    second.answer();
+    assert.deepEqual(await result, { kind: "done", unapplied: [] });
+  });
+
+  test("Save stops waiting and returns timed-out when a non-long request hangs", async () => {
+    const p = project();
+    const hung = p.edit();
+    const outcome = await settleProjectEdits({ ...p.check, timeoutMs: 80 });
+    assert.deepEqual(outcome, { kind: "timed-out" });
+    hung.answer();
+  });
+
+  test("a long edit pauses the Save timeout until it finishes, then Save succeeds", async () => {
+    const p = project();
+    const slow = p.edit({ opening: "a" }, LONG_EDIT_MUTATION);
+    const result = settleProjectEdits({ ...p.check, timeoutMs: 60 });
+    await tick(120);
+    assert.equal(await waiting(result), true, "timeout does not fire while a long edit is pending");
+    slow.answer();
+    assert.deepEqual(await result, { kind: "done", unapplied: [] });
+  });
+
+  test("a hanging edit after a long edit finishes times out after timeoutMs", async () => {
+    const p = project();
+    const slow = p.edit({ opening: "a" }, LONG_EDIT_MUTATION);
+    const hung = p.edit({ opening: "a" }, PROMPT_MUTATION);
+    const result = settleProjectEdits({ ...p.check, timeoutMs: 60 });
+    await tick(90);
+    assert.equal(await waiting(result), true, "still waiting while the long edit runs");
+    slow.answer();
+    assert.deepEqual(await result, { kind: "timed-out" });
+    hung.answer();
+  });
+
+  test("a draft whose commit failed and was then unregistered by a newer save is not reported", async () => {
+    const p = project();
+    const later = p.edit({ opening: "a", after: "c1", before: "c2", text: "second" }, PROMPT_MUTATION);
+    const remove = registerDraft({
+      label: "the prompt",
+      commit: () => Promise.reject(new Error("first commit failed")),
+    });
+    const result = settleProjectEdits(p.check);
+    await tick();
+    remove();
+    later.answer();
+    assert.deepEqual(await result, { kind: "done", unapplied: [] });
+  });
+
+  test("a draft whose commit failed and stays registered is still reported when another edit succeeds", async () => {
+    const p = project();
+    const other = p.edit({ opening: "a" });
+    const remove = registerDraft({
+      label: "the prompt",
+      commit: () => Promise.reject(new Error("disk full")),
+    });
+    const result = settleProjectEdits(p.check);
+    await tick();
+    other.answer();
+    const outcome = await result;
+    remove();
+    assert.equal(outcome.kind, "failed");
+    assert.equal(outcome.kind === "failed" ? outcome.error.message : "", "disk full");
   });
 
   test("waits for a queued timeline edit that has not sent its request yet", async () => {

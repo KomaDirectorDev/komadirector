@@ -198,6 +198,7 @@ export function TopBar({ project, core, commands, dock }: {
         disabled={saveState.save !== null}
         aria-keyshortcuts="Control+S Meta+S"
         title={saveState.save ?? "Save (Ctrl+S)"}
+        onMouseDown={(event) => event.preventDefault()}
         onClick={() => void commands.save()}
       >
         Save
@@ -210,6 +211,7 @@ export function TopBar({ project, core, commands, dock }: {
         aria-busy={saving || undefined}
         aria-keyshortcuts="Control+Shift+S Meta+Shift+S"
         title={saveState.saveAs ?? "Give the project a folder of its own (Ctrl+Shift+S)"}
+        onMouseDown={(event) => event.preventDefault()}
         onClick={() => void commands.saveAs()}
       >
         {saving ? saveAsProgressText(saveProgress) : "Save as…"}
