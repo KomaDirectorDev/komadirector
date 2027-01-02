@@ -300,7 +300,7 @@ def _remove_and_undo(op: pj.OpenProject, rng: random.Random) -> None:
 
 
 def _nest_and_move_untimed(op: pj.OpenProject, rng: random.Random) -> None:
-    """Two nested keys without offsets (as before the first build), then move the outer key (#152)."""
+    """Two nested keys without offsets, then move one of them, before or after the first build (#152)."""
     active_pairs = list(pairwise(c.id for c in op.project.cuts))
     candidates = [
         pair
@@ -325,7 +325,13 @@ def _nest_and_move_untimed(op: pj.OpenProject, rng: random.Random) -> None:
     child_pair = (pair[0], outer_id) if rng.random() < 0.5 else (outer_id, pair[1])
     gaps.set_chosen(op, *child_pair, [inner_img])
     gaps.accept_key(op, *child_pair, inner_img)
-    gaps.set_key_time(op, outer_id, rng.choice([2, 5, 10]))
+    if rng.random() < 0.5:
+        gaps.set_key_time(op, outer_id, rng.choice([2, 5, 10]))
+        return
+    build_timeline(op)  # the offsets stay unset, but now the gap has a known length
+    moved = rng.choice([outer_id, op.project.keys[-1].id])
+    with contextlib.suppress(pj.ProjectError):  # the move may not fit in that length
+        gaps.set_key_time(op, moved, rng.choice([1, 5, 10, 20]))
 
 
 STEPS: list[tuple[int, Step]] = [
@@ -471,6 +477,15 @@ def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed
                             needed,
                         )
             moved_keys.clear()
+            # A known gap length stays when one frame for each image fits in it (rule 5).
+            for root in project.active_gaps():
+                if root.transition is not None or root.clip is not None:
+                    continue
+                old_span = timing.root_gap_span(project, root.after, root.before)
+                if old_span is None or not timing.gap_has_timed_keys(root, before_keys):
+                    continue
+                if timing._min_gap_frames(root, before_keys, check_leaf_items=True) <= old_span:
+                    assert timing.root_gap_span(op.project, root.after, root.before) == old_span
             assert kept_images(op) <= {item.ref for item in op.project.timeline}
             check_keys_match_timeline(op)
             assert not out_of_date(op)
@@ -596,7 +611,7 @@ def test_repair_after_the_cuts_moved_and_the_image_was_removed(old_project: pj.O
 
 def save_like_the_old_build(patch: pytest.MonkeyPatch) -> None:
     """Build and save as before #127: keys are not moved and a save checks nothing."""
-    patch.setattr(timing, "fit_key_times", lambda gap, keys, default_frames: dict(keys))
+    patch.setattr(timing, "fit_key_times", lambda gap, keys, default_frames, **_kw: dict(keys))
     patch.setattr(store, "_check_opens", lambda doc: None)
 
 

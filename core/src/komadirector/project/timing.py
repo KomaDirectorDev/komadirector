@@ -358,20 +358,27 @@ def default_gap_span(
     return left_span + max(default_frames, right_span)
 
 
-def fit_key_times(gap: Gap, keys: Mapping[str, Key], default_frames: int) -> dict[str, Key]:
+def fit_key_times(
+    gap: Gap,
+    keys: Mapping[str, Key],
+    default_frames: int,
+    *,
+    span: int | None = None,
+) -> dict[str, Key]:
     """Place every key of ``gap`` so that each image before it can have a frame (rule 5).
 
     A key whose offset is too small for the images before it gets the smallest offset that fits them, and
     a key without an offset gets the automatic length of what comes before it, capped to the room its
-    placed outer key leaves (at least one frame per image) so a placed outer key never moves when the
-    images before it fit. All other keys keep theirs; those in a right child gap are relative to their
-    parent's key, so they move with it. ``layout_timed_gap`` then never makes an item of 0 frames and
-    never leaves out a child gap.
+    placed outer key or known root ``span`` leaves (at least one frame per image) so neither a placed key
+    nor a known gap length moves when everything fits. All other keys keep theirs; those in a right child
+    gap are relative to their parent's key, so they move with it. ``layout_timed_gap`` then never makes an
+    item of 0 frames and never leaves out a child gap.
 
     Args:
         gap: Root gap to place the keys of.
         keys: Every key, by id.
         default_frames: Automatic length of one image.
+        span: Known length in frames of ``gap`` on the timeline, or ``None`` if not yet built.
 
     Returns:
         Every key, by id, with the new offsets.
@@ -412,7 +419,10 @@ def fit_key_times(gap: Gap, keys: Mapping[str, Key], default_frames: int) -> dic
         right_limit = limit - offset if limit is not None else None
         return offset + fit(right, (), after, right_limit)
 
-    fit(gap, (), (), None)
+    root_limit = (
+        span if span is not None and _min_gap_frames(gap, keys, check_leaf_items=True) <= span else None
+    )
+    fit(gap, (), (), root_limit)
     return fitted
 
 

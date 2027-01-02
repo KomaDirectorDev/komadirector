@@ -459,3 +459,78 @@ def test_timeline_edit_in_mixed_unset_key_gap_asks_for_rebuild(tmp_path: Path) -
     assert edit_item(op, 1, b, {"durationFrames": 20})
     assert op.project.timeline[1].duration_frames == 20
     assert {k.id: k.time_frames for k in op.project.keys} == {"k0001": 25, "k0002": 20}
+
+
+def test_rebuild_keeps_30_frame_gap_when_outer_key_moves_before_unset_right_key(tmp_path: Path) -> None:
+    """A3 case 1: 30-frame gap with unset key in right child, outer moved to 20; rebuild keeps 30 frames."""
+    op = make_project(tmp_path)
+    p1, p2 = "gaps/k1.png", "gaps/k2.png"
+    png(op.resolve(p1))
+    png(op.resolve(p2))
+    gaps.set_chosen(op, "c001", "c002", [p1])
+    gaps.accept_key(op, "c001", "c002", p1)
+    gaps.set_chosen(op, "k0001", "c002", [p2])
+    gaps.accept_key(op, "k0001", "c002", p2)
+    build_timeline(op)
+    assert sum(it.duration_frames for it in op.project.timeline[1:3]) == 30
+
+    gaps.set_key_time(op, "k0001", 20)
+    built = build_timeline(op)
+    assert not built.dropped
+    assert sum(it.duration_frames for it in op.project.timeline[1:4]) == 30
+    times = {k.id: k.time_frames for k in op.project.keys}
+    assert times["k0001"] == 20
+    assert 0 < times["k0002"] < 10
+    assert not out_of_date(op)
+
+
+def test_rebuild_keeps_user_set_60_frame_gap_when_outer_key_moves_before_unset_right_key(
+    tmp_path: Path,
+) -> None:
+    """A3 case 2: 60-frame user-set gap, outer moved to 50; rebuild keeps 60 frames.
+
+    The set length is stored as the 45 frames of the last image. Only 10 frames are left after the moved
+    key, so the build names that image's own length as lost, although the length of the gap stays.
+    """
+    op = make_project(tmp_path)
+    p1, p2 = "gaps/k1.png", "gaps/k2.png"
+    png(op.resolve(p1))
+    png(op.resolve(p2))
+    gaps.set_chosen(op, "c001", "c002", [p1])
+    gaps.accept_key(op, "c001", "c002", p1)
+    gaps.set_chosen(op, "k0001", "c002", [p2])
+    gaps.accept_key(op, "k0001", "c002", p2)
+    build_timeline(op)
+    assert set_gap_duration(op, "c001", "c002", 60)
+
+    gaps.set_key_time(op, "k0001", 50)
+    built = build_timeline(op)
+    assert [(edit.ref, edit.edited) for edit in built.dropped] == [(p2, ["durationFrames"])]
+    assert sum(it.duration_frames for it in op.project.timeline[1:4]) == 60
+    times = {k.id: k.time_frames for k in op.project.keys}
+    assert times["k0001"] == 50
+    assert 0 < times["k0002"] < 10
+    assert not out_of_date(op)
+
+
+def test_rebuild_keeps_30_frame_gap_when_inner_key_moves_with_outer_unset(tmp_path: Path) -> None:
+    """A3 case 3: 30-frame gap, inner key moved to 20 with outer unset; rebuild keeps 30 frames."""
+    op = make_project(tmp_path)
+    p1, p2 = "gaps/k1.png", "gaps/k2.png"
+    png(op.resolve(p1))
+    png(op.resolve(p2))
+    gaps.set_chosen(op, "c001", "c002", [p1])
+    gaps.accept_key(op, "c001", "c002", p1)
+    gaps.set_chosen(op, "c001", "k0001", [p2])
+    gaps.accept_key(op, "c001", "k0001", p2)
+    build_timeline(op)
+    assert sum(it.duration_frames for it in op.project.timeline[1:3]) == 30
+
+    gaps.set_key_time(op, "k0002", 20)
+    built = build_timeline(op)
+    assert not built.dropped
+    assert sum(it.duration_frames for it in op.project.timeline[1:4]) == 30
+    times = {k.id: k.time_frames for k in op.project.keys}
+    assert times["k0002"] == 20
+    assert 20 < times["k0001"] < 30
+    assert not out_of_date(op)

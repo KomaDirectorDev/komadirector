@@ -149,7 +149,12 @@ def _placed_keys(project: Project) -> dict[str, Key]:
     keys = {key.id: key for key in project.keys}
     for gap in project.active_gaps():
         if gap.transition is None and gap.clip is None and timing.gap_has_timed_keys(gap, keys):
-            keys = timing.fit_key_times(gap, keys, timing.image_frames(project.settings.fps))
+            keys = timing.fit_key_times(
+                gap,
+                keys,
+                timing.image_frames(project.settings.fps),
+                span=timing.root_gap_span(project, gap.after, gap.before),
+            )
     return keys
 
 
