@@ -1012,3 +1012,52 @@ def test_api_preprocess_job_carries_cut_id_and_blocks_splits(client: TestClient,
 
     _call(client, "POST", f"/jobs/{retried['id']}/cancel")
     assert [c["id"] for c in _call(client, "PUT", url, without_second)["cuts"]] == [first]
+
+
+@pytest.mark.parametrize("removes", [True, False])
+def test_api_splits_are_refused_when_an_unseen_cut_is_inserted_between_page_cuts(
+    client: TestClient, tmp_path: Path, removes: bool
+) -> None:
+    """A cut inserted between this page's cuts before Apply commits must not silently move."""
+    page, (first, second, third) = _split_page(client, tmp_path)
+    url = f"/pages/{page['id']}/splits"
+    seen = _cuts_was(_call(client, "GET", "/project"))
+    extra = _make_page_image(tmp_path / "extra.png", (64, 64))
+    imported = _call(client, "POST", "/cuts/import", {"files": [str(extra)], "index": 1})
+    inserted = imported["cuts"][0]["id"]
+    assert [c["id"] for c in imported["project"]["project"]["cuts"]] == [first, inserted, second, third]
+
+    body = {
+        "polygons": [BOXES[0], BOXES[2]] if removes else BOXES,
+        "cutIds": [first, third] if removes else [first, second, third],
+        "was": page["splits"],
+        "cutsWas": seen,
+    }
+    assert "order" in _refused(client, "PUT", url, body, "SplitsCutsConflictError")
+
+    # Once the caller knows about the inserted cut, Apply goes through.
+    seen_now = _cuts_was(_call(client, "GET", "/project"))
+    applied = _call(client, "PUT", url, {**body, "cutsWas": seen_now})
+    expected = [first, third, inserted] if removes else [first, second, third, inserted]
+    assert [c["id"] for c in applied["project"]["project"]["cuts"]] == expected
+
+
+def test_api_splits_allow_unseen_cuts_inserted_before_or_after_page_cuts(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """A cut inserted outside this page's span keeps its place and does not block Apply."""
+    page, (first, second, third) = _split_page(client, tmp_path)
+    seen = _cuts_was(_call(client, "GET", "/project"))
+    before_img = _make_page_image(tmp_path / "before.png", (64, 64))
+    after_img = _make_page_image(tmp_path / "after.png", (64, 64))
+    before_id = _call(client, "POST", "/cuts/import", {"files": [str(before_img)], "index": 0})["cuts"][0]["id"]
+    after_id = _call(client, "POST", "/cuts/import", {"files": [str(after_img)]})["cuts"][0]["id"]
+
+    body = {
+        "polygons": [BOXES[0], BOXES[2]],
+        "cutIds": [first, third],
+        "was": page["splits"],
+        "cutsWas": seen,
+    }
+    applied = _call(client, "PUT", f"/pages/{page['id']}/splits", body)
+    assert [c["id"] for c in applied["project"]["project"]["cuts"]] == [before_id, first, third, after_id]

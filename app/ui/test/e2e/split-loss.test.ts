@@ -269,5 +269,18 @@ for (const name of browserNames) {
       await splitError("The splits were not applied because work on a cut they remove, or the order of the cuts, changed first.");
       assert.deepEqual(await order(), [cutIds[1], cutIds[2], cutIds[0]]);
     });
+
+    test("a cut inserted between two cuts of the page while Apply is on its way keeps its place", async () => {
+      await openPage();
+      await deleteSecond();
+      const { sent, release } = await hold(APPLY);
+      await page.getByTestId("apply-splits").click();
+      await sent;
+      const imported = await call(env.client.api.POST("/cuts/import", { body: { files: images, index: 1 } }));
+      const inserted = imported.cuts[0]!.id;
+      release();
+      await splitError("The splits were not applied because work on a cut they remove, or the order of the cuts, changed first.");
+      assert.deepEqual(await order(), [cutIds[0], inserted, cutIds[1], cutIds[2]]);
+    });
   });
 }
