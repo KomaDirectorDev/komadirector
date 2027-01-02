@@ -1,8 +1,9 @@
 """A start does not wait for a save: an agent that answered is ready, whatever is being written.
 
-The save lock is one for all conversations, so a slow save of an earlier one holds it. A new conversation
-has nothing to save at its start; a continued one is saved beside its start. Nothing the user or the agent
-wrote may be lost or replaced by something older, however the conversation goes on or ends meanwhile.
+Each conversation has its own save lock. A new conversation has nothing to save at its start; a continued one
+is saved beside its start, which waits while an earlier save of the same conversation is under way.
+Nothing the user or the agent wrote may be lost or replaced by something older, however the conversation goes
+on or ends meanwhile.
 """
 
 from __future__ import annotations
@@ -41,12 +42,12 @@ FAKE_AGENT = [PYTHON, str(Path(__file__).with_name("fake_acp_agent.py"))]
 
 
 @contextmanager
-def lock_held(app: App) -> Iterator[None]:
-    """The save lock is held, as by a slow save of another conversation."""
+def lock_held(app: App, thread_id: str) -> Iterator[None]:
+    """The save lock of the conversation `thread_id` is held, as by a slow save of it."""
     held, release = threading.Event(), threading.Event()
 
     def hold() -> None:
-        with app.assistant._saving:
+        with app.assistant._saving.hold(thread_id):
             held.set()
             release.wait(60)
 
@@ -106,14 +107,14 @@ def send(app: App, text: str) -> threading.Thread:
 
 
 def test_a_new_conversation_is_ready_while_another_one_is_saved(app: App) -> None:
-    with lock_held(app):
+    with lock_held(app, past(app).id):
         app.start_session()  # waits until ready
 
 
 def test_the_scripted_agent_is_ready_while_another_conversation_is_saved(app: App) -> None:
     """The same through `POST /assistant/start` and a real agent process."""
     app.assistant.base_url = "http://127.0.0.1:1"
-    with lock_held(app):
+    with lock_held(app, past(app).id):
         r = app.post("/assistant/start", {"command": FAKE_AGENT})
         assert r.status_code == 200, r.text
         wait_for_agent(
@@ -123,7 +124,6 @@ def test_the_scripted_agent_is_ready_while_another_conversation_is_saved(app: Ap
             60,
             step_in(app.assistant),
         )
-        assert app.assistant._saving.locked()
 
 
 def test_a_new_conversation_is_ready_while_every_pool_thread_is_busy(app: App) -> None:
@@ -143,7 +143,7 @@ def test_a_new_conversation_is_ready_while_every_pool_thread_is_busy(app: App) -
 def test_a_continued_conversation_is_ready_before_it_is_saved(app: App, disk: Disk) -> None:
     record = past(app)
     disk.writes.clear()
-    with lock_held(app):
+    with lock_held(app, record.id):
         app.start_session(resume_record=record)
         assert disk.writes == []
     until(lambda: disk.writes, "the save beside the start")
@@ -155,7 +155,7 @@ def test_a_continued_conversation_is_ready_before_it_is_saved(app: App, disk: Di
 def test_a_message_sent_before_the_start_was_saved_is_kept_in_order(app: App, disk: Disk) -> None:
     record = past(app)
     disk.writes.clear()
-    with lock_held(app):
+    with lock_held(app, record.id):
         _, agent, _, _ = app.start_session(resume_record=record)
         sender = send(app, "more")
         assert agent.asked.wait(DEFAULT_WAIT), "the agent did not get the message"
@@ -173,7 +173,7 @@ def test_a_conversation_that_ends_before_its_start_was_saved_is_kept(app: App, d
     """Its end takes the record and saves it; the late save of the start writes nothing over that."""
     record, folder = past(app), app.folder
     disk.writes.clear()
-    with lock_held(app):
+    with lock_held(app, record.id):
         thread, agent, _, _ = app.start_session(resume_record=record)
         sender = send(app, "more")
         assert agent.asked.wait(DEFAULT_WAIT), "the agent did not get the message"
@@ -198,7 +198,7 @@ def test_a_conversation_that_ends_before_its_start_was_saved_is_kept(app: App, d
 
 def test_save_as_before_the_start_was_saved_keeps_the_conversation(app: App) -> None:
     record, target = past(app), app.tmp_path / "saved"
-    with lock_held(app):
+    with lock_held(app, record.id):
         app.start_session(resume_record=record)
         app.switch("/project/save-as", {"folder": str(app.folder), "target": str(target)})
     until(
@@ -296,10 +296,10 @@ def test_a_save_logs_its_steps_and_warns_only_when_slow(
 ) -> None:
     monkeypatch.setattr(service, "SLOW_SAVE_S", 0.05 if slow else 3600.0)
     caplog.set_level(logging.DEBUG, "komadirector.assistant")
-    _, agent, _, _ = app.start_session()
+    _, agent, _, tid = app.start_session()
     assert not lines(caplog, "save after"), "there was nothing to save"
     if slow:
-        with lock_held(app):
+        with lock_held(app, tid):
             sender = send(app, SECRET)
             until(lambda: lines(caplog, "still not done"), "the warning while the save waits")
         sender.join(DEFAULT_WAIT)
@@ -320,9 +320,9 @@ def test_a_slow_wait_for_the_save_lock_is_logged(
     """The end of a conversation waits for the lock too, without the timer of a save beside the loop."""
     monkeypatch.setattr(service, "SLOW_SAVE_S", 0.05)
     caplog.set_level(logging.DEBUG, "komadirector.assistant")
-    thread, agent, _, _ = app.start_session()
+    thread, agent, _, tid = app.start_session()
     app.say(agent, SECRET)
-    with lock_held(app):
+    with lock_held(app, tid):
         assert app.post("/assistant/stop").status_code == 202
         until(lambda: lines(caplog, "still waiting for the save lock"), "the warning while it waits")
     until(lambda: lines(caplog, "got the save lock after"), "the line with the whole wait")

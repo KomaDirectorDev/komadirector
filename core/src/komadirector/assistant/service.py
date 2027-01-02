@@ -68,11 +68,12 @@ from pydantic.alias_generators import to_camel
 from .. import __version__, logs
 from .. import plugins as pl
 from ..connections import without_secrets
+from ..fileio import retry_refused
 from ..project.errors import ProjectChangedError
 from .agent_permissions import MCP_SERVER_NAME, permission_action, permission_option, permission_response
 from .approval_rules import RULES, Replaces, World, checked_args, steps_of
 from .grants import MAX_ARGS_CHARS, RECORD, Done, Effects
-from .history import MoveResult, ThreadRecord, ThreadStore, new_id, now, project_key
+from .history import ConversationLocks, MoveResult, ThreadRecord, ThreadStore, new_id, now, project_key
 from .mentions import context_text
 from .permissions import (
     MODE_RANK,
@@ -107,8 +108,10 @@ UPDATE_SETTLE_TIMEOUT = 5.0
 HISTORY_MOVE_WAIT = 2.0
 """Seconds opening a project waits for conversations an earlier Save as left behind."""
 DELETE_SAVE_WAIT = HISTORY_MOVE_WAIT
-"""Seconds deleting a conversation waits for an in-flight save (`_saving`) before refusing so it
-does not hold the opening's operation queue behind a slow write of another conversation."""
+"""Seconds deleting a conversation waits for an in-flight save of it (`_saving`) before refusing so it
+does not hold the opening's operation queue behind a slow write."""
+FILE_IN_USE = (32, 33)
+"""Windows' error numbers for a file that another program has open or has locked a part of."""
 UNSAVED_QUIT_TIMEOUT = 2.0
 """Seconds quitting waits while retrying conversations whose earlier saves all failed."""
 MAX_ENTRIES = 500
@@ -1215,10 +1218,11 @@ class AssistantService:
         self._image_prompts = False
         self.history: ThreadStore | None = None
         """Where past threads are kept (app data); set by the API."""
-        self._saving = threading.Lock()
-        """Held from taking a thread's record until it is written, so an older record never replaces a
-        newer one, and while installing a resumed thread so no late save races it.
-        Taken before `_lock`, never while holding it."""
+        self._saving = ConversationLocks()
+        """One for each conversation, by its id. Held from taking a thread's record until it is written, so
+        an older record never replaces a newer one, while installing a resumed thread so no late save races
+        it, and while deleting a conversation so that none brings it back. Taken before `_lock`, never
+        while holding it, and never wait for one while holding another."""
         self._unsaved: dict[int, Path] = {}
         """The project folder of each thread instance that has a message of the user's no save has
         kept yet (`holds_unsaved`). Keyed by thread instance so a resumed thread never
@@ -1972,9 +1976,9 @@ class AssistantService:
         resume = plan.resume
         entries = plan.entries
         ended = plan.resume if plan.from_ended else None
-        # Hold `_saving` when continuing a conversation so a late save cannot slip between checking
-        # whether the conversation is live and writing its file.
-        save_guard = self._save_lock("a start") if resume is not None else contextlib.nullcontext()
+        # Hold the conversation's save lock when continuing it so a late save of it cannot slip between
+        # checking whether the conversation is live and writing its file.
+        save_guard = self._save_lock("a start", resume.id) if resume is not None else contextlib.nullcontext()
         with save_guard:
             if resume is not None and plan.project is not None and self.history is not None:
                 fresh, exists = self.history.read_for_save(plan.project, resume.id)
@@ -2174,10 +2178,13 @@ class AssistantService:
                     self._unsaved[target.instance] = self._project
                 self._plan_id = None
                 self._request = text
-                self._set_state("busy", "working")
-                assert target.prompts is not None
-                target.queued = time.monotonic()
-                _on_loop(target.loop, target.prompts.put_nowait, (text, blocks))
+                try:
+                    self._set_state("busy", "working")
+                    target.queued = time.monotonic()
+                    self._hand_over(target, (text, blocks))
+                except Exception as e:
+                    self._not_handed_over(target, e)
+                    raise AssistantError("the message did not reach the agent; send it again") from e
             log.info("assistant message queued for thread %d", target.instance)
 
         with timer:
@@ -2190,6 +2197,39 @@ class AssistantService:
             else:
                 commit_now()
         await self._save_beside_loop(target, "a message")
+
+    @staticmethod
+    def _hand_over(thread: AssistantThread, message: Prompt) -> None:
+        """Queue `message` for the agent. Unlike `_on_loop` this fails when the thread's loop is closed:
+        nobody would ever take the message."""
+        assert thread.prompts is not None
+        if thread.loop is None or thread.loop is _running_loop():
+            thread.prompts.put_nowait(message)
+        else:
+            thread.loop.call_soon_threadsafe(thread.prompts.put_nowait, message)
+
+    def _not_handed_over(self, thread: AssistantThread, error: Exception) -> None:
+        """Under the lock: nothing runs for the message just accepted, so the user can send again.
+
+        The message stays in the conversation, with a notice, and counts as unsaved until a save has it:
+        the next turn's, or the one at the thread's end. Never raises: the request fails with its reason.
+        """
+        log.warning(
+            "assistant thread %d: a message could not be handed to the agent (%s)",
+            thread.instance,
+            logs.describe_error(error),
+        )
+        logs.log_error_detail(log, error)
+        try:
+            self._set_state("ready", thread=thread)
+            self._new(
+                "notice",
+                thread,
+                title="Not sent",
+                text="The message above did not reach the agent. You can send it again.",
+            )
+        except Exception as e:  # the state is set before it is announced; a client reads it again
+            log.warning("assistant status after a failed message not sent (%s)", logs.describe_error(e))
 
     def cancel_target(self) -> tuple[Any, str] | None:
         """What `cancel_session` acts on, taken now (under the caller's opening check).
@@ -2688,6 +2728,11 @@ class AssistantService:
             log.info("assistant stop skipped: the thread it was for was replaced")
             return
         thread = self.retire_current()
+        early: asyncio.Task[None] | None = None
+        if instance is None:
+            # Beside the shutdown, which waits for this thread's own save without a limit.
+            on_screen = thread.record.id if thread is not None and thread.record is not None else None
+            early = asyncio.create_task(self._flush_beside_quit(on_screen))
         await self.shutdown(thread)
         # Only lifespan shutdown joins owners. Switches can proceed independently.
         await asyncio.sleep(0)  # launch any owner scheduled from another thread
@@ -2704,8 +2749,23 @@ class AssistantService:
                 await asyncio.wait(pending, timeout=SHUTDOWN_GRACE_SEC)
         for old in retiring:
             await self.shutdown(old)
-        if instance is None:
+        if early is not None:
+            await early
             await asyncio.to_thread(self.flush_unsaved)
+
+    async def _flush_beside_quit(self, on_screen: str | None) -> None:
+        """Save the unsaved conversations other than `on_screen`, which `shutdown` saves itself.
+
+        Never raises: an error is logged, and quitting tries all of them once more at its end.
+        """
+        try:
+            await asyncio.to_thread(self.flush_unsaved, skip=on_screen)
+        except Exception as e:
+            log.error(
+                "assistant history: saving unsaved conversations beside quitting failed (%s)",
+                logs.describe_error(e),
+            )
+            logs.log_error_detail(log, e)
 
     def stop_target(self) -> int:
         """The thread instance `stop` acts on, taken now."""
@@ -2947,7 +3007,7 @@ class AssistantService:
             if self._thread_id is not None:
                 self._failed_loads.pop(self._thread_id, None)
             self._agent_options = _agent_options(options)
-            # Ready does not wait for the save: the save lock is one for all conversations, and each save
+            # Ready does not wait for the save, which may wait for a late one of the same conversation: each
             # takes the thread as it is by then. If the thread ends first, its record is saved instead.
             if self._goes_to_history():
                 thread.start_save = asyncio.create_task(self._save_start(thread))
@@ -3092,24 +3152,26 @@ class AssistantService:
         return session.session_id, getattr(session, "config_options", None)
 
     @contextlib.contextmanager
-    def _save_lock(self, who: str) -> Iterator[None]:
-        """Hold `_saving`; a wait over `SLOW_SAVE_S` is logged, once while it lasts and once at its end."""
+    def _save_lock(self, who: str, thread_id: str) -> Iterator[None]:
+        """Hold the save lock of the conversation `thread_id`.
+
+        A wait over `SLOW_SAVE_S` is logged, once while it lasts and once at its end.
+        """
         start = time.monotonic()
-        if not self._saving.acquire(timeout=SLOW_SAVE_S):
+        if not self._saving.acquire(thread_id, SLOW_SAVE_S):
             log.warning("assistant: %s still waiting for the save lock after %.0f s", who, SLOW_SAVE_S)
-            self._saving.acquire()
+            self._saving.acquire(thread_id)
             log.warning("assistant: %s got the save lock after %.2f s", who, time.monotonic() - start)
         try:
             yield
         finally:
-            self._saving.release()
+            self._saving.release(thread_id)
 
     async def _save_beside_loop(self, thread: AssistantThread, after: str) -> None:
         """Save the thread in a pool thread (`_save_thread`), and log how long that took.
 
-        A thread with nothing to save waits for nothing: neither for a pool thread nor for the lock,
-        which a slow save of another conversation may hold. What it gets to save later, a message, asks
-        for its own save.
+        A thread with nothing to save waits for nothing, not even for a pool thread. What it gets to save
+        later, a message, asks for its own save.
         """
         with self._lock:
             if not self._owns(thread) or not self._goes_to_history():
@@ -3131,8 +3193,12 @@ class AssistantService:
         """Keeps the thread in app data once the user has sent a message (`history.py`); only the
         current, live thread's view is its own to keep. A failure is tried again after the turn, after
         the next one and when the thread ends."""
+        with self._lock:
+            thread_id = self._thread_id if self._owns(thread) else None
+        if thread_id is None:
+            return  # it ended meanwhile: its end saves it
         timer.next("waiting for the save lock")
-        with self._saving:
+        with self._saving.hold(thread_id):
             timer.next("writing")
             while True:
                 with self._lock:
@@ -3148,9 +3214,13 @@ class AssistantService:
 
     def _save_retired(self, thread: AssistantThread) -> None:
         """Keeps a retired thread's record without overwriting a live or newer conversation."""
-        with self._save_lock(f"thread {thread.instance}"):
+        with self._lock:
+            record = thread.record
+        if record is None:
+            return
+        with self._save_lock(f"thread {thread.instance}", record.id):
             with self._lock:
-                record = thread.record
+                record = thread.record  # a Save as moved it or a deletion dropped it meanwhile
             if record is None:
                 return
             if self._save_late_record(thread.instance, record):
@@ -3189,7 +3259,7 @@ class AssistantService:
             self._unsaved.pop(instance, None)
 
     def _save_late_record(self, instance: int, record: ThreadRecord) -> bool:
-        """Under `_saving`: save `record` without overwriting a live or newer conversation.
+        """Under the conversation's `_saving`: save `record` without overwriting a live or newer conversation.
 
         When a conversation of the same id is live, has a newer pending record in memory, or its
         file on disk is newer, diverged, or unreadable (after retrying a brief lock), never
@@ -3294,7 +3364,7 @@ class AssistantService:
         """Retry saving unsaved conversations kept in memory for `folder`.
 
         Snapshots kept records under `_lock`, compares folders outside `_lock`, and returns at
-        once without taking `_saving` when none match. Matching records are retried newest-first in
+        once without taking a save lock when none match. Matching records are retried (`_retry_records`) in
         a daemon thread bounded by `timeout` (defaults to `HISTORY_MOVE_WAIT`) so opening a project
         never waits without a limit.
 
@@ -3311,29 +3381,12 @@ class AssistantService:
         limit = HISTORY_MOVE_WAIT if timeout is None else timeout
         deadline = time.monotonic() + limit
 
-        def work() -> None:
-            try:
-                with self._saving:
-                    with self._lock:
-                        current = list(self._unsaved_records.items())
-                    pending = [
-                        (inst, rec) for inst, rec in current if _same_project(Path(rec.project), folder)
-                    ]
-                    pending.sort(key=lambda item: item[1].updated, reverse=True)
-                    for inst, rec in pending:
-                        if time.monotonic() >= deadline:
-                            break
-                        if self._save_late_record(inst, rec):
-                            with self._lock:
-                                if self._unsaved_records.get(inst) is rec:
-                                    self._clear_unsaved_if_unchanged(inst, rec)
-            except Exception as e:
-                log.error(
-                    "assistant history: retrying unsaved conversations failed (%s)", logs.describe_error(e)
-                )
-                logs.log_error_detail(log, e)
-
-        worker = threading.Thread(target=work, name="assistant-unsaved-retry", daemon=True)
+        worker = threading.Thread(
+            target=self._retry_records_logged,
+            args=(deadline, folder),
+            name="assistant-unsaved-retry",
+            daemon=True,
+        )
         worker.start()
         worker.join(limit)
         if worker.is_alive():
@@ -3341,42 +3394,102 @@ class AssistantService:
                 "assistant history: retrying unsaved conversations is slow; the project opens without waiting"
             )
 
-    def flush_unsaved(self, *, timeout: float | None = None) -> None:
+    def flush_unsaved(self, *, timeout: float | None = None, skip: str | None = None) -> None:
         """Retry saving all unsaved conversations kept in memory before quitting.
 
         Bounded by `timeout` (defaults to `UNSAVED_QUIT_TIMEOUT`) in a daemon thread so a slow or
-        refusing disk never hangs quit. Each record is written newest-first and only to its own
-        project folder.
+        refusing disk never hangs quit. Each record is written only to its own project folder.
 
         Args:
             timeout: Maximum seconds to wait for retries before letting quit proceed.
+            skip: Id of a conversation to leave alone, because its own shutdown saves it.
         """
         if self.history is None:
             return
         with self._lock:
-            if not self._unsaved_records:
+            if all(rec.id == skip for rec in self._unsaved_records.values()):
                 return
         limit = UNSAVED_QUIT_TIMEOUT if timeout is None else timeout
         deadline = time.monotonic() + limit
 
-        def work() -> None:
-            with self._saving:
-                with self._lock:
-                    pending = list(self._unsaved_records.items())
-                pending.sort(key=lambda item: item[1].updated, reverse=True)
-                for inst, rec in pending:
-                    if time.monotonic() >= deadline:
-                        break
-                    if self._save_late_record(inst, rec):
-                        with self._lock:
-                            if self._unsaved_records.get(inst) is rec:
-                                self._clear_unsaved_if_unchanged(inst, rec)
-
-        worker = threading.Thread(target=work, name="assistant-unsaved-flush", daemon=True)
+        worker = threading.Thread(
+            target=self._retry_records_logged,
+            args=(deadline, None, skip),
+            name="assistant-unsaved-flush",
+            daemon=True,
+        )
         worker.start()
         worker.join(limit)
         if worker.is_alive():
             log.warning("assistant history: saving unsaved conversations on quit timed out")
+
+    def _retry_records_logged(
+        self, deadline: float, folder: Path | None = None, skip: str | None = None
+    ) -> None:
+        """Run `_retry_records` as the body of a thread: an error is logged and ends only this try."""
+        try:
+            self._retry_records(deadline, folder, skip)
+        except Exception as e:
+            log.error("assistant history: retrying unsaved conversations failed (%s)", logs.describe_error(e))
+            logs.log_error_detail(log, e)
+
+    def _retry_records(self, deadline: float, folder: Path | None = None, skip: str | None = None) -> None:
+        """Save the unsaved records kept in memory (of the project in `folder`, if given) until `deadline`.
+
+        One conversation after the other, the newest first. One whose save lock is taken comes last, so a
+        write that hangs holds back no other conversation, and is left for the next try at `deadline`.
+        Those wait in turns, so one that stays locked does not use up the time of the others. The
+        conversation `skip` is left out.
+        """
+        with self._lock:
+            kept = list(self._unsaved_records.values())
+        kept.sort(key=lambda rec: rec.updated, reverse=True)
+        ids = list(
+            dict.fromkeys(
+                rec.id
+                for rec in kept
+                if rec.id != skip and (folder is None or _same_project(Path(rec.project), folder))
+            )
+        )
+        taken: list[str] = []
+        for thread_id in ids:
+            if time.monotonic() >= deadline:
+                return
+            if self._saving.acquire(thread_id, 0):
+                self._retry_conversation(thread_id, deadline, folder)
+            else:
+                taken.append(thread_id)
+        while taken and (left := deadline - time.monotonic()) > 0:
+            thread_id = taken.pop(0)
+            if self._saving.acquire(thread_id, min(left, 0.05)):
+                self._retry_conversation(thread_id, deadline, folder)
+            else:
+                taken.append(thread_id)
+        if taken:
+            log.warning(
+                "assistant history: %d unsaved conversation(s) still being written; not retried", len(taken)
+            )
+
+    def _retry_conversation(self, thread_id: str, deadline: float, folder: Path | None) -> None:
+        """Save the kept records of one conversation, the newest first, and give back its save lock.
+
+        They are read once the caller has the lock: a deletion drops them under it.
+        """
+        try:
+            with self._lock:
+                kept = [(inst, rec) for inst, rec in self._unsaved_records.items() if rec.id == thread_id]
+            kept.sort(key=lambda item: item[1].updated, reverse=True)
+            for inst, rec in kept:
+                if folder is not None and not _same_project(Path(rec.project), folder):
+                    continue
+                if time.monotonic() >= deadline:
+                    return
+                if self._save_late_record(inst, rec):
+                    with self._lock:
+                        if self._unsaved_records.get(inst) is rec:
+                            self._clear_unsaved_if_unchanged(inst, rec)
+        finally:
+            self._saving.release(thread_id)
 
     def relocate_unsaved(self, old_folder: Path, new_folder: Path) -> None:
         """Move kept unsaved conversations from `old_folder` to `new_folder` after Save as.
@@ -3450,36 +3563,66 @@ class AssistantService:
     def delete_thread(self, project: Path | None, thread_id: str) -> bool:
         """Delete a past conversation and cancel any pending late retries for it.
 
-        Acquires `_saving` with a limit (`DELETE_SAVE_WAIT`) so no late save (`_save_retired`,
-        `retry_unsaved`, `flush_unsaved`) can race with the deletion and write the conversation
-        back, while a slow write of another conversation cannot hold the opening's operation queue
-        without bound. When the wait expires, refuses with `AssistantError` without deleting the
-        file or dropping any pending record.
+        Takes the conversation's save lock with a limit (`DELETE_SAVE_WAIT`) so no late save of it
+        (`_save_retired`, `retry_unsaved`, `flush_unsaved`) can race with the deletion and write it
+        back, while a slow one cannot hold the opening's operation queue without bound. When the wait
+        expires, refuses with `AssistantError` without deleting the file or dropping any pending record.
+        The same goes for a file that another program still has open at that time.
+
+        A conversation that no save has kept yet is only in memory: its records go, and that counts.
 
         Args:
             project: Open project folder, or `None` when no project is open.
             thread_id: Conversation id to delete.
 
         Returns:
-            `True` when the conversation file existed and was deleted, `False` otherwise.
+            `True` when the conversation was deleted, `False` when there is none with this id.
+
+        Raises:
+            AssistantError: If it is open, still being saved, or its file cannot be deleted.
         """
-        if not self._saving.acquire(timeout=DELETE_SAVE_WAIT):
-            log.warning("assistant past thread delete refused: another conversation save is still running")
-            raise AssistantError("a conversation is still being saved; try again")
+        deadline = time.monotonic() + DELETE_SAVE_WAIT
+        if not self._saving.acquire(thread_id, DELETE_SAVE_WAIT):
+            log.warning("assistant past thread delete refused: a save of it is still running")
+            raise AssistantError("this conversation is still being saved; try again")
         try:
             with self._lock:
                 if self._thread_id == thread_id and self._state in ("starting", "ready", "busy"):
                     raise AssistantError("this thread is open; stop the agent or start a new thread first")
-            if project is None or self.history is None or not self.history.delete(project, thread_id):
+            if project is None or self.history is None:
                 return False
-            self._drop_pending_thread(project, thread_id)
+            had_file = self._delete_file(self.history, project, thread_id, deadline)
+            # Only now: what is in memory stays when the file does.
+            if not self._drop_pending_thread(project, thread_id) and not had_file:
+                return False
         finally:
-            self._saving.release()
+            self._saving.release(thread_id)
         log.info("assistant past thread deleted")
         return True
 
-    def _drop_pending_thread(self, project: Path, thread_id: str) -> None:
-        """Under `_saving`: drop kept and retiring records for `(project, thread_id)`."""
+    @staticmethod
+    def _delete_file(history: ThreadStore, project: Path, thread_id: str, deadline: float) -> bool:
+        """Delete the conversation's file, trying until `deadline` while Windows refuses it; False: no file.
+
+        Raises `AssistantError` in plain words, without the path that the system's own message has.
+        """
+        try:
+            return retry_refused(deadline, lambda: history.delete(project, thread_id))
+        except OSError as e:
+            log.warning("assistant past thread delete refused: its file stays (%s)", logs.describe_error(e))
+            logs.log_error_detail(log, e)
+            if getattr(e, "winerror", None) in FILE_IN_USE:
+                raise AssistantError(
+                    "another program is using this conversation's file, so it was not deleted; "
+                    "close that program or try again in a moment"
+                ) from e
+            raise AssistantError("this conversation's file could not be deleted; try again") from e
+
+    def _drop_pending_thread(self, project: Path, thread_id: str) -> bool:
+        """Under the conversation's `_saving`: drop kept and retiring records for `(project, thread_id)`.
+
+        Returns whether there was any.
+        """
         with self._lock:
             rec_snap = [(inst, rec) for inst, rec in self._unsaved_records.items() if rec.id == thread_id]
             retiring_snap = [
@@ -3492,7 +3635,7 @@ class AssistantService:
         drop_records = [inst for inst, rec in rec_snap if _same_project(Path(rec.project), project)]
         drop_threads = [t for t, rec in retiring_snap if _same_project(Path(rec.project), project)]
         if not drop_records and not drop_threads:
-            return
+            return False
         with self._lock:
             for inst in drop_records:
                 rec = self._unsaved_records.get(inst)
@@ -3504,9 +3647,10 @@ class AssistantService:
                     t.record = None
                     self._unsaved.pop(t.instance, None)
         log.info("assistant history: cancelled pending late save(s) for deleted conversation")
+        return True
 
     def _write_record(self, thread: AssistantThread, record: ThreadRecord, messages: int) -> bool:
-        """Under `_saving`: write `record` to its project's history; False when it could not be.
+        """Under the conversation's `_saving`: write `record` to its project's history; False if that failed.
 
         `messages` is the thread's count when `record` was taken. The unsaved mark is cleared only when
         no message came since and the project is still in the folder written to: else the user's last

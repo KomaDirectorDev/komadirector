@@ -222,32 +222,6 @@ export function trackReceivedSend(
 }
 
 /**
- * When an in-flight send has been echoed by the core (`received`) and is therefore omitted from switch notices
- * (New, Close, Open, Save as), quitting can still lose it if the running save hangs or fails.
- * Returns the label and content to register with `quitOnly: true`, or `null` when nothing extra is needed.
- */
-export function receivedSendQuitDraft(
-  state: Pick<AssistantDraftState, "text" | "chips" | "sending" | "waiting" | "asked">,
-  received: boolean,
-): { label: string; content: readonly unknown[] } | null {
-  if (!received) return null;
-  if (state.sending !== null) {
-    const matches = matchesComposer(state, state.sending.sent);
-    return {
-      label: matches ? ASSISTANT_DRAFT_LABEL : ASSISTANT_SENDING_LABEL,
-      content: composerDraftContent({ text: state.sending.sent.text, chips: [...state.sending.sent.chips] }),
-    };
-  }
-  if (state.waiting !== null && state.asked === state.waiting) {
-    return {
-      label: ASSISTANT_WAITING_LABEL,
-      content: waitingDraftContent(state.waiting),
-    };
-  }
-  return null;
-}
-
-/**
  * Whether the live conversation already shows the user entry that the core echoed for `clientId`.
  * Matched strictly by the core-echoed `clientId` (never by text or time): when in doubt, returns `false`.
  */
@@ -311,6 +285,58 @@ export function hasOpenSend(
     !isMessageReceived(state.sending.clientId, entries) &&
     !matchesComposer(state, state.sending.sent)
   );
+}
+
+/** How one part of the assistant's draft is registered with `useProjectDraft`. */
+export interface AssistantDraftPart {
+  /** Whether leaving or quitting would lose it. */
+  dirty: boolean;
+  label: string;
+  /** Stays the same when the core shows the message as received, so what the user was told still counts. */
+  content: readonly unknown[];
+  /** The conversation shows the message, so only quitting can lose it: when the save under way hangs or fails. */
+  quitOnly: boolean;
+}
+
+/**
+ * What the assistant's draft would lose: a first message that waits for the agent, a message on its way that the box no
+ * longer holds, and the box itself. Each stays one draft from the moment it is sent until the core's answer. Once
+ * the conversation shows it, only its `quitOnly` changes, so a notice on quitting stays and quitting again goes on.
+ *
+ * `entries` is the live conversation. `seen` remembers which send it showed (`trackReceivedSend`) and is kept between
+ * calls: the list is emptied during a project switch, and the message must not count as typed then.
+ */
+export function assistantDraftParts(
+  seen: { current: string | null },
+  state: Pick<AssistantDraftState, "text" | "chips" | "waiting" | "asked" | "sending">,
+  entries: readonly Pick<AssistantEntry, "kind" | "clientId">[] | undefined,
+): { waiting: AssistantDraftPart; sending: AssistantDraftPart; box: AssistantDraftPart } {
+  const { waiting, sending } = state;
+  const openId = activeSendClientId(state);
+  const received = trackReceivedSend(seen, openId, entries);
+  const known = received && openId !== null ? [{ kind: "user" as const, clientId: openId }] : entries;
+  const unsentBox = hasUnsentComposerDraft(state, known);
+  const sentBox = received && sending !== null && matchesComposer(state, sending.sent);
+  return {
+    waiting: {
+      dirty: waiting !== null,
+      label: ASSISTANT_WAITING_LABEL,
+      content: waitingDraftContent(waiting),
+      quitOnly: !hasUnreceivedWaiting(state, known),
+    },
+    sending: {
+      dirty: sending !== null && !matchesComposer(state, sending.sent),
+      label: ASSISTANT_SENDING_LABEL,
+      content: sending ? composerDraftContent({ text: sending.sent.text, chips: [...sending.sent.chips] }) : [],
+      quitOnly: !hasOpenSend(state, known),
+    },
+    box: {
+      dirty: unsentBox || sentBox,
+      label: ASSISTANT_DRAFT_LABEL,
+      content: composerDraftContent(state),
+      quitOnly: !unsentBox,
+    },
+  };
 }
 
 /** Whether quitting would lose a message kept in `kept`; a notice alone is no loss. */

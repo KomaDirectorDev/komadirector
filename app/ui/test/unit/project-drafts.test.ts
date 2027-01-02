@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
+import { wouldLose } from "../../src/frame/leaving.ts";
 import { type DraftSave, draftSnapshot, draftsChangedSince, registerDraft, wrapDraft } from "../../src/state/projectDrafts.ts";
 
 const labels = (drafts: DraftSave[]) => drafts.map((draft) => draft.label);
@@ -46,5 +47,22 @@ describe("draftsChangedSince", () => {
     assert.equal(chat.leaveOnly, true);
     assert.equal(chat.label, "the assistant message (Send)");
     assert.deepEqual(chat.content, ["hello"]);
+  });
+
+  test("a draft that only quitting loses from now on is no change, but the other way round it is", () => {
+    const held = { label: "a message", content: ["hello"], quitOnly: false };
+    drop.push(registerDraft(wrapDraft({ current: held })));
+    const told = draftSnapshot();
+    assert.equal(wouldLose("new"), true);
+
+    held.quitOnly = true;
+    assert.deepEqual(draftsChangedSince(told), [], "what the user was told still counts");
+    assert.deepEqual([wouldLose("new"), wouldLose("close"), wouldLose("open"), wouldLose("quit")], [false, false, false, true]);
+
+    // Nobody named it when New went on then, so New must not take it once it can be lost again.
+    const unnamed = draftSnapshot();
+    held.quitOnly = false;
+    assert.equal(draftsChangedSince(unnamed).length, 1);
+    assert.equal(wouldLose("new"), true);
   });
 });

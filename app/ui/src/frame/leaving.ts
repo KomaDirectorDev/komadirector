@@ -285,20 +285,21 @@ export function useLeaving(ports: Ports): Leaving {
       const at = !waited && before && before.to === asked.to && before.notice.text === text ? before.at : Date.now();
       stopped.current = asked.byUser ? { to: asked.to, opening, at, notice, drafts: draftSnapshot(), lost, results, resultsNow: () => asked.results?.() ?? [] } : null;
       latest.current.setNotice(notice, asked.after?.about);
-      if (!asked.after) endWhenSettled(notice, lost, results, asked.results);
+      if (!asked.after) endWhenSettled(asked.kind, notice, lost, results, asked.results);
     }
     stay(asked);
   }
 
   /**
    * Takes `notice` away once nothing in `lost` is on screen any more and all of `results` are saved: an answer that
-   * came after the time was up, the user's own Apply or Cancel, or Save results again made it untrue.
+   * came after the time was up, the user's own Apply or Cancel, or Save results again made it untrue. So did a
+   * draft that only quitting loses by now, unless `kind` is quitting.
    */
-  function endWhenSettled(notice: SaveNotice, lost: DraftSave[], results: readonly string[], resultsNow?: () => readonly string[]): void {
+  function endWhenSettled(kind: LeaveKind, notice: SaveNotice, lost: DraftSave[], results: readonly string[], resultsNow?: () => readonly string[]): void {
     if (lost.length === 0 && results.length === 0) return; // it is about an edit on its way
     const check = () => {
       const shown = latest.current.shownNotice() === notice;
-      const left = draftsToSave();
+      const left = lostBy({ kind });
       if (shown && (lost.some((draft) => left.includes(draft)) || resultsNow?.().some((id) => results.includes(id)))) return;
       end();
       if (endIfSettled.current === check) endIfSettled.current = null;

@@ -28,6 +28,23 @@ import { ATTACHABLE_EXTENSIONS } from "./model.ts";
 /** Message payload passed from `Editor` to `onSend`. */
 export type Message = AssistantMessage;
 
+/** "Sending…" shows only for a send that takes longer than this, so a screen reader does not announce every one. */
+const SENDING_SHOWN_AFTER_MS = 300;
+
+/** Whether `sending` has been true for longer than `SENDING_SHOWN_AFTER_MS`. */
+function useSlowSend(sending: boolean): boolean {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    if (!sending) return;
+    const timer = setTimeout(() => setSlow(true), SENDING_SHOWN_AFTER_MS);
+    return () => {
+      clearTimeout(timer);
+      setSlow(false); // the next send counts from its own start
+    };
+  }, [sending]);
+  return sending && slow;
+}
+
 /** Multi-line assistant composer backed by the per-opening draft store, with `@`-mentions and attachment chips. */
 export function Editor({ busy, sending = false, canSend, imagePrompts, onSend, onStop }: {
   busy: boolean;
@@ -49,6 +66,7 @@ export function Editor({ busy, sending = false, canSend, imagePrompts, onSend, o
   const closed = useAssistantDraftStore((s) => s.folder === undefined);
   const setText = useAssistantDraftStore((s) => s.setText);
   const setChips = useAssistantDraftStore((s) => s.setChips);
+  const sendingShown = useSlowSend(sending);
   const [caret, setCaret] = useState(0);
   const [picked, setPicked] = useState(0);
   const [dismissed, setDismissed] = useState<number | null>(null);
@@ -213,7 +231,7 @@ export function Editor({ busy, sending = false, canSend, imagePrompts, onSend, o
         </button>
         <span className="spacer" />
         <span className="muted assistant-sending" role="status" aria-live="polite" data-testid="assistant-sending">
-          {sending ? "Sending…" : ""}
+          {sendingShown ? "Sending…" : ""}
         </span>
         {busy ? (
           <button type="button" data-testid="assistant-cancel" onClick={onStop}>

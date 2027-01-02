@@ -546,61 +546,42 @@ def test_delete_waits_for_in_flight_late_save_and_holds(
     assert not app.assistant.holds_unsaved(app.folder)
 
 
-def test_delete_refuses_within_limit_when_other_save_is_held(
+def test_delete_refuses_within_limit_while_its_own_save_is_held(
     app: App, disk: Disk, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """B1: deleting while another conversation's write is held refuses within `DELETE_SAVE_WAIT`,
+    """B1: deleting a conversation whose late save is still writing refuses within `DELETE_SAVE_WAIT`,
     leaves the file intact, lets the next queued request run while the write is still held, and
     succeeds once the write ends."""
     monkeypatch.setattr(service, "DELETE_SAVE_WAIT", 0.2)
-    # Conversation 1: saved and ended.
-    _, agent1, fut1, tid1 = app.start_session()
-    app.say(agent1, "conv1")
-    app.finish_turn(agent1)
-    assert app.post("/assistant/stop").status_code == 202
-    until(lambda: app.assistant.status().state == "stopped", "conv1 to stop")
-    run_bounded(lambda: fut1.result(DEFAULT_WAIT), "conv1 session to finish")
-    assert app.saved(tid1) is not None
-
-    # Conversation 2: hold its first-message save.
-    _, agent2, _, tid2 = app.start_session()
-    entered, release = disk.hold_next(lambda rec: rec.id == tid2)
-    sender_error: list[BaseException] = []
-
-    def send_conv2() -> None:
-        try:
-            app.say(agent2, "conv2 slow")
-        except BaseException as exc:
-            sender_error.append(exc)
-
-    sender = threading.Thread(target=send_conv2, daemon=True)
-    sender.start()
+    _, agent, fut, tid = app.start_session()
+    app.say(agent, "saved")
+    app.finish_turn(agent)
+    app.say(agent, "late")
+    entered, release = disk.hold_next(lambda rec: rec.id == tid)
     try:
-        assert entered.wait(DEFAULT_WAIT), "timed out waiting for conv2 save to be held"
+        # Leave and come back: the end of the conversation is still being written.
+        app.switch("/project/create", {"folder": str(app.tmp_path / "other")})
+        assert entered.wait(DEFAULT_WAIT), "timed out waiting for the late save to be held"
+        app.switch("/project/open", {"folder": str(app.folder)})
 
-        # Delete of conv1 refuses within the limit while conv2's write is still held.
-        resp = app.delete(f"/assistant/threads/{tid1}", seconds=DEFAULT_WAIT)
+        resp = app.delete(f"/assistant/threads/{tid}")
         assert resp.status_code == 409, resp.text
         assert "still being saved" in resp.json()["error"]["message"]
-        assert disk.active_writes == 1, "conv2 save should still be held after delete refused"
-        assert app.saved(tid1) is not None, "refused delete must leave the file intact"
+        assert app.saved(tid) is not None, "refused delete must leave the file intact"
         assert any("delete refused" in r.getMessage() for r in caplog.records)
 
-        # Next request in the opening's queue (cancel) is answered while conv2's write is still held.
-        cancel = app.post("/assistant/cancel", seconds=DEFAULT_WAIT)
+        # Next request in the opening's queue (cancel) is answered while the write is still held.
+        cancel = app.post("/assistant/cancel")
         assert cancel.status_code == 204, cancel.text
-        assert disk.active_writes == 1, "cancel should complete while conv2 save is still held"
+        assert disk.active_writes == 1, "cancel should complete while the save is still held"
     finally:
         release.set()
-        sender.join(DEFAULT_WAIT)
-        assert not sender.is_alive(), "timed out waiting for conv2 sender thread"
-
-    if sender_error:
-        raise sender_error[0]
-    # Once the write ends, deleting conv1 works.
-    ok = app.delete(f"/assistant/threads/{tid1}")
+    app.portal_call(agent.answer.set, what="releasing the earlier session")
+    run_bounded(lambda: fut.result(DEFAULT_WAIT), "the earlier session to finish")
+    until(lambda: not app.assistant._retiring, "the late save to end")
+    ok = app.delete(f"/assistant/threads/{tid}")
     assert ok.status_code == 204, ok.text
-    assert app.saved(tid1) is None
+    assert app.saved(tid) is None
 
 
 def test_delete_in_project_b_keeps_same_id_unsaved_in_project_a(app: App, disk: Disk) -> None:
