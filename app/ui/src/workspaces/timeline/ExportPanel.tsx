@@ -5,7 +5,7 @@ import { useCoreClient } from "../../core/CoreContext.tsx";
 import { coreKey } from "../../core/coreLaunch.ts";
 import { openingOf } from "../../core/projectScope.ts";
 import { inOpening, keys, type ProjectView, useJobActions, useJobs, usePlugins, useRenderRuns } from "../../core/queries.ts";
-import { canCancel, type JobList, jobDetail, upsert } from "../../jobs/model.ts";
+import { canCancel, jobDetail } from "../../jobs/model.ts";
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
 import { missingPluginText } from "../../plugins/model.ts";
 import { PluginUnavailable } from "../../plugins/PluginUnavailable.tsx";
@@ -71,7 +71,7 @@ export function ExportPanel({
   const jobs = useJobs().data?.jobs ?? [];
   const renderRuns = useRenderRuns(folder).data?.runs ?? [];
   const entry = resolveExportEntry(jobs, renderRuns, jobId);
-  const { cancel, saveAgain } = useJobActions();
+  const { cancel, saveAgain, jobAnswered } = useJobActions();
   const savedVideo = useUi((s) => s.exportState.saved);
   const setSavedVideo = useUi((s) => s.setExportSaved);
   const timelineLicences = useQuery({
@@ -106,7 +106,7 @@ export function ExportPanel({
         return;
       }
       setJobId(submitted.id);
-      queryClient.setQueryData<JobList>(keys.jobs(coreKey(client)), (list) => (list ? upsert(list, submitted) : list));
+      jobAnswered(submitted);
       if (submitted.state === "succeeded") {
         void queryClient.invalidateQueries({ queryKey: keys.renderRuns(coreKey(client)) });
       }
