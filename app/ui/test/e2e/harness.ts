@@ -6,6 +6,7 @@
  * must be installed for the pinned playwright-core version (CI: `npm exec -w @komadirector/ui -- playwright-core install`).
  */
 import { type CoreClient, call } from "@komadirector/core-client";
+import { startOnBrowserPort } from "../../../test/browser-port.ts";
 import { followingClient } from "../../../test/current-opening.ts";
 import type { UpdateStatus } from "@komadirector/shell-contract";
 import { CoreProcess, developmentCore } from "@komadirector/shell-electron/core";
@@ -19,6 +20,8 @@ import { PROJECT_VIEWS_KEY, isProjectViews, viewFor } from "../../src/frame/resu
 
 /** Opens the assistant dock without racing against persisted `GET /settings`; waits for it to be saved. */
 export { ASSISTANT_DOCK_TIMEOUT_MS, assistantDockSaved, openAssistantDock } from "../../../test/assistant-dock.ts";
+/** For a server of the test's own that the page opens: never on a port that browsers refuse. */
+export { listenForBrowser } from "../../../test/browser-port.ts";
 /** Sends a held request on to the core; tests never call `route.fetch()` itself. */
 export { fetchRoute } from "../../../test/fetch-route.ts";
 /** For a New, Open or Close chosen in the page: the page can show the next project before the switch is over. */
@@ -62,10 +65,12 @@ export async function startEnv(options: EnvOptions = {}): Promise<Env> {
     for (const [name, manifest] of Object.entries(options.manifests ?? {})) {
       await writeFile(path.join(plugins, `${name}.plugin.json`), JSON.stringify(manifest));
     }
-    server = await preview({ root: uiDir, logLevel: "silent", preview: { host: "127.0.0.1", port: 0, strictPort: false } });
-    const address = server.httpServer.address();
-    if (!address || typeof address === "string") throw new Error("preview server has no port");
-    const origin = `http://127.0.0.1:${address.port}`;
+    server = await startOnBrowserPort(
+      () => preview({ root: uiDir, logLevel: "silent", preview: { host: "127.0.0.1", port: 0, strictPort: false } }),
+      previewPort,
+      closePreviewServer,
+    );
+    const origin = `http://127.0.0.1:${previewPort(server)}`;
     core = new CoreProcess({
       ...developmentCore(coreDir),
       allowOrigins: [origin],
@@ -94,6 +99,12 @@ export async function startEnv(options: EnvOptions = {}): Promise<Env> {
     await rm(work, { recursive: true, force: true, maxRetries: 5 }).catch((e) => console.warn(`startEnv: workdir cleanup failed: ${String(e)}`));
     throw error;
   }
+}
+
+function previewPort(server: PreviewServer): number {
+  const address = server.httpServer.address();
+  if (!address || typeof address === "string") throw new Error("preview server has no port");
+  return address.port;
 }
 
 /** Closes the Vite preview HTTP server, bounded so cleanup never hangs on a stray connection. */

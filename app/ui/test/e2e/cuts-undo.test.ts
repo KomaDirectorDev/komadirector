@@ -90,17 +90,26 @@ for (const name of browserNames) {
         items.join(), { timeout: 10_000 });
     const notice = () => page.getByTestId("removal-notice");
     const problem = (text: string) => page.locator("p.error.banner").filter({ hasText: text }).waitFor({ timeout: 10_000 });
-    /** Holds the next request to `url`; `release` lets the core have it, `fail` breaks it. */
+    /** Waits until the page has drawn the answer of a change: the core's event can show the cuts before, and until then a press does nothing. */
+    const answered = menuOff;
+    /** Holds the next request to `url`; `sent` waits for it, `release` lets the core have it, `fail` breaks it. */
     const hold = async (url: string) => {
       let settle!: (fail: boolean) => void;
       const gate = new Promise<boolean>((resolve) => (settle = resolve));
       let reached!: () => void;
-      const sent = new Promise<void>((resolve) => (reached = resolve));
+      const request = new Promise<void>((resolve) => (reached = resolve));
       releasers.push(() => settle(false));
       await page.route(url, async (route) => {
         reached();
         await ((await gate) ? route.abort() : route.continue());
       }, { times: 1 });
+      const sent = async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`the page sent no request to ${url} within 10 s`)), 10_000);
+        });
+        await Promise.race([request, late]).finally(() => clearTimeout(timer));
+      };
       return { sent, release: () => settle(false), fail: () => settle(true) };
     };
 
@@ -144,7 +153,7 @@ for (const name of browserNames) {
       // Held, so that the menu is seen off during the move: the new order is drawn before its answer.
       const held = await hold("**/cuts/move");
       await page.keyboard.press("Alt+ArrowRight");
-      await held.sent;
+      await held.sent();
       await menuOff(["edit.undo", "edit.redo"]);
       held.release();
       await shown(["c004", "c002", "c005", "c001"]);
@@ -282,7 +291,7 @@ for (const name of browserNames) {
       const held = await hold("**/cuts/delete");
       await cell(0).click();
       await page.keyboard.press("Delete");
-      await held.sent;
+      await held.sent();
       await menuOff(["edit.undo", "edit.redo"]);
       await pressInVain("undo");
       await pressInVain("undo", "menu");
@@ -307,10 +316,11 @@ for (const name of browserNames) {
       await cell(1).click();
       await page.keyboard.press("Delete");
       await count(4);
+      await answered(["edit.redo"]);
       const sent = sentSteps();
       const held = await hold("**/cuts/undo");
       await page.keyboard.press("Control+z");
-      await held.sent;
+      await held.sent();
       for (const by of ["key", "menu"] as const) {
         await pressInVain("redo", by);
         await pressInVain("undo", by);
@@ -330,7 +340,7 @@ for (const name of browserNames) {
       const sent = sentSteps();
       await cell(0).click();
       await page.keyboard.press("Delete");
-      await held.sent;
+      await held.sent();
       await pressInVain("undo");
       const ids = ["c005", "c004", "c003", "c002", "c001"];
       await call(env.client.api.PUT("/cuts/order", { body: { order: ids } }));
@@ -350,7 +360,7 @@ for (const name of browserNames) {
       let held = await hold("**/cuts/delete");
       await cell(0).click();
       await page.keyboard.press("Delete");
-      await held.sent;
+      await held.sent();
       await pressInVain("undo");
       held.fail();
       await menuOff(["edit.redo"]);
@@ -360,7 +370,7 @@ for (const name of browserNames) {
 
       held = await hold("**/cuts/undo");
       await page.keyboard.press("Control+z");
-      await held.sent;
+      await held.sent();
       await pressInVain("undo");
       held.fail();
       await problem("");
@@ -382,7 +392,7 @@ for (const name of browserNames) {
       const drawn = (id: string) => page.locator(`[data-testid=cut-cell][data-index="0"][data-cut-id="${id}"]`).waitFor();
       await cell(0).click();
       await page.keyboard.press("Alt+End");
-      await first.sent;
+      await first.sent();
       await drawn("c002");
       await page.keyboard.press("Alt+Home");
       await drawn("c001");
@@ -391,7 +401,7 @@ for (const name of browserNames) {
       await pressInVain("undo");
       const second = await hold("**/cuts/move");
       first.release();
-      await second.sent;
+      await second.sent();
       await pressInVain("undo");
       second.release();
       await menuOff(["edit.redo"]);
@@ -487,7 +497,7 @@ for (const name of browserNames) {
       const sent = sentSteps();
       let held = await hold("**/cuts/undo");
       await twice();
-      await held.sent;
+      await held.sent();
       assert.equal(await button.isDisabled(), true, "it is used");
       held.fail();
       await problem("");
@@ -496,7 +506,7 @@ for (const name of browserNames) {
 
       held = await hold("**/cuts/undo");
       await twice();
-      await held.sent;
+      await held.sent();
       held.release();
       await count(4);
       await settled();
@@ -513,10 +523,12 @@ for (const name of browserNames) {
       }
       await page.getByTestId("removal-undo").click();
       await count(4);
+      await answered([]);
       await settled();
       assert.equal(await notice().count(), 0);
       await page.keyboard.press("Control+z");
       await count(5);
+      await answered(["edit.undo"]);
       await projectIs(start, "after Ctrl+Z");
       assert.equal(await notice().count(), 0);
       await page.keyboard.press("Control+y");
@@ -562,6 +574,7 @@ for (const name of browserNames) {
       await cell(0).click();
       await page.keyboard.press("Delete");
       await count(4);
+      await answered(["edit.redo"]);
       const removed = await project();
       const sent = sentSteps();
       const menu = (command: string, of: string) =>
@@ -614,6 +627,7 @@ for (const name of browserNames) {
       await cell(2).click();
       await page.keyboard.press("Delete");
       await count(4);
+      await answered(["edit.redo"]);
       await call(env.client.api.PUT("/gaps/{after}/{before}/prompt", {
         params: { path: { after: "c001", before: "c002" } }, body: { text: "typed meanwhile" },
       }));

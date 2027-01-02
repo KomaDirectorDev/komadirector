@@ -1,7 +1,7 @@
 """Fail unless every given raw coverage file holds branch data with at least one recorded arc.
 
 `coverage combine` skips a file it cannot read and accepts one without a single hit, and still exits 0
-when another file is good. CI runs this before it combines the two Windows halves.
+when another file is good. CI runs this before it combines the two halves of Linux or Windows.
 """
 
 from __future__ import annotations

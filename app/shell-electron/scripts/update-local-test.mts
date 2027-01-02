@@ -31,11 +31,11 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createReadStream, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { type IncomingMessage, type ServerResponse, createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Page, chromium } from "playwright-core";
+import { listenForBrowser } from "../../test/browser-port.ts";
 import { UPDATE_TEST_APP } from "../installer/config.ts";
 import { terminate } from "../src/core.ts";
 import { DESKTOP_PROFILE } from "../src/profile-names.ts";
@@ -275,9 +275,8 @@ const root = mkdtempSync(path.join(tmpdir(), "komadirector-update-test-"));
 const installDir = path.join(root, "install");
 const profile = path.join(root, "profile");
 const exe = path.join(installDir, exeName);
-const server = createServer(serveFeed);
-await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-const feedUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+// The app reads the feed with Chromium's network stack.
+const { server, origin: feedUrl } = await listenForBrowser(() => createServer(serveFeed));
 log(`versions ${versions.join(" -> ")}, feed ${feedUrl}, temp ${root}`);
 
 const results: string[] = [];
