@@ -154,7 +154,7 @@ again. Accepting a chosen candidate as a key splits the gap into two child gaps,
 | `runId` | string | no | The run that made the output. |
 | `parentGapId` | string | no | The gap this key splits. |
 | `depth` | integer ≥ 0 | no (0) | Depth in the key tree: 0 inside a root gap. |
-| `timeFrames` | integer ≥ 0 | no (0) | The key's frame offset from the start of the gap it splits; 0 until a build places it. A build moves a key later when the images before it need more frames ([plan §7](plan.md#7-video-production-flow), rule 5). |
+| `timeFrames` | integer ≥ 0 | no (0) | The key's frame offset from the start of the gap it splits; 0 while it is unset: a build places it when another key of the same gap has an offset, and otherwise the key follows the images. A build moves a key later when the images before it need more frames ([plan §7](plan.md#7-video-production-flow), rule 5). |
 
 ### TimelineItem
 
@@ -169,7 +169,7 @@ again. Accepting a chosen candidate as a key splits the gap into two child gaps,
 | `fit` | `contain` \| `cover` | clip items | How the clip fills the canvas. Absent on image items. |
 | `retime` | `stretch` \| `hold` | clip items | `stretch` spreads every frame over the duration; `hold` plays at the clip's fps and holds the last frame. Absent on image items. |
 | `timeFrames` | integer ≥ 0 | no | The item's start. Derived: the core always recomputes it as the sum of the durations before it. |
-| `edited` | field names | no | The properties the author set (`durationFrames`, `motion`, `focus`, `transition`, `fit`, `retime`), each at most once. A rebuild keeps them. |
+| `edited` | field names | no | The properties the author set (`durationFrames`, `motion`, `focus`, `transition`, `fit`, `retime`), each at most once. Setting the length of a gap adds `durationFrames` to the items that share it evenly, or only to the last item where the author trimmed some. A rebuild keeps them, or reports those it cannot keep. |
 
 ### Page and PageSplit
 

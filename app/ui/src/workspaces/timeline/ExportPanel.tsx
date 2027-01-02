@@ -153,7 +153,7 @@ export function ExportPanel({
     || running || render.isPending || save.isPending || building;
   const stale = outOfDate && project.timeline.length > 0;
   const renderVideo = () => {
-    if (stale && !window.confirm("The timeline is out of date: cuts, their order or the chosen images changed since the last build. Render it as it is?")) {
+    if (stale && !window.confirm("The timeline is out of date: cuts, chosen images, keys or transitions changed since the last build. Render it as it is?")) {
       return;
     }
     save.reset();

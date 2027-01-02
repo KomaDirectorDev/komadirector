@@ -117,7 +117,7 @@ export function TimelineWorkspace({ project: view }: { project: ProjectView }) {
       {error && <p className="error" role="alert">{error.message}</p>}
       {timeline.length > 0 && timelineOutOfDate && (
         <p className="timeline-out-of-date" role="status" data-testid="timeline-out-of-date">
-          The timeline is out of date: cuts, their order or the chosen images changed since the last build.{" "}
+          The timeline is out of date: cuts, chosen images, keys or transitions changed since the last build.{" "}
           <button type="button" disabled={building} onClick={rebuild}>
             Rebuild
           </button>
@@ -128,7 +128,7 @@ export function TimelineWorkspace({ project: view }: { project: ProjectView }) {
       )}
       {dropped.length > 0 && (
         <p className="timeline-dropped" role="status">
-          The rebuild removed items you had edited, because they are no longer on the timeline: {droppedEditsText(dropped, labelOf)}.{" "}
+          The rebuild could not keep these edits of yours, because the item is no longer on the timeline or a key gives it another duration: {droppedEditsText(dropped, labelOf)}.{" "}
           <button type="button" onClick={() => build.reset()}>
             Dismiss
           </button>

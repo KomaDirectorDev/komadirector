@@ -273,7 +273,12 @@ def _summary(view: dict[str, Any]) -> dict[str, Any]:
         for k in project.get("keys", [])
     ]
     active = [_gap_summary(gaps.get((a, b)) or {}, a, b) for a, b in _pairs(view)]
-    out: dict[str, Any] = {"folder": view["folder"], "cuts": cuts, "gaps": active}
+    out: dict[str, Any] = {
+        "folder": view["folder"],
+        "timelineOutOfDate": view["timelineOutOfDate"],
+        "cuts": cuts,
+        "gaps": active,
+    }
     if keys:
         out["keys"] = keys
     return out
