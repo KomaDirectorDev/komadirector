@@ -553,6 +553,8 @@ export function useJobActions() {
   const put = (job: Job) => answered([job]);
   const path = ({ id, opening }: JobRef) => ({ params: { path: { job_id: id } }, ...inOpening(opening) });
   return {
+    /** Puts the job that another request answered with, such as an export, into the list (`PatchedReads.jobsAnswered`). */
+    jobAnswered: put,
     cancel: useMutation({ mutationFn: (job: JobRef) => call(client.api.POST("/jobs/{job_id}/cancel", path(job))), onSuccess: put }),
     retry: useMutation({ mutationFn: (job: JobRef) => call(client.api.POST("/jobs/{job_id}/retry", path(job))), onSuccess: put }),
     pause: useMutation({

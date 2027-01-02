@@ -102,5 +102,29 @@ for (const name of browserNames) {
       await page.waitForTimeout(500); // the page has taken the answer, and has read the jobs again
       assert.deepEqual([await states(), await pills(), await page.getByTestId("queue-paused").count()], [["succeeded"], 0, 0]);
     });
+
+    test("a render removed with Clear finished does not come back with the late answer to Export", async () => {
+      await page.getByTestId("workspace-timeline").click();
+      const panel = page.getByTestId("timeline-export");
+      await panel.getByTestId("export-plugin").locator('option[value="render.fake-gif"]').waitFor({ state: "attached" });
+      await panel.getByTestId("export-plugin").selectOption("render.fake-gif");
+      const held = await holdAnswer(page, "POST", ({ pathname }) => pathname === "/timeline/export");
+      try {
+        await panel.getByTestId("export-render").click();
+        const { id } = (await (await held.answered()).json()) as { id: string };
+        await rowIn(id, "succeeded").waitFor({ timeout: 20_000 });
+        // The list that is read again after Clear finished comes first: after the late answer it would hide the defect.
+        const reread = page.waitForResponse((r) => r.request().method() === "GET" && new URL(r.url()).pathname === "/jobs", { timeout: 15_000 });
+        await page.getByTestId("jobs-clear").click();
+        await (await reread).finished();
+        await page.getByTestId("jobs-empty").waitFor();
+      } finally {
+        await held.release();
+      }
+      await held.delivered();
+      await page.waitForTimeout(300);
+      assert.deepEqual([await states(), await pills()], [[], 0]);
+      await panel.getByTestId("export-output").waitFor(); // the panel has taken the answer and shows the video of the run
+    });
   });
 }
