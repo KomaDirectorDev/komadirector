@@ -21,156 +21,67 @@ _MAX_AREA_RATIO = 0.5
 _MORPH_SIZE = 9
 _MIN_MAX_OUTLINE_PX = 10
 _MAX_MAX_OUTLINE_PX = 28
-_TAIL_MAX_EXTRA_RATIO = 0.35
-_TAIL_MAX_PAD_PX = 120
-
-
-def _close_border_notches(
-    blob: NDArray[np.uint8],
-    dark_roi: NDArray[np.uint8],
-    x: int,
-    y: int,
-    img_w: int,
-    img_h: int,
-) -> NDArray[np.uint8]:
-    """Close dark lettering notches on image borders spanned by an edge-clipped bubble."""
-    bh, bw = blob.shape
-    closed = blob.copy()
-    modified = False
-
-    if x == 0:
-        ys = np.flatnonzero(closed[:, 0])
-        if ys.size >= 2:
-            y0, y1 = int(ys[0]), int(ys[-1])
-            gap = (closed[y0 : y1 + 1, 0] == 0) & (dark_roi[y0 : y1 + 1, 0] > 0)
-            if np.any(gap):
-                closed[y0 : y1 + 1, 0][gap] = 255
-                modified = True
-    if x + bw == img_w:
-        ys = np.flatnonzero(closed[:, bw - 1])
-        if ys.size >= 2:
-            y0, y1 = int(ys[0]), int(ys[-1])
-            gap = (closed[y0 : y1 + 1, bw - 1] == 0) & (dark_roi[y0 : y1 + 1, bw - 1] > 0)
-            if np.any(gap):
-                closed[y0 : y1 + 1, bw - 1][gap] = 255
-                modified = True
-    if y == 0:
-        xs = np.flatnonzero(closed[0, :])
-        if xs.size >= 2:
-            x0, x1 = int(xs[0]), int(xs[-1])
-            gap = (closed[0, x0 : x1 + 1] == 0) & (dark_roi[0, x0 : x1 + 1] > 0)
-            if np.any(gap):
-                closed[0, x0 : x1 + 1][gap] = 255
-                modified = True
-    if y + bh == img_h:
-        xs = np.flatnonzero(closed[bh - 1, :])
-        if xs.size >= 2:
-            x0, x1 = int(xs[0]), int(xs[-1])
-            gap = (closed[bh - 1, x0 : x1 + 1] == 0) & (dark_roi[bh - 1, x0 : x1 + 1] > 0)
-            if np.any(gap):
-                closed[bh - 1, x0 : x1 + 1][gap] = 255
-                modified = True
-
-    if not modified:
-        return blob
-    contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    filled = np.zeros_like(blob)
-    cv2.drawContours(filled, contours, -1, (255,), thickness=cv2.FILLED)
-    return filled
-
-
-def _recover_tail(
-    blob_roi: NDArray[np.uint8],
-    white_roi: NDArray[np.uint8],
-    blob_area: float,
-    touches_img_edge: tuple[bool, bool, bool, bool],
-) -> NDArray[np.uint8]:
-    """Recover narrow white bubble tails removed by morphological opening inside a padded ROI."""
-    combined = cv2.bitwise_or(white_roi, blob_roi)
-    num_labels, labels = cv2.connectedComponents(combined, connectivity=4)
-    if num_labels <= 1:
-        return blob_roi
-    blob_labels = np.unique(labels[blob_roi > 0])
-    blob_labels = blob_labels[blob_labels > 0]
-    if blob_labels.size == 0:
-        return blob_roi
-    comp = np.isin(labels, blob_labels)
-    extra = comp & (blob_roi == 0)
-    extra_count = int(np.count_nonzero(extra))
-    if extra_count == 0 or extra_count > _TAIL_MAX_EXTRA_RATIO * blob_area:
-        return blob_roi
-    left_edge, right_edge, top_edge, bottom_edge = touches_img_edge
-    if (not left_edge and np.any(extra[:, 0])) or (not right_edge and np.any(extra[:, -1])):
-        return blob_roi
-    if (not top_edge and np.any(extra[0, :])) or (not bottom_edge and np.any(extra[-1, :])):
-        return blob_roi
-    out = blob_roi.copy()
-    out[extra] = 255
-    return out
+_OUTLINE_BLOB_RATIO = 0.08  # widest outline, as a share of the blob's shorter side
+_OUTLINE_RING_SHARE = 0.7  # an outline runs nearly all the way round; hair beside a face does not
 
 
 def _absorb_outline(
     blob_roi: NDArray[np.uint8],
     gray_roi: NDArray[np.uint8],
+    white_threshold: int,
     dark_threshold: int,
     max_outline_px: int,
 ) -> tuple[NDArray[np.uint8], bool]:
     """Estimate a bubble's dark outline width and absorb the outline plus soft anti-aliased edge."""
     dist = np.asarray(cv2.distanceTransform(cv2.bitwise_not(blob_roi), cv2.DIST_L2, 5), dtype=np.float32)
-    probe_max = max_outline_px + 4
-
-    d_bin = np.rint(dist).astype(np.int32)
-    in_range = (d_bin >= 1) & (d_bin <= probe_max)
-    if not np.any(in_range):
-        return blob_roi, False
-
-    bins = d_bin[in_range]
+    probe_max = max_outline_px + 15
+    in_range = (dist > 0) & (dist < probe_max + 0.5)
     vals = gray_roi[in_range]
+    dists = dist[in_range]
+    bins = np.rint(dists).astype(np.int32)
     counts = np.bincount(bins, minlength=probe_max + 1)
-    dark_counts = np.bincount(
-        bins,
-        weights=(vals <= dark_threshold).astype(np.float64),
-        minlength=probe_max + 1,
-    )
-    ring_valid = counts >= 8
-    ring_dark_frac = np.zeros(probe_max + 1, dtype=np.float64)
-    ring_dark_frac[ring_valid] = dark_counts[ring_valid] / counts[ring_valid]
 
-    inner_end = min(5, probe_max + 1)
-    inner_slice = ring_dark_frac[1:inner_end]
-    if inner_slice.size == 0 or float(np.max(inner_slice)) < 0.25:
+    def ring_share(hits: NDArray[np.bool_]) -> NDArray[np.float64]:
+        """Share of hit pixels per ring of 1 px around the blob; 0 for rings that are too small."""
+        share = np.bincount(bins, weights=hits.astype(np.float64), minlength=probe_max + 1)
+        return np.asarray(np.where(counts >= 8, share / np.maximum(counts, 1), 0.0), dtype=np.float64)
+
+    dark_share = ring_share(vals <= dark_threshold)
+    if float(np.max(dark_share[1:5])) < 0.25:
         return blob_roi, False
 
-    peak_d = 1 + int(np.argmax(inner_slice))
+    peak_d = 1 + int(np.argmax(dark_share[1:5]))
     outline_end = 0
     for d in range(peak_d, max_outline_px + 1):
-        if ring_valid[d] and ring_dark_frac[d] < 0.20:
+        if counts[d] >= 8 and dark_share[d] < _OUTLINE_RING_SHARE:
             outline_end = d - 1
             break
     if outline_end == 0:
-        # Dark ring stays dark all the way out: dark background rather than a bubble outline.
+        # Dark for longer than an outline can be wide: hair or a dark background.
         return blob_roi, False
 
-    bg_mask = (dist > (outline_end + 1.5)) & (dist <= (min(probe_max, outline_end + 6) + 0.5))
-    bg_luma = float(np.median(gray_roi[bg_mask])) if np.any(bg_mask) else float(dark_threshold + 40)
+    white_share = ring_share(vals >= white_threshold)[outline_end + 1 : outline_end + 10]
+    far = vals[(dists > outline_end + 10.5) & (dists <= outline_end + 14.5)]
+    if (
+        float(np.max(white_share)) > 0.5
+        and far.size
+        and float(np.median(far)) <= 0.5 * (dark_threshold + white_threshold)
+    ):
+        # A thin white halo on a dark scene: starting on the halo would leave a solid white patch.
+        return blob_roi, False
+
+    background = vals[(dists > outline_end + 1.5) & (dists <= outline_end + 6.5)]
+    bg_luma = float(np.median(background)) if background.size else float(dark_threshold + 40)
     aa_threshold = int(min(220, max(dark_threshold + 20, 0.5 * (dark_threshold + bg_luma))))
+    soft_share = ring_share(vals < bg_luma - 18.0)
+    radius = outline_end + 1
+    while radius < outline_end + 5 and soft_share[radius] >= _OUTLINE_RING_SHARE:
+        radius += 1
 
-    aa_extra = 0
-    for d in range(outline_end + 1, min(probe_max, outline_end + 4) + 1):
-        if not ring_valid[d]:
-            break
-        ring_vals = vals[bins == d]
-        if float(np.count_nonzero(ring_vals < bg_luma - 18.0)) / float(ring_vals.size) >= 0.20:
-            aa_extra = d - outline_end
-        else:
-            break
-
-    radius = outline_end + aa_extra + 1
     candidate = (blob_roi > 0) | ((dist <= radius) & ((dist <= peak_d) | (gray_roi <= aa_threshold)))
     _, labels = cv2.connectedComponents(candidate.astype(np.uint8), connectivity=8)
-    blob_labels = np.unique(labels[blob_roi > 0])
-    blob_labels = blob_labels[blob_labels > 0]
-    absorbed = np.asarray(np.isin(labels, blob_labels), dtype=np.uint8) * np.uint8(255)
+    # The blob is one filled contour, so a single label holds it and the ink that touches it.
+    absorbed = (labels == labels.flat[int(np.argmax(blob_roi))]).astype(np.uint8) * np.uint8(255)
     k3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
     return np.asarray(cv2.dilate(absorbed, k3, iterations=1), dtype=np.uint8), True
 
@@ -185,10 +96,10 @@ def find_bubbles(
     """Return a uint8 mask (0/255) of speech-bubble regions containing dark lettering.
 
     Detects near-white candidate blobs with dark interior lettering. When
-    ``dilate_iterations`` is positive, each bubble mask also closes dark
-    border-touching lettering notches, recovers narrow bubble tails removed by
-    morphological opening, and expands isotropically across its dark outline
-    and anti-aliased edge so Telea inpainting starts on clean background pixels.
+    ``dilate_iterations`` is positive, each bubble mask also grows across its
+    dark outline and anti-aliased edge, so Telea inpainting starts on clean
+    background pixels. An outline is a band that is dark nearly all the way
+    round and narrow for the size of the blob.
 
     Args:
         image: Non-empty uint8 grayscale or BGR image array.
@@ -245,9 +156,9 @@ def find_bubbles(
             base_mask[y : y + h, x : x + w] = cv2.bitwise_or(base_mask[y : y + h, x : x + w], blob)
             continue
 
-        blob = _close_border_notches(blob, dark_slice, x, y, width, height)
-        tail_pad = min(max(w, h) // 2, _TAIL_MAX_PAD_PX)
-        pad = max(tail_pad, max_outline_px + 8)
+        # A dark band that is wide for the size of the blob is hair or shade, not an outline.
+        outline_px = min(max_outline_px, max(4, round(_OUTLINE_BLOB_RATIO * min(w, h))))
+        pad = outline_px + 20
         rx0 = max(0, x - pad)
         ry0 = max(0, y - pad)
         rx1 = min(width, x + w + pad)
@@ -256,18 +167,17 @@ def find_bubbles(
         blob_roi = np.zeros((ry1 - ry0, rx1 - rx0), dtype=np.uint8)
         blob_roi[y - ry0 : y - ry0 + h, x - rx0 : x - rx0 + w] = blob
 
-        # Only recover narrow tails and absorb outlines when the blob actually borders dark ink.
+        # Only absorb an outline when the blob actually borders dark ink.
         near_ring = cv2.subtract(cv2.dilate(blob_roi, kernel), blob_roi)
         ring_px = cv2.countNonZero(near_ring)
         dark_ring_px = int(np.count_nonzero((near_ring > 0) & (dark[ry0:ry1, rx0:rx1] > 0)))
         if ring_px > 0 and (dark_ring_px / ring_px) >= 0.15:
-            touches = (x == 0, x + w == width, y == 0, y + h == height)
-            blob_roi = _recover_tail(blob_roi, white[ry0:ry1, rx0:rx1], blob_area, touches)
             absorbed, did_absorb = _absorb_outline(
                 blob_roi,
                 gray[ry0:ry1, rx0:rx1],
+                white_threshold,
                 dark_threshold,
-                max_outline_px,
+                outline_px,
             )
             if did_absorb:
                 absorbed_count += 1

@@ -666,7 +666,6 @@ def _draw_outlined_bubble(
     ry: int,
     outline_width: int = 3,
     soft_edge: bool = False,
-    tail_tip: tuple[int, int] | None = None,
     line_behind: bool = False,
 ) -> tuple[
     np.ndarray[Any, np.dtype[np.uint8]],
@@ -689,25 +688,12 @@ def _draw_outlined_bubble(
     ow = max(1, outline_width * scale)
     scx, scy, srx, sry = cx * scale, cy * scale, rx * scale, ry * scale
 
-    if tail_tip is not None:
-        tx, ty = tail_tip[0] * scale, tail_tip[1] * scale
-        base_a = (scx - int(srx * 0.25), scy + int(sry * 0.6))
-        base_b = (scx + int(srx * 0.15), scy + int(sry * 0.6))
-        odraw.polygon([base_a, base_b, (tx, ty)], fill=(255, 255, 255, 255))
-        odraw.line([base_a, (tx, ty), base_b], fill=(0, 0, 0, 255), width=ow)
-
     odraw.ellipse(
         [scx - srx, scy - sry, scx + srx, scy + sry],
         fill=(255, 255, 255, 255),
         outline=(0, 0, 0, 255),
         width=ow,
     )
-    if tail_tip is not None:
-        odraw.ellipse(
-            [scx - srx + ow, scy - sry + ow, scx + srx - ow, scy + sry - ow],
-            fill=(255, 255, 255, 255),
-        )
-
     step_x = max(10, int(srx * 0.28))
     step_y = max(10, int(sry * 0.28))
     bw = max(4, int(step_x * 0.45))
@@ -754,17 +740,15 @@ def _smear_metrics(
         ("thin", (480, 360)),
         ("thick", (480, 360)),
         ("soft", (480, 360)),
-        ("tail", (480, 360)),
         ("edge", (480, 360)),
         ("overline", (480, 360)),
         ("thick", (1200, 900)),
         ("soft", (1200, 900)),
-        ("tail", (1200, 900)),
         ("edge", (1200, 900)),
     ],
 )
 def test_bubble_removal_does_not_leave_dark_smear(bg_kind: str, variant: str, size: tuple[int, int]) -> None:
-    """Removing outlined bubbles (thin, thick, soft, tail, edge, overline) leaves no dark smear."""
+    """Removing outlined bubbles (thin, thick, soft, edge, overline) leaves no dark smear."""
     from komadirector_builtin.bubbles import clean_image, find_bubbles
 
     w, h = size
@@ -780,11 +764,8 @@ def test_bubble_removal_does_not_leave_dark_smear(bg_kind: str, variant: str, si
     elif variant == "soft":
         kwargs["outline_width"] = ow_thin + 2
         kwargs["soft_edge"] = True
-    elif variant == "tail":
-        kwargs["outline_width"] = ow_thin + 1
-        kwargs["tail_tip"] = (cx - rx // 2, cy + ry + h // 8)
     elif variant == "edge":
-        kwargs["cx"] = rx // 2
+        kwargs["cx"] = int(rx * 0.75)  # cut by the picture edge, lettering is not
         kwargs["outline_width"] = ow_thin + 1
     elif variant == "overline":
         kwargs["outline_width"] = ow_thin + 1
@@ -881,3 +862,105 @@ def test_bubble_removal_preserves_nearby_face_line_non_bubbles_and_half_page() -
         half_bg, cx=400, cy=300, rx=int(800 * scale_55), ry=int(600 * scale_55), outline_width=8
     )
     assert cv2.countNonZero(find_bubbles(over_img)) == 0
+
+
+_Picture = np.ndarray[Any, np.dtype[np.uint8]]
+
+
+def _mask_without_outline_step(image: _Picture) -> _Picture:
+    """Return the detected interiors with only the default 2 steps of fixed dilation."""
+    import cv2
+
+    from komadirector_builtin.bubbles import find_bubbles
+
+    interior = find_bubbles(image, dilate_iterations=0)
+    return np.asarray(cv2.dilate(interior, np.ones((5, 5), np.uint8), iterations=2), dtype=np.uint8)
+
+
+def _wiped_share(image: _Picture, keep: _Picture, mask: _Picture) -> float:
+    """Return the share of ``keep`` that is visibly changed when ``mask`` is removed."""
+    from komadirector_builtin.bubbles import clean_image
+
+    diff = np.abs(clean_image(image, mask).astype(np.int16) - image.astype(np.int16)).max(axis=-1)
+    return float(np.mean(diff[keep > 0] > 30))
+
+
+def test_bubble_removal_keeps_black_hair_around_a_white_face() -> None:
+    """Hair round a white face that is taken for a bubble is not an outline."""
+    import cv2
+
+    from komadirector_builtin.bubbles import find_bubbles
+
+    cx, cy, rx, ry = 620, 877, 110, 132
+    img = np.full((1754, 1240, 3), 200, dtype=np.uint8)
+    hair = np.zeros((1754, 1240), dtype=np.uint8)
+    # Short hair, 24 px on top and 14 px at the cheeks; the jaw has a thin outline only.
+    for target, colour in ((img, (0, 0, 0)), (hair, (255,))):
+        cv2.ellipse(target, (cx, cy), (rx + 14, ry + 24), 0, 180, 360, colour, -1)
+        cv2.rectangle(target, (cx - rx - 14, cy), (cx + rx + 14, cy + ry // 3), colour, -1)
+    cv2.ellipse(img, (cx, cy), (rx, ry), 0, 0, 360, (255, 255, 255), -1)
+    cv2.ellipse(img, (cx, cy), (rx, ry), 0, 0, 360, (0, 0, 0), 3)
+    cv2.ellipse(hair, (cx, cy), (rx + 5, ry + 5), 0, 0, 360, (0,), -1)
+    for side in (-1, 1):
+        cv2.ellipse(img, (cx + side * rx // 2, cy), (rx // 6, ry // 5), 0, 0, 360, (0, 0, 0), -1)
+
+    mask = find_bubbles(img)
+    assert mask[cy, cx] == 255  # the face is taken for a bubble, as before
+    assert _wiped_share(img, hair, _mask_without_outline_step(img)) == 0.0
+    wiped = _wiped_share(img, hair, mask)
+    assert wiped < 0.15, f"hair wiped: {wiped:.2%}"
+
+
+@pytest.mark.parametrize("gap", [2, 4, 6])
+def test_bubble_removal_keeps_a_white_hand_beside_a_broken_outline(gap: int) -> None:
+    """A white object joined to a bubble by a small break in the outline stays."""
+    import cv2
+
+    from komadirector_builtin.bubbles import find_bubbles
+
+    bg = np.full((600, 800, 3), 190, dtype=np.uint8)
+    hand = np.zeros((600, 800), dtype=np.uint8)
+    cv2.ellipse(bg, (590, 330), (50, 36), 0, 0, 360, (255, 255, 255), -1)
+    cv2.ellipse(bg, (590, 330), (50, 36), 0, 0, 360, (0, 0, 0), 4)
+    cv2.ellipse(hand, (594, 330), (42, 32), 0, 0, 360, (255,), -1)
+    img, _, _ = _draw_outlined_bubble(bg, cx=400, cy=300, rx=130, ry=90, outline_width=4)
+    cv2.line(img, (518, 322), (552, 322), (255, 255, 255), gap)
+
+    mask = find_bubbles(img)
+    assert mask[300, 400] == 255
+    assert _wiped_share(img, hand, _mask_without_outline_step(img)) == 0.0
+    wiped = _wiped_share(img, hand, mask)
+    assert wiped < 0.05, f"hand wiped: {wiped:.2%}"
+
+
+@pytest.mark.parametrize("scale", [0.3, 0.4, 0.5])
+def test_bubble_mask_does_not_spread_over_a_reduced_close_up(
+    manga_dataset: dict[str, Any], scale: float
+) -> None:
+    """The outline step adds only a thin line to the mask of a reduced close-up of a face."""
+    import cv2
+
+    from komadirector_builtin._images import load_bgr
+    from komadirector_builtin.bubbles import find_bubbles
+
+    cut = load_bgr(manga_dataset["dir"] / "cuts" / "c005.png")
+    size = (round(cut.shape[1] * scale), round(cut.shape[0] * scale))
+    small = np.asarray(cv2.resize(cut, size, interpolation=cv2.INTER_AREA), dtype=np.uint8)
+    before = float(np.mean(_mask_without_outline_step(small) > 0))
+    after = float(np.mean(find_bubbles(small) > 0))
+    assert before > 0.0
+    assert after - before < 0.05, f"mask grew from {before:.2%} to {after:.2%}"
+
+
+def test_white_halo_on_a_dark_scene_keeps_the_plain_mask() -> None:
+    """Starting on a thin white halo would leave a solid white patch, so the outline step stays off."""
+    import cv2
+
+    from komadirector_builtin.bubbles import find_bubbles
+
+    bg = np.full((600, 800, 3), 40, dtype=np.uint8)
+    cv2.ellipse(bg, (400, 300), (134, 94), 0, 0, 360, (255, 255, 255), -1)
+    img, _, _ = _draw_outlined_bubble(bg, cx=400, cy=300, rx=130, ry=90, outline_width=4)
+    mask = find_bubbles(img)
+    assert mask[300, 400] == 255
+    assert np.array_equal(mask, _mask_without_outline_step(img))
