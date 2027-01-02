@@ -8,6 +8,7 @@ import {
   type AssistantMessage,
   type WaitingMessage,
   activeSendClientId,
+  assistantDraftParts,
   composerDraftContent,
   composerSnapshot,
   countsAsKept,
@@ -21,7 +22,6 @@ import {
   keptDraftLabel,
   matchesComposer,
   newClientMessageId,
-  receivedSendQuitDraft,
   returnToComposer,
   shouldFlushWaiting,
   trackReceivedSend,
@@ -29,8 +29,6 @@ import {
   waitingDraftContent,
 } from "../../src/assistant/draft.ts";
 import type { Chip } from "../../src/assistant/editor.ts";
-import { wouldLose } from "../../src/frame/leaving.ts";
-import { registerDraft } from "../../src/state/projectDrafts.ts";
 
 const cutChip: Chip = { kind: "cut", id: "c1", label: "img001.png" };
 const imageChip: Chip = { kind: "image", path: "/a/ref.png", label: "ref.png" };
@@ -664,38 +662,67 @@ describe("assistant draft helpers", () => {
     assert.equal(trackReceivedSend(seen, sending2.clientId, [{ kind: "user", clientId: id2 }]), true);
   });
 
-  test("quitting still names an in-flight message whose entry was seen, while New, Close and Open do not", () => {
-    const id1 = newClientMessageId();
-    const sending = { clientId: id1, sent: composerSnapshot("hello", [cutChip]) };
-    const waiting: WaitingMessage = { clientId: id1, opening: "op-1", message: sampleMessage, instance: 2, sent: sampleSent };
+  test("the remembered clientId never reaches a message that follows at once, without a moment in between", () => {
+    const seen = { current: null as string | null };
+    const shown = (...ids: string[]) => ids.map((clientId) => ({ kind: "user" as const, clientId }));
+    assert.equal(trackReceivedSend(seen, "one", shown("one")), true);
+    assert.equal(trackReceivedSend(seen, "two", shown("one")), false, "the first message's echo says nothing about the second");
+    assert.equal(seen.current, null);
+    assert.equal(trackReceivedSend(seen, "two", []), false);
+    assert.equal(trackReceivedSend(seen, "two", shown("one", "two")), true);
+    assert.equal(trackReceivedSend(seen, "one", []), false, "nor the other way round");
+  });
 
-    assert.equal(receivedSendQuitDraft({ text: "hello", chips: [cutChip], sending, waiting: null, asked: null }, false), null);
-    assert.equal(receivedSendQuitDraft({ text: "hello", chips: [cutChip], sending: null, waiting: null, asked: null }, true), null);
+  /** One message on its way, as the draft store holds it, with `box` in the message box. */
+  const onItsWay = (kind: "sending" | "waiting", box: string) => {
+    const sent = composerSnapshot("hello", [cutChip]);
+    const waiting: WaitingMessage = { clientId: "m1", opening: "op-1", message: sampleMessage, instance: 2, sent };
+    return {
+      text: box,
+      chips: [cutChip],
+      sending: kind === "sending" ? { clientId: "m1", sent } : null,
+      waiting: kind === "waiting" ? waiting : null,
+      asked: kind === "waiting" ? waiting : null,
+    };
+  };
+  const echo = [{ kind: "user" as const, clientId: "m1" }];
 
-    const unchanged = receivedSendQuitDraft({ text: "hello", chips: [cutChip], sending, waiting: null, asked: null }, true);
-    assert.equal(unchanged?.label, ASSISTANT_DRAFT_LABEL);
+  for (const [kind, box, label] of [
+    ["sending", "hello", ASSISTANT_DRAFT_LABEL],
+    ["sending", "", ASSISTANT_SENDING_LABEL],
+    ["waiting", "hello", ASSISTANT_WAITING_LABEL],
+  ] as const) {
+    test(`once the conversation shows a message, only quitting names it, as the same draft (${label})`, () => {
+      const seen = { current: null as string | null };
+      const state = onItsWay(kind, box);
+      const named = (entries: typeof echo | undefined) =>
+        Object.values(assistantDraftParts(seen, state, entries)).filter((part) => part.dirty && part.label === label);
 
-    const edited = receivedSendQuitDraft({ text: "hello newer", chips: [cutChip], sending, waiting: null, asked: null }, true);
-    assert.equal(edited?.label, ASSISTANT_SENDING_LABEL);
-
-    const first = receivedSendQuitDraft({ text: "hello", chips: [], sending: null, waiting, asked: waiting }, true);
-    assert.equal(first?.label, ASSISTANT_WAITING_LABEL);
-
-    // Registered as quitOnly: only quitting names it, never New, Close or Open.
-    const unregister = registerDraft({
-      label: unchanged!.label,
-      content: unchanged!.content,
-      projectOnly: true,
-      leaveOnly: true,
-      quitOnly: true,
+      const [before] = named([]);
+      assert.equal(before?.quitOnly, false);
+      const [after] = named(echo);
+      assert.equal(after?.quitOnly, true);
+      assert.deepEqual(after?.content, before?.content, "what the user was told on quitting still counts");
+      // A project switch empties the list: what was seen is remembered, or the switch would name the message as typed.
+      for (const emptied of [[], undefined]) {
+        assert.deepEqual(named(emptied), [after]);
+      }
+      // The send failed: the message is in the box again and every way out names it.
+      const failed = { ...state, text: "hello", sending: null, waiting: null, asked: null };
+      const parts = assistantDraftParts(seen, failed, echo);
+      assert.deepEqual([parts.box.dirty, parts.box.quitOnly], [true, false]);
+      assert.deepEqual([parts.sending.dirty, parts.waiting.dirty], [false, false]);
+      // The next message starts anew.
+      const next = { ...failed, sending: { clientId: "m2", sent: composerSnapshot("hello", [cutChip]) } };
+      assert.equal(assistantDraftParts(seen, next, echo).box.quitOnly, false);
     });
-    try {
-      assert.equal(wouldLose("quit"), true, "quitting still names an echoed send while its request waits");
-      assert.equal(wouldLose("new"), false);
-      assert.equal(wouldLose("close"), false);
-      assert.equal(wouldLose("open"), false);
-    } finally {
-      unregister();
-    }
+  }
+
+  test("newer text in the box is named beside a message the conversation shows", () => {
+    const parts = assistantDraftParts({ current: null }, onItsWay("sending", "hello newer"), echo);
+    assert.deepEqual([parts.box.dirty, parts.box.quitOnly], [true, false]);
+    assert.deepEqual([parts.sending.dirty, parts.sending.quitOnly], [true, true]);
+    const none = assistantDraftParts({ current: null }, { text: " ", chips: [], sending: null, waiting: null, asked: null }, echo);
+    assert.deepEqual([none.box.dirty, none.sending.dirty, none.waiting.dirty], [false, false, false]);
   });
 });

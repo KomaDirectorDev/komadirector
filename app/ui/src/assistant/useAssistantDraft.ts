@@ -8,23 +8,15 @@ import { createElement, useEffect, useEffectEvent, useRef } from "react";
 import { useAssistant, useAssistantActions, useShownOpening } from "../core/queries.ts";
 import { useProjectDraft } from "../state/projectDrafts.ts";
 import {
-  ASSISTANT_DRAFT_LABEL,
-  ASSISTANT_SENDING_LABEL,
-  ASSISTANT_WAITING_LABEL,
+  type AssistantDraftPart,
   type SetAsideDraft,
   type WaitingMessage,
-  activeSendClientId,
+  assistantDraftParts,
   composerDraftContent,
   countsAsKept,
   flushWaiting,
-  hasOpenSend,
-  hasUnreceivedWaiting,
-  hasUnsentComposerDraft,
   keptDraftLabel,
-  receivedSendQuitDraft,
-  trackReceivedSend,
   useAssistantDraftStore,
-  waitingDraftContent,
 } from "./draft.ts";
 
 /** Keeps the open project's assistant draft registered with `leave()` and sends a waiting first message once ready. */
@@ -35,47 +27,17 @@ export function useAssistantDraft(): void {
   const asked = useAssistantDraftStore((s) => s.asked);
   const sending = useAssistantDraftStore((s) => s.sending);
   const status = useAssistant().data;
-  const openId = activeSendClientId({ sending, waiting, asked });
-  // Remember that this send's `clientId` was echoed until the send ends, so clearing `status.entries`
-  // during New/Close/Open before `reset()` never re-registers the draft as typed during the switch.
+  // Which send the conversation showed, kept until that send ends (`assistantDraftParts`).
   const seen = useRef<string | null>(null);
-  const received = trackReceivedSend(seen, openId, status?.entries);
-  const entries = received && openId !== null ? [{ kind: "user" as const, clientId: openId }] : status?.entries;
+  const parts = assistantDraftParts(seen, { text, chips, waiting, asked, sending }, status?.entries);
   const actions = useAssistantActions();
   const shownOpening = useShownOpening();
   const flushing = useRef<WaitingMessage | null>(null);
 
-  // Registered separately so if the user edits the box while a first message waits, `leave()` names both.
-  // Once the core's live transcript echoes this send's `clientId`, switch notices omit it.
-  useProjectDraft(hasUnreceivedWaiting({ waiting, asked }, entries), {
-    label: ASSISTANT_WAITING_LABEL,
-    content: waitingDraftContent(waiting),
-    projectOnly: true,
-    leaveOnly: true,
-  });
-  // A message on its way that the box no longer holds would be lost if the core refuses it after leaving.
-  useProjectDraft(hasOpenSend({ text, chips, sending }, entries), {
-    label: ASSISTANT_SENDING_LABEL,
-    content: sending ? composerDraftContent({ text: sending.sent.text, chips: [...sending.sent.chips] }) : [],
-    projectOnly: true,
-    leaveOnly: true,
-  });
-  useProjectDraft(hasUnsentComposerDraft({ text, chips, waiting, sending }, entries), {
-    label: ASSISTANT_DRAFT_LABEL,
-    content: composerDraftContent({ text, chips }),
-    projectOnly: true,
-    leaveOnly: true,
-  });
-  // Quitting still names an in-flight message even after its entry was echoed: only quitting can lose the
-  // text if the running conversation save hangs or fails.
-  const quitOnlyDraft = receivedSendQuitDraft({ text, chips, sending, waiting, asked }, received);
-  useProjectDraft(quitOnlyDraft !== null, {
-    label: quitOnlyDraft?.label ?? ASSISTANT_DRAFT_LABEL,
-    content: quitOnlyDraft?.content ?? [],
-    projectOnly: true,
-    leaveOnly: true,
-    quitOnly: true,
-  });
+  // Registered apart, so if the user edits the box while a message waits or is on its way, `leave()` names both.
+  useDraftPart(parts.waiting);
+  useDraftPart(parts.sending);
+  useDraftPart(parts.box);
 
   const flush = useEffectEvent(() =>
     flushWaiting(flushing, shownOpening, status, (current, threadInstance) =>
@@ -84,6 +46,11 @@ export function useAssistantDraft(): void {
   useEffect(() => {
     flush();
   }, [waiting, waiting?.instance, shownOpening, status?.state, status?.threadInstance]);
+}
+
+/** Registers one part of the draft: it is no project content, and lives beside the workspaces. */
+function useDraftPart({ dirty, ...save }: AssistantDraftPart): void {
+  useProjectDraft(dirty, { ...save, projectOnly: true, leaveOnly: true });
 }
 
 /** Headless component mounted in `Workbench` so assistant draft and streaming updates never re-render the workbench. */

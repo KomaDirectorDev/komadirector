@@ -32,10 +32,11 @@ export interface DraftSave {
    */
   leaveOnly?: boolean;
   /**
-   * Belongs to a project that is not open (an assistant message kept in memory): it outlasts every switch, and
-   * only quitting loses it.
+   * Only quitting loses it: it belongs to a project that is not open (an assistant message kept in memory), or the
+   * core has it already but it may not be on disk yet. Unlike the other flags it may change while the draft stays
+   * registered, so a stop that named the draft still counts.
    */
-  quitOnly?: boolean;
+  quitOnly?: boolean | undefined;
 }
 
 /** Something a plugin is making for the user that only this page can put into the project: no notice names it. */
@@ -59,8 +60,13 @@ const listeners = new Set<() => void>();
 function add(draft: Draft): () => void {
   drafts.add(draft);
   return () => {
-    if (drafts.delete(draft)) for (const changed of listeners) changed();
+    if (drafts.delete(draft)) settled();
   };
+}
+
+/** Tells `onDraftsSettled` that something may no longer be lost. */
+function settled(): void {
+  for (const changed of listeners) changed();
 }
 
 /** Track a project edit until its queued save settles, including time spent waiting to start. */
@@ -94,10 +100,12 @@ export function wrapDraft(latest: { readonly current: DraftSave | undefined }): 
     get about() {
       return latest.current?.about;
     },
+    get quitOnly() {
+      return latest.current?.quitOnly;
+    },
     ...(latest.current?.gapOnly && { gapOnly: true }),
     ...(latest.current?.projectOnly && { projectOnly: true }),
     ...(latest.current?.leaveOnly && { leaveOnly: true }),
-    ...(latest.current?.quitOnly && { quitOnly: true }),
   };
 }
 
@@ -115,6 +123,10 @@ export function useProjectDraft(dirty: boolean, save: DraftSave): void {
     if (!dirty) return;
     return registerDraft(wrapDraft(latest));
   }, [dirty]);
+  const { quitOnly } = save;
+  useLayoutEffect(() => {
+    if (dirty && quitOnly) settled(); // from now on a switch does not lose it
+  }, [dirty, quitOnly]);
 }
 
 /** Register what a plugin is making for the gaps between `about`, while there are any. */
@@ -179,24 +191,28 @@ export function hasDraftAbout(places: ReadonlySet<string>): boolean {
   return [...drafts].some(({ save, work }) => (save?.about ?? work?.about)?.some((place) => places.has(place)));
 }
 
-/** The drafts at one moment, with what each one held. */
-export type DraftSnapshot = ReadonlyMap<DraftSave, readonly unknown[]>;
+/** The drafts at one moment, with what each one held and whether only quitting would have lost it. */
+export type DraftSnapshot = ReadonlyMap<DraftSave, { content: readonly unknown[]; quitOnly: boolean }>;
 
 /** What is on screen and not in the project now, to compare with later (`draftsChangedSince`). */
 export function draftSnapshot(): DraftSnapshot {
-  return new Map(draftsToSave().map((draft) => [draft, draft.content ?? []]));
+  return new Map(draftsToSave().map((draft) => [draft, { content: draft.content ?? [], quitOnly: draft.quitOnly === true }]));
 }
 
-/** The drafts that are new, or hold something else, since `snapshot`. One that was saved or dropped is not in it. */
+/**
+ * The drafts that are new, hold something else, or can be lost by more than quitting, since `snapshot`. One that was
+ * saved or dropped is not in it.
+ */
 export function draftsChangedSince(snapshot: DraftSnapshot): DraftSave[] {
   return draftsToSave().filter((draft) => {
     const before = snapshot.get(draft);
     const now = draft.content ?? [];
-    return before === undefined || before.length !== now.length || now.some((item, i) => !Object.is(item, before[i]));
+    if (before === undefined || (before.quitOnly && !draft.quitOnly)) return true;
+    return before.content.length !== now.length || now.some((item, i) => !Object.is(item, before.content[i]));
   });
 }
 
-/** Calls `changed` whenever a draft or a queued edit is gone. */
+/** Calls `changed` whenever a draft or a queued edit is gone, or only quitting loses a draft from now on. */
 export function onDraftsSettled(changed: () => void): () => void {
   listeners.add(changed);
   return () => {

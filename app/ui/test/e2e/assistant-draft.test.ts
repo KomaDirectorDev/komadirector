@@ -786,6 +786,79 @@ for (const name of browserNames) {
       }
     });
 
+    /** Sends `text`: its request reaches the core after `reach()`, and the page gets the answer after `answer()`. */
+    const stepwiseSend = async (text: string): Promise<{ reach: () => void; answer: () => void; done: () => Promise<void> }> => {
+      let reach!: () => void;
+      let answer!: () => void;
+      const reached = new Promise<void>((resolve) => (reach = resolve));
+      const answered = new Promise<void>((resolve) => (answer = resolve));
+      const asked = page.waitForRequest("**/assistant/prompt", { timeout: 30_000 });
+      await page.route("**/assistant/prompt", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        await reached;
+        const response = await fetchRoute(route);
+        await answered;
+        await route.fulfill({ response });
+      });
+      await input().fill(text);
+      await page.locator("[data-testid=assistant-send]:enabled").waitFor({ timeout: 10_000 });
+      await input().press("Enter");
+      await asked;
+      return { reach, answer, done: () => unrouteAndWait(page, () => { reach(); answer(); }) };
+    };
+
+    for (const [what, label] of [
+      ["in the box", DRAFT_LABEL],
+      ["the box no longer holds", SENDING_LABEL],
+      ["waiting for the agent", WAITING_LABEL],
+    ] as const) {
+      test(`quitting stops once for a message ${what}, also when it appears in the conversation meanwhile`, async () => {
+        await startSaved();
+        if (label !== WAITING_LABEL) {
+          await page.getByTestId("assistant-new-thread").click();
+          await isReady();
+        }
+        const send = await stepwiseSend("hello slow save");
+        try {
+          if (label === SENDING_LABEL) await input().fill("");
+          assert.equal((await closeWindow()).proceed, false);
+          await names(label);
+          send.reach();
+          await entries(page, "user").filter({ hasText: "hello slow save" }).waitFor({ timeout: 30_000 });
+          await entries(page, "agent").first().waitFor({ timeout: 30_000 });
+          await drawn();
+          await read();
+          assert.equal(await notice().count(), 1, "the message is still not saved, so the notice stays");
+          assert.equal((await closeWindow()).proceed, true, "quitting again must not stop one more time");
+          // The window stays open here. The answer says that the message is saved: nothing is lost any more.
+          assert.equal((await closeWindow()).proceed, false);
+          send.answer();
+          await notice().waitFor({ state: "detached", timeout: 10_000 });
+          assert.equal((await closeWindow()).proceed, true);
+        } finally {
+          await send.done();
+        }
+      });
+    }
+
+    test("the notice of New goes away when the message it named appears in the conversation", async () => {
+      await startSaved();
+      await page.getByTestId("assistant-new-thread").click();
+      await isReady();
+      const send = await stepwiseSend("hello then New");
+      try {
+        await clickMenu("project.new");
+        await names(DRAFT_LABEL);
+        send.reach();
+        await entries(page, "user").filter({ hasText: "hello then New" }).waitFor({ timeout: 30_000 });
+        await notice().waitFor({ state: "detached", timeout: 10_000 });
+        await projectSwitch(page, "untitled", () => clickMenu("project.new"));
+        await shows(/^Untitled$/);
+      } finally {
+        await send.done();
+      }
+    });
+
     test("an open send counts as unsent when the box is emptied, until its answer says it arrived", async () => {
       await startSaved();
       await page.getByTestId("assistant-new-thread").click();
