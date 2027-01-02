@@ -47,7 +47,7 @@ class BubblesHeuristic:
     """Detect and Telea-inpaint speech bubbles without a GPU model."""
 
     id = "preprocess.bubbles-heuristic"
-    version = "1.0.0"
+    version = "1.1.0"
     role = Role.PREPROCESS
     model_licence = ModelLicence(status="none")
     capabilities: frozenset[str] = frozenset()
