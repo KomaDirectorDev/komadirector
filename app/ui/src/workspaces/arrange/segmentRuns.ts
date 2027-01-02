@@ -17,13 +17,21 @@ import { SPLITS_JOB } from "./splits.ts";
 const UNFINISHED_JOB = "a job that has not finished";
 
 /**
- * What the page says when new work on its cuts, `found`, keeps the result out. A job under way would keep the next result
- * out too, and one that a paused queue holds never ends by itself, so that comes first.
+ * What the page says when new work on its cuts, `found`, or an unfinished job keeps the result out.
+ * An unfinished job may have started before the segmentation, so it is never described as added while splitting;
+ * one held by a paused queue never ends by itself, so dealing with the job comes first.
  */
-export const notApplied = (found: readonly string[]): string =>
-  `Not applied: work was added to cuts of this page while the segmentation ran (${found.join(", ")}). ${found.includes(UNFINISHED_JOB)
-    ? "Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again to replace them."
-    : "Run it again to replace them."}`;
+export function notApplied(found: readonly string[]): string {
+  const hasJob = found.includes(UNFINISHED_JOB);
+  const others = found.filter((item) => item !== UNFINISHED_JOB);
+  if (hasJob && others.length === 0) {
+    return "Not applied: a job for cuts of this page has not finished. Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again.";
+  }
+  if (hasJob) {
+    return `Not applied: a job for cuts of this page has not finished, and work was added while the segmentation ran (${others.join(", ")}). Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again to replace them.`;
+  }
+  return `Not applied: work was added to cuts of this page while the segmentation ran (${others.join(", ")}). Run it again to replace them.`;
+}
 
 /** What the page says when the result could not be compared with the newest project: nothing tells of new work then. */
 export const KEPT_CHANGING =

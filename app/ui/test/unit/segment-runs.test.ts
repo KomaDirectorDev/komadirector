@@ -472,7 +472,15 @@ test("a result the core refuses for a job that started just before is kept out i
 });
 
 test("only a result kept out by a job says to deal with that job before another run", () => {
-  assert.match(notApplied(["gaps", JOB]), /\. Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again to replace them\.$/);
+  assert.equal(
+    notApplied([JOB]),
+    "Not applied: a job for cuts of this page has not finished. Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again.",
+  );
+  assert.doesNotMatch(notApplied([JOB]), /added/);
+  assert.equal(
+    notApplied(["gaps", JOB]),
+    "Not applied: a job for cuts of this page has not finished, and work was added while the segmentation ran (gaps). Wait for the job, resume the queue if it is paused, or cancel the job; then segment the page again to replace them.",
+  );
   assert.match(notApplied(["gaps"]), /\. Run it again to replace them\.$/);
 });
 
