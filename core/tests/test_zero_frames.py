@@ -299,6 +299,41 @@ def _remove_and_undo(op: pj.OpenProject, rng: random.Random) -> None:
     _undo(op, rng)
 
 
+def _nest_and_move_untimed(op: pj.OpenProject, rng: random.Random) -> None:
+    """Two nested keys without offsets, then move one of them, before or after the first build (#152)."""
+    active_pairs = list(pairwise(c.id for c in op.project.cuts))
+    candidates = [
+        pair
+        for pair in active_pairs
+        if timing.root_gap_span(op.project, *pair) is None
+        and (
+            (g := gaps.find_gap(op.project, *pair)) is None
+            or (not g.children and g.transition is None and g.clip is None)
+        )
+    ]
+    if not candidates:
+        return
+    used = {k.source for k in op.project.keys}
+    free = [img for img in IMAGES if img not in used]
+    if len(free) < 2:
+        return
+    pair = rng.choice(candidates)
+    outer_img, inner_img = rng.sample(free, 2)
+    gaps.set_chosen(op, *pair, [outer_img])
+    gaps.accept_key(op, *pair, outer_img)
+    outer_id = op.project.keys[-1].id
+    child_pair = (pair[0], outer_id) if rng.random() < 0.5 else (outer_id, pair[1])
+    gaps.set_chosen(op, *child_pair, [inner_img])
+    gaps.accept_key(op, *child_pair, inner_img)
+    if rng.random() < 0.5:
+        gaps.set_key_time(op, outer_id, rng.choice([2, 5, 10]))
+        return
+    build_timeline(op)  # the offsets stay unset, but now the gap has a known length
+    moved = rng.choice([outer_id, op.project.keys[-1].id])
+    with contextlib.suppress(pj.ProjectError):  # the move may not fit in that length
+        gaps.set_key_time(op, moved, rng.choice([1, 5, 10, 20]))
+
+
 STEPS: list[tuple[int, Step]] = [
     (6, _choose),
     (6, _accept),
@@ -317,6 +352,7 @@ STEPS: list[tuple[int, Step]] = [
     (3, _undo),
     (2, _redo),
     (1, _remove_and_undo),
+    (2, _nest_and_move_untimed),
 ]
 
 
@@ -371,6 +407,32 @@ def _check_nothing_lost(
             assert named[last.ref], "the length of a gap with keys was set by its last item"
 
 
+def _min_before_key(project: pj.Project, key_id: str) -> int | None:
+    """Fewest frames needed before ``key_id`` in its parent gap so every image and key fits."""
+    located = timing.find_key_parent(project, key_id)
+    if located is None:
+        return None
+    root, parent = located
+    keys = {k.id: k for k in project.keys}
+
+    def walk(gap: Gap, extra_before: list[str]) -> int | None:
+        split = gap.split_children()
+        if split is None:
+            return None
+        left, right = split
+        key = keys.get(left.before)
+        if key is None:
+            return None
+        before_k, _after_k = timing._split_chosen(gap, key)
+        before = [*extra_before, *before_k]
+        if gap is parent:
+            return timing._min_gap_frames(left, keys, check_leaf_items=True, extra_before=before)
+        found = walk(left, before)
+        return found if found is not None else walk(right, [])
+
+    return walk(root, [])
+
+
 @pytest.mark.parametrize("seed", range(12))
 def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed: int) -> None:
     rng = random.Random(seed)
@@ -378,6 +440,7 @@ def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed
     pages.import_page(op, png(tmp_path / "src/page.png"))
     weights, steps = zip(*STEPS, strict=True)
     same_fps = True
+    moved_keys: dict[str, int] = {}
     for _ in range(60):
         step = rng.choices(steps, weights)[0]
         before = (op.folder / pj.PROJECT_FILE).read_bytes()
@@ -392,10 +455,37 @@ def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed
         except pj.ProjectError:
             assert (op.folder / pj.PROJECT_FILE).read_bytes() == before
             assert op.history == history
+        if step in (_move_key, _nest_and_move_untimed):
+            prev_times = {k.id: k.time_frames for k in project.keys}
+            for k in op.project.keys:
+                if k.time_frames > 0 and prev_times.get(k.id) != k.time_frames:
+                    moved_keys[k.id] = k.time_frames
         again = reopened(op)
         again.history = op.history  # a real Open ends the steps; here they go on, to meet every later change
         op = again
         if step is STEPS[3][1]:
+            before_keys = {k.id: k for k in project.keys}
+            after_keys = {k.id: k for k in op.project.keys}
+            for kid, offset in moved_keys.items():
+                if kid in before_keys and kid in after_keys and before_keys[kid].time_frames == offset:
+                    needed = _min_before_key(project, kid)
+                    if needed is not None and needed <= offset:
+                        assert after_keys[kid].time_frames == offset, (
+                            kid,
+                            offset,
+                            after_keys[kid].time_frames,
+                            needed,
+                        )
+            moved_keys.clear()
+            # A known gap length stays when one frame for each image fits in it (rule 5).
+            for root in project.active_gaps():
+                if root.transition is not None or root.clip is not None:
+                    continue
+                old_span = timing.root_gap_span(project, root.after, root.before)
+                if old_span is None or not timing.gap_has_timed_keys(root, before_keys):
+                    continue
+                if timing._min_gap_frames(root, before_keys, check_leaf_items=True) <= old_span:
+                    assert timing.root_gap_span(op.project, root.after, root.before) == old_span
             assert kept_images(op) <= {item.ref for item in op.project.timeline}
             check_keys_match_timeline(op)
             assert not out_of_date(op)
@@ -521,7 +611,7 @@ def test_repair_after_the_cuts_moved_and_the_image_was_removed(old_project: pj.O
 
 def save_like_the_old_build(patch: pytest.MonkeyPatch) -> None:
     """Build and save as before #127: keys are not moved and a save checks nothing."""
-    patch.setattr(timing, "fit_key_times", lambda gap, keys, default_frames: dict(keys))
+    patch.setattr(timing, "fit_key_times", lambda gap, keys, default_frames, **_kw: dict(keys))
     patch.setattr(store, "_check_opens", lambda doc: None)
 
 
