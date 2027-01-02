@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import { type DraftSave, draftsToSave, hasProjectDrafts, registerDraft, registerWork, wrapDraft } from "../../src/state/projectDrafts.ts";
 import { gapEnds, gapKey, gapTag } from "../../src/workspaces/fill/model.ts";
-import { applyQuestion, replaceQuestion } from "../../src/workspaces/arrange/attachedWork.ts";
+import { applyQuestion, attachedTo, replaceQuestion } from "../../src/workspaces/arrange/attachedWork.ts";
 import { SPLITS_JOB } from "../../src/workspaces/arrange/splits.ts";
 import { KEPT_CHANGING, REQUEST_TIMED_OUT, type SegmentSteps, type SegmentedProject, gainedWork, makesFor, notApplied, useSegmentRuns } from "../../src/workspaces/arrange/segmentRuns.ts";
 
@@ -463,6 +463,49 @@ test("another refusal is not tried again", async () => {
   const saving = async () => { sent += 1; throw new CoreError("ProjectSavingError", "the project is being saved", 409); };
   assert.deepEqual(await outcome({ apply: saving }), { written: false, says: "the project is being saved" });
   assert.equal(sent, 1);
+});
+
+test("run.outputs on root and nested child gaps are tracked in places and timeline work", async (t) => {
+  const child = gap("c0", "k1", {
+    parentId: "c0-c1",
+    runs: [{ plugin: "generate.any@1", seed: 1, settings: {}, outputs: ["runs/r2/child-out.png"], elapsedSec: null }],
+  });
+  const root = gap("c0", "c1", {
+    runs: [{ plugin: "generate.any@1", seed: 1, settings: {}, outputs: ["runs/r1/root-out.png"], elapsedSec: null }],
+    children: [child],
+  });
+  const other = gap("c2", "c3", {
+    runs: [{ plugin: "generate.any@1", seed: 1, settings: {}, outputs: ["runs/r3/other-out.png"], elapsedSec: null }],
+  });
+  const base = project({
+    gaps: [root, other],
+    keys: [key("k1", { parentGapId: "c0-c1" })],
+    timeline: [item("runs/r1/root-out.png"), item("runs/r2/child-out.png"), item("runs/r3/other-out.png")],
+  });
+
+  const { places } = attachedTo(["c1"], base);
+  assert.equal(places.has("runs/r1/root-out.png"), true, "root run.outputs in places");
+  assert.equal(places.has("runs/r2/child-out.png"), true, "nested child run.outputs in places");
+  assert.equal(places.has("runs/r3/other-out.png"), false, "another page's run.outputs excluded");
+
+  // An edited timeline item on either root or nested run.outputs counts as gained timeline work.
+  for (const ref of ["runs/r1/root-out.png", "runs/r2/child-out.png"]) {
+    const edited = base.timeline.map((one) => (one.ref === ref ? item(ref, { durationFrames: 24, edited: ["durationFrames"] }) : one));
+    assert.deepEqual(gainedWork("p1", base, { ...base, timeline: edited }), ["timeline items"], ref);
+  }
+  const editedOther = base.timeline.map((one) =>
+    one.ref === "runs/r3/other-out.png" ? item(one.ref, { durationFrames: 24, edited: ["durationFrames"] }) : one,
+  );
+  assert.deepEqual(gainedWork("p1", base, { ...base, timeline: editedOther }), [], "other page's output ignored");
+
+  // An unsaved draft targeting a root or nested run.outputs blocks segmentation.
+  let off = () => {};
+  t.after(() => off());
+  for (const ref of ["runs/r1/root-out.png", "runs/r2/child-out.png"]) {
+    off();
+    off = registerDraft(wrapDraft({ current: { label: "timeline item", content: [24], about: [ref] } satisfies DraftSave }));
+    assert.deepEqual(await outcome({}, base), refused(INPUT), ref);
+  }
 });
 
 test("a result the core refuses for a job that started just before is kept out in the words of one found in time", async () => {

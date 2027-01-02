@@ -1061,3 +1061,83 @@ def test_api_splits_allow_unseen_cuts_inserted_before_or_after_page_cuts(
     }
     applied = _call(client, "PUT", f"/pages/{page['id']}/splits", body)
     assert [c["id"] for c in applied["project"]["project"]["cuts"]] == [before_id, first, third, after_id]
+
+
+def test_cut_work_and_apply_splits_track_run_outputs_including_nested_children(tmp_path: Path) -> None:
+    """`run.outputs` on root and nested child gaps count in `cut_work` and are pruned on split removal."""
+    from komadirector.project.model import Gap, Key, Run, TimelineItem
+
+    op = pj.create(tmp_path / "proj")
+    page = page_ops.import_page(op, _make_page_image(tmp_path / "page.png", (600, 900)))
+    _, cuts = page_ops.apply_splits(op, page.id, BOXES)
+    first, second, third = (c.id for c in cuts)
+
+    root_out = "runs/r1/cand.png"
+    child_out = "runs/r2/child.png"
+    key_src = "runs/r1/k1.png"
+    child_gap = Gap(
+        after=first,
+        before="k0001",
+        id="g-child",
+        parent_id="g-root",
+        runs=[Run(plugin="generate.any@1", seed=1, settings={}, outputs=[child_out])],
+    )
+    child_gap_right = Gap(after="k0001", before=second, id="g-child-2", parent_id="g-root")
+    root_gap = Gap(
+        after=first,
+        before=second,
+        id="g-root",
+        runs=[Run(plugin="generate.any@1", seed=1, settings={}, outputs=[root_out])],
+        children=[child_gap, child_gap_right],
+    )
+    key = Key(id="k0001", kind="output", source=key_src, run_id="r1", parent_gap_id="g-root", time_frames=4)
+    op.project = op.project.model_copy(
+        update={
+            "gaps": [root_gap],
+            "keys": [key],
+            "timeline": [
+                TimelineItem(ref=first, duration_frames=12),
+                TimelineItem(ref=root_out, duration_frames=12),
+                TimelineItem(ref=child_out, duration_frames=12),
+                TimelineItem(ref=third, duration_frames=12),
+            ],
+        }
+    )
+    op.save()
+
+    seen_before = page_ops.cut_work(op.project)
+    assert set(seen_before) == {first, second}
+
+    # Editing a timeline item referencing a root run.outputs changes cut_work for both gap ends.
+    edited_root = [
+        item.model_copy(update={"duration_frames": 24, "edited": ["durationFrames"]})
+        if item.ref == root_out
+        else item
+        for item in op.project.timeline
+    ]
+    op.project = op.project.model_copy(update={"timeline": edited_root})
+    op.save()
+    seen_root = page_ops.cut_work(op.project)
+    assert seen_root[first] != seen_before[first] and seen_root[second] != seen_before[second]
+    with pytest.raises(page_ops.SplitsCutsConflictError, match="work on a cut"):
+        page_ops.apply_splits(
+            op, page.id, [BOXES[0], BOXES[2]], cut_ids=[first, third], work_was=seen_before
+        )
+
+    # Editing a timeline item referencing a nested child gap's run.outputs also changes cut_work.
+    edited_child = [
+        item.model_copy(update={"duration_frames": 30, "edited": ["durationFrames"]})
+        if item.ref == child_out
+        else item
+        for item in op.project.timeline
+    ]
+    op.project = op.project.model_copy(update={"timeline": edited_child})
+    op.save()
+    seen_child = page_ops.cut_work(op.project)
+    assert seen_child[first] != seen_root[first] and seen_child[second] != seen_root[second]
+    with pytest.raises(page_ops.SplitsCutsConflictError, match="work on a cut"):
+        page_ops.apply_splits(op, page.id, [BOXES[0], BOXES[2]], cut_ids=[first, third], work_was=seen_root)
+
+    # With up-to-date work_was, removing `second` prunes both root and child run.outputs from the timeline.
+    page_ops.apply_splits(op, page.id, [BOXES[0], BOXES[2]], cut_ids=[first, third], work_was=seen_child)
+    assert [t.ref for t in op.project.timeline] == [first, third]
