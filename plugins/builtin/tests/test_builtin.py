@@ -911,6 +911,33 @@ def test_bubble_removal_keeps_black_hair_around_a_white_face() -> None:
     assert wiped < 0.15, f"hair wiped: {wiped:.2%}"
 
 
+@pytest.mark.parametrize("scale", [1, 2])
+@pytest.mark.parametrize("jaw", [0, 3])
+def test_bubble_removal_keeps_long_uneven_hair(jaw: int, scale: int) -> None:
+    """Hair that reaches down both cheeks stays, with and without a line along the jaw."""
+    import cv2
+
+    from komadirector_builtin.bubbles import find_bubbles
+
+    centre, face = (400 * scale, 300 * scale), (100 * scale, 120 * scale)
+    img = np.full((600 * scale, 800 * scale, 3), 190, dtype=np.uint8)
+    # Hair over 270 degrees, 10 px wide at the sides and 24 px on top.
+    cv2.ellipse(img, centre, (110 * scale, 144 * scale), 0, 135, 405, (0, 0, 0), -1)
+    cv2.ellipse(img, centre, face, 0, 0, 360, (255, 255, 255), -1)
+    hair = np.asarray(img.max(axis=-1) == 0, dtype=np.uint8)
+    if jaw:
+        cv2.ellipse(img, centre, face, 0, 0, 360, (0, 0, 0), jaw * scale)
+    for x in (360, 440):
+        cv2.ellipse(img, (x * scale, 300 * scale), (12 * scale, 20 * scale), 0, 0, 360, (0, 0, 0), -1)
+
+    plain = _mask_without_outline_step(img)
+    hair[plain > 0] = 0  # what the plain mask leaves alone
+    mask = find_bubbles(img)
+    assert mask[300 * scale, 400 * scale] == 255
+    wiped = _wiped_share(img, hair, mask)
+    assert wiped < 0.05, f"hair wiped: {wiped:.2%}"
+
+
 @pytest.mark.parametrize("gap", [2, 4, 6])
 def test_bubble_removal_keeps_a_white_hand_beside_a_broken_outline(gap: int) -> None:
     """A white object joined to a bubble by a small break in the outline stays."""

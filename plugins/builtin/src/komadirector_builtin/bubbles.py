@@ -23,6 +23,7 @@ _MIN_MAX_OUTLINE_PX = 10
 _MAX_MAX_OUTLINE_PX = 28
 _OUTLINE_BLOB_RATIO = 0.08  # widest outline, as a share of the blob's shorter side
 _OUTLINE_RING_SHARE = 0.7  # an outline runs nearly all the way round; hair beside a face does not
+_BEYOND_OUTLINE_SHARE = 0.15  # an outline ends everywhere at once; uneven hair goes on in places
 
 
 def _absorb_outline(
@@ -56,8 +57,9 @@ def _absorb_outline(
         if counts[d] >= 8 and dark_share[d] < _OUTLINE_RING_SHARE:
             outline_end = d - 1
             break
-    if outline_end == 0:
-        # Dark for longer than an outline can be wide: hair or a dark background.
+    if outline_end == 0 or float(dark_share[outline_end + 3]) > _BEYOND_OUTLINE_SHARE:
+        # Dark for longer than an outline can be wide, or still dark in places just beyond its end:
+        # hair or a dark background.
         return blob_roi, False
 
     white_share = ring_share(vals >= white_threshold)[outline_end + 1 : outline_end + 10]
@@ -99,7 +101,7 @@ def find_bubbles(
     ``dilate_iterations`` is positive, each bubble mask also grows across its
     dark outline and anti-aliased edge, so Telea inpainting starts on clean
     background pixels. An outline is a band that is dark nearly all the way
-    round and narrow for the size of the blob.
+    round, narrow for the size of the blob, and ends at about the same width everywhere.
 
     Args:
         image: Non-empty uint8 grayscale or BGR image array.
@@ -151,9 +153,8 @@ def find_bubbles(
         if not _DENSITY_RANGE[0] <= density <= _DENSITY_RANGE[1]:
             continue
         blob_count += 1
-
+        base_mask[y : y + h, x : x + w] = cv2.bitwise_or(base_mask[y : y + h, x : x + w], blob)
         if outline_mask is None:
-            base_mask[y : y + h, x : x + w] = cv2.bitwise_or(base_mask[y : y + h, x : x + w], blob)
             continue
 
         # A dark band that is wide for the size of the blob is hair or shade, not an outline.
@@ -182,8 +183,6 @@ def find_bubbles(
             if did_absorb:
                 absorbed_count += 1
                 outline_mask[ry0:ry1, rx0:rx1] = cv2.bitwise_or(outline_mask[ry0:ry1, rx0:rx1], absorbed)
-
-        base_mask[ry0:ry1, rx0:rx1] = cv2.bitwise_or(base_mask[ry0:ry1, rx0:rx1], blob_roi)
 
     if outline_mask is not None:
         # Grow slightly so bubble outlines are inside the inpaint region.
