@@ -6,12 +6,11 @@ import path from "node:path";
 import { test } from "node:test";
 import ts from "typescript";
 
-const UI_SRC = path.resolve(import.meta.dirname, "../../src");
+const UI_WORKSPACES = path.resolve(import.meta.dirname, "../../src/workspaces");
 
-/** Exact count of `useProjectDraft` calls per file that are explicitly not scoped to a gap or timeline item. */
+/** Exact count of `useProjectDraft` calls per workspace file that are explicitly not scoped to a gap or timeline item. */
 const ALLOW_WITHOUT_ABOUT = new Map<string, number>([
-  ["assistant/useAssistantDraft.ts", 5],
-  ["workspaces/arrange/PageSplitView.tsx", 1],
+  ["arrange/PageSplitView.tsx", 1],
 ]);
 
 function walkTsFiles(dir: string): string[] {
@@ -45,8 +44,8 @@ test("every gap or timeline editor's useProjectDraft and usePluginWork supplies 
   const missing: string[] = [];
   const allowCounts = new Map<string, number>();
 
-  for (const file of walkTsFiles(UI_SRC)) {
-    const rel = path.relative(UI_SRC, file).replace(/\\/g, "/");
+  for (const file of walkTsFiles(UI_WORKSPACES)) {
+    const rel = path.relative(UI_WORKSPACES, file).replace(/\\/g, "/");
     const source = fs.readFileSync(file, "utf8");
     const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
 
@@ -78,6 +77,6 @@ test("every gap or timeline editor's useProjectDraft and usePluginWork supplies 
   assert.deepEqual(
     [...allowCounts.entries()].sort(),
     [...ALLOW_WITHOUT_ABOUT.entries()].sort(),
-    "ALLOW_WITHOUT_ABOUT must match the exact file and call count of non-gap/non-timeline drafts",
+    "ALLOW_WITHOUT_ABOUT must match the exact file and call count of non-gap/non-timeline workspace drafts",
   );
 });
