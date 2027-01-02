@@ -22,6 +22,8 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, Field
 
+from ..plugins.contract import Intent
+from ..plugins.describe import env_var_settings
 from ..project.cuts import CutError, folder_images, zip_images
 from ..project.gaps import end_image
 from ..project.generation import generation_input, saved_intent
@@ -78,6 +80,8 @@ OUTDATED = "ApprovalOutdatedError"
 """The core's error when what a change replaces was changed after its approval."""
 RECENT_RUNS = 5
 """Runs of a gap that get_gap returns with their full settings."""
+INTENT_FIELDS = frozenset({*Intent.model_fields, "keyIds"})
+"""What the record of a set_intent lists as changed."""
 
 INSTRUCTIONS = (
     "Tools of the KomaDirector desktop app. A project is an ordered list of cuts (comic panels); the gap "
@@ -87,8 +91,10 @@ INSTRUCTIONS = (
     "get_project first: it gives cut and key ids and the gap tree. import_cuts brings images in as cuts "
     "(files, a folder or a zip by absolute path); no tool removes cuts. list_plugins describes every setting "
     "(meaning, range, default); get_gap gives the settings of a gap's recent runs, so a request like "
-    "'the same as last time but less noise' changes only that setting. set_intent stores what the author "
-    "wants in a gap (description, timed steps, camera, keep, avoid); generate and prompt tools pass it on "
+    "'the same as last time but less noise' changes only that setting. It leaves out settings that name an "
+    "environment variable (settingsLeftOut): do not set one unless the user gives you the name. "
+    "set_intent stores what the author wants in a gap (description, timed steps, "
+    "camera, keep, avoid); generate and prompt tools pass it on "
     "to the plugin. Changing tools wait for the user's "
     "approval, and every change is recorded with the user's request."
 )
@@ -325,6 +331,39 @@ def _parameters(schema: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _without_key_names(schema: Any, settings: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Settings of a saved run without those that may hold the name of an environment variable.
+
+    A run is saved in the project, which may come from someone else, and the agent repeats what it reads:
+    the name decides which secret is sent. Returns the other settings, and the names of those left out.
+    """
+    hidden = env_var_settings(schema, settings)
+    return {k: v for k, v in settings.items() if k not in hidden}, sorted(hidden)
+
+
+def _shown_change(record: dict[str, Any], schema: Any) -> dict[str, Any]:
+    """The record of a change without the settings that may hold the name of an environment variable.
+
+    Records are files of the project like runs are, so they may also come from someone else. `schema` is the
+    settings schema of the plugin the record names, None when it names none the core knows. The settings are
+    in the arguments (the agent's own) and in the differences (also those of the run compared with).
+    """
+    args, diff = dict(record.get("args") or {}), record.get("settingsDiff") or {}
+    hidden: set[str] = set()
+    if isinstance(settings := args.get("settings"), dict):
+        args["settings"], left_out = _without_key_names(schema, settings)
+        hidden.update(left_out)
+    elif "settings" in args:
+        del args["settings"]
+        hidden.add("settings")
+    if record.get("tool") == "set_intent":  # its differences are those of the intent, not of settings
+        hidden.update(k for k in diff if k not in INTENT_FIELDS)
+    else:
+        hidden.update(_without_key_names(schema, diff)[1])
+    shown = {**record, "args": args, "settingsDiff": {k: v for k, v in diff.items() if k not in hidden}}
+    return {**shown, "settingsLeftOut": sorted(hidden)} if hidden else shown
+
+
 def _plugin_info(p: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": p["id"],
@@ -459,6 +498,14 @@ def build_server(api: CoreApi) -> MCPServer:
             return None
         return run
 
+    async def settings_schema(plugin_id: str) -> Any:
+        """The plugin's settings schema; None, which tells nothing, for one the core does not know."""
+        try:
+            plugin = await api.request("GET", f"/plugins/{quote(plugin_id, safe='')}")
+        except CoreRefusal:
+            return None
+        return plugin.get("settingsSchema") if isinstance(plugin, dict) else None
+
     # -------------------------------------------------------------- read
 
     @server.tool(
@@ -473,23 +520,32 @@ def build_server(api: CoreApi) -> MCPServer:
     @server.tool(
         description=(
             "One gap in detail: prompt, negative prompt, intent, candidates, chosen images, child gaps, "
-            f"and its {RECENT_RUNS} most recent runs with run id, plugin, seed and full settings. Use it to "
-            "repeat or adjust an earlier run."
+            f"and its {RECENT_RUNS} most recent runs with run id, plugin, seed and settings. Use it to "
+            "repeat or adjust an earlier run. settingsLeftOut lists settings whose values are not shown, "
+            "because they are or may hold the name of an environment variable."
         )
     )
     async def get_gap(after: str, before: str) -> str:
         _, gap = await find_gap(after, before)
         out = _gap_summary(gap, after, before)
         recent = []
+        schemas: dict[str, Any] = {}
         for run in gap.get("runs", [])[-RECENT_RUNS:]:
             run_id = _run_id(run)
             full = await full_run(run_id)
+            plugin_id = str(run.get("plugin")).rsplit("@", 1)[0]
+            if plugin_id not in schemas:
+                schemas[plugin_id] = await settings_schema(plugin_id)
+            settings, left_out = _without_key_names(
+                schemas[plugin_id], (full or {}).get("settings", run.get("settings", {}))
+            )
             recent.append(
                 {
                     "run": run_id,
                     "plugin": run.get("plugin"),
                     "seed": run.get("seed"),
-                    "settings": (full or {}).get("settings", run.get("settings", {})),
+                    "settings": settings,
+                    **({"settingsLeftOut": left_out} if left_out else {}),
                     "outputs": run.get("outputs", []),
                 }
             )
@@ -512,7 +568,8 @@ def build_server(api: CoreApi) -> MCPServer:
     @server.tool(
         description=(
             "Compare two runs (run ids from get_gap or get_project) and report what differs: plugin, "
-            "seed, prompt and each setting that changed."
+            "seed, prompt and each setting that changed. settingsLeftOut lists changed settings whose values "
+            "are not shown, because they are or may hold the name of an environment variable."
         )
     )
     async def compare_runs(run_a: str, run_b: str) -> str:
@@ -527,14 +584,33 @@ def build_server(api: CoreApi) -> MCPServer:
             if name not in ("cut_a", "cut_b") and inputs_a.get(name) != inputs_b.get(name):
                 out.setdefault("input", {})[name] = {"a": inputs_a.get(name), "b": inputs_b.get(name)}
         diff = settings_diff(a.get("settings"), b.get("settings"))
-        out["settings"] = {k: {"a": v.before, "b": v.after} for k, v in diff.items()}
+        hidden = set()
+        for run in (a, b):
+            own = {k: v for k, v in diff.items() if k in (run.get("settings") or {})}
+            hidden.update(_without_key_names(await settings_schema(str(run.get("pluginId"))), own)[1])
+        out["settings"] = {k: {"a": v.before, "b": v.after} for k, v in diff.items() if k not in hidden}
         out["same"] = len(out) == 3 and not diff
+        if hidden:
+            out["settingsLeftOut"] = sorted(hidden)
         return json.dumps(out, ensure_ascii=False)
 
-    @server.tool(description="Changes made with these tools in this project: tool, request, settings diff.")
+    @server.tool(
+        description=(
+            "Changes made with these tools in this project: tool, request, settings diff. settingsLeftOut "
+            "lists settings whose values are not shown, because they are or may hold the name of an "
+            "environment variable."
+        )
+    )
     async def list_changes(limit: int = 20) -> str:
         records = (await api.request("GET", "/assistant/records"))["records"]
-        return json.dumps(records[-max(1, limit) :], ensure_ascii=False)
+        out = []
+        schemas: dict[str, Any] = {}
+        for record in records[-max(1, limit) :]:
+            plugin_id = (record.get("args") or {}).get("plugin")
+            if isinstance(plugin_id, str) and plugin_id not in schemas:
+                schemas[plugin_id] = await settings_schema(plugin_id)
+            out.append(_shown_change(record, schemas[plugin_id] if isinstance(plugin_id, str) else None))
+        return json.dumps(out, ensure_ascii=False)
 
     @server.tool(description="Jobs in the queue: running, queued and finished, with state and progress.")
     async def list_jobs() -> str:
@@ -708,7 +784,9 @@ def build_server(api: CoreApi) -> MCPServer:
             "and its place on the timeline, as Generate in the app does; no argument changes them. A plugin "
             "without the capability intent gets the intent's text at the end of the prompt. Where a workflow "
             "pack also has a negative prompt among its own settings, the saved one is used unless it is "
-            "empty. Waits until the job finishes and returns the candidate paths."
+            "empty. Waits until the job finishes and returns the candidate paths. settingsLeftOut lists "
+            "changed settings whose values are not shown, because they are or may hold the name of an "
+            "environment variable."
         )
     )
     async def generate_candidates(
@@ -745,15 +823,16 @@ def build_server(api: CoreApi) -> MCPServer:
             return f"the generate job {done['state']}: {done.get('error') or ''}"
         # The core compares the run with the gap's last run of this plugin (or the plugin's defaults).
         record = await api.record(grant)
+        changed, left_out = _without_key_names(await settings_schema(plugin_id), record["settingsDiff"])
         return json.dumps(
             {
                 "run": done["id"],
                 "seed": done["seed"],
                 "candidates": done["outputs"],
                 "changedSettings": {
-                    k: {"from": v.get("before"), "to": v.get("after")}
-                    for k, v in record["settingsDiff"].items()
+                    k: {"from": v.get("before"), "to": v.get("after")} for k, v in changed.items()
                 },
+                **({"settingsLeftOut": left_out} if left_out else {}),
                 "comparedWith": record["baseRun"] or "plugin defaults",
             },
             ensure_ascii=False,

@@ -49,6 +49,7 @@ WQ = "tests/test_workflow_queue.py"
 AQ = "tests/test_assistant_queue.py"
 PC = "tests/test_pack_confirmation.py"
 RC = "tests/test_run_confirmation.py"
+KN = "tests/test_preprocess_key_names.py"
 
 
 MUTATIONS = [
@@ -516,6 +517,46 @@ MUTATIONS = [
         "                    pass",
         "changed_while_the_one_before_ran",
         test_file=RC,
+    ),
+    Mutation(
+        "the key names of every preprocess step are checked before the first one runs",
+        "api/cut_routes.py",
+        "                require_saved_key_names(state, plugin, parsed_settings,",
+        "                (lambda *_: None)(state, plugin, parsed_settings,",
+        "the_message_says_which_step",
+        test_file=KN,
+    ),
+    Mutation(
+        "the key names of a preprocess step are checked again as it starts",
+        "api/cut_routes.py",
+        "                    require_saved_key_names(\n",
+        "                    (lambda *_: None)(\n",
+        "checked_again_as_it_starts",
+        test_file=KN,
+    ),
+    Mutation(
+        "a retry checks the key names of a preprocess step",
+        "api/job_routes.py",
+        "                require_saved_key_names(\n",
+        "                (lambda *_: None)(\n",
+        "checked_again_as_it_starts",
+        test_file=KN,
+    ),
+    Mutation(
+        "only saving a step's settings allows its key names",
+        "api/cut_routes.py",
+        "                if s.settings_saved:",
+        "                if True:",
+        "other_changes_of_the_steps",
+        test_file=KN,
+    ),
+    Mutation(
+        "saving a step's settings allows only names the form showed",
+        "plugins/key_names.py",
+        "if _texts(value) <= seen(name)}",
+        "}",
+        "the_form_did_not_show",
+        test_file=KN,
     ),
     Mutation(
         "an answer's hashes are compared with the approved ones",

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { type Cut, useJobs, useOpeningNow, usePlugins, useProjectActions, useShownOpening } from "../../core/queries.ts";
 import { SettingsForm } from "../../plugins/SettingsForm.tsx";
 import { missingPluginText, type Plugin } from "../../plugins/model.ts";
-import { normalizeSettingsSchema, pruneHiddenValues } from "../../plugins/settingsSchema.ts";
+import { normalizeSettingsSchema, pruneHiddenValues, shownSettings } from "../../plugins/settingsSchema.ts";
 import { useTrustQuestion } from "../../plugins/useTrustQuestion.ts";
 import { useDefaultPlugin } from "../../settings/useDefaultPlugin.ts";
 import { preferredPlugin } from "../fill/model.ts";
@@ -12,6 +12,7 @@ import {
   latestCutPreprocessError,
   moveStep,
   removeStep,
+  saveStepSettings,
   stepStatus,
   toggleStep,
   updateStepSettings,
@@ -21,6 +22,39 @@ function defaultSettingsOf(plugin: Plugin | undefined): Record<string, unknown> 
   if (!plugin) return {};
   const normalized = normalizeSettingsSchema(plugin.settingsSchema, plugin.capabilities);
   return pruneHiddenValues((plugin.defaultSettings ?? {}) as Record<string, unknown>, normalized.hiddenFields);
+}
+
+/**
+ * Saves the settings of a step whose plugin reads key variables. The names in a project that came from
+ * someone else are not used before the user did this, so it lists each one that saving would allow.
+ */
+function SaveKeyNames({ plugin, settings, disabled, onSave }: {
+  plugin: Plugin;
+  settings: Record<string, unknown>;
+  disabled: boolean;
+  onSave(settings: Record<string, unknown>): void;
+}) {
+  const normalized = useMemo(() => normalizeSettingsSchema(plugin.settingsSchema, plugin.capabilities), [plugin]);
+  if (!normalized.unlistedMayNameEnvVar) return null;
+  const shown = shownSettings(settings, normalized);
+  const names = normalized.envVarSettings.filter((name) => shown[name] !== undefined && shown[name] !== null);
+  return (
+    <div className="preprocess-key-names">
+      <p className="muted">
+        Save settings to let {plugin.id} read the environment variables named here on this computer:
+      </p>
+      <ul data-testid="preprocess-key-names">
+        {names.map((name) => (
+          <li key={name}>
+            {name}: <code dir="ltr">{JSON.stringify(shown[name])}</code>
+          </li>
+        ))}
+      </ul>
+      <button type="button" data-testid="preprocess-save-settings" disabled={disabled} onClick={() => onSave(shown)}>
+        Save settings
+      </button>
+    </div>
+  );
 }
 
 /**
@@ -86,6 +120,13 @@ export function PreprocessPanel({
           if (refused && openingNow() === opening) trust.ask(err, refused.pluginId);
         },
       },
+    );
+  };
+
+  const saveSettings = (index: number, settings: Record<string, unknown>) => {
+    actions.setCutPreprocess.mutate(
+      { opening, cutId: cut.id, steps: saveStepSettings(steps, index, settings) },
+      { onSuccess: () => actions.runCutPreprocess.reset() }, // a refusal because of these names is answered
     );
   };
 
@@ -184,6 +225,12 @@ export function PreprocessPanel({
                       value={step.settings}
                       disabled={running}
                       onChange={(next) => commitSteps(updateStepSettings(steps, index, next))}
+                    />
+                    <SaveKeyNames
+                      plugin={plugin}
+                      settings={step.settings}
+                      disabled={running || actions.setCutPreprocess.isPending}
+                      onSave={(settings) => saveSettings(index, settings)}
                     />
                   </div>
                 ) : null}

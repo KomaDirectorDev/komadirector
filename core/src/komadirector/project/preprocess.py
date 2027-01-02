@@ -58,17 +58,19 @@ def _safe_token(value: str) -> str:
     return cleaned or "step"
 
 
-def set_steps(op: OpenProject, cut_id: str, specs: Sequence[StepSpec]) -> Cut:
-    """Replace a cut's preprocessing step list, preserving outputs for the unchanged prefix."""
-    cut_index, cut = _find_cut(op, cut_id)
-    explicit_ids: list[str] = []
-    for spec in specs:
-        if spec.id:
-            explicit_ids.append(spec.id)
-    if len(explicit_ids) != len(set(explicit_ids)):
+def check_steps(op: OpenProject, cut_id: str, specs: Sequence[StepSpec]) -> None:
+    """Refuse steps that `set_steps` would refuse: of an unknown cut, or with an id twice."""
+    _find_cut(op, cut_id)
+    ids = [spec.id for spec in specs if spec.id]
+    if len(ids) != len(set(ids)):
         raise CutError("preprocess step ids repeat")
 
-    used_ids = set(explicit_ids) | {s.id for s in cut.preprocess}
+
+def set_steps(op: OpenProject, cut_id: str, specs: Sequence[StepSpec]) -> Cut:
+    """Replace a cut's preprocessing step list, preserving outputs for the unchanged prefix."""
+    check_steps(op, cut_id, specs)
+    cut_index, cut = _find_cut(op, cut_id)
+    used_ids = {spec.id for spec in specs if spec.id} | {s.id for s in cut.preprocess}
     old_enabled = [s for s in cut.preprocess if s.enabled]
     prefix_idx = 0
     prefix_valid = True

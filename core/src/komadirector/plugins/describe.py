@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -112,8 +112,12 @@ def _inspect_schema(schema: Any) -> tuple[bool, tuple[str, ...], bool]:
     return any(_marks_env_var(node) for node in nodes), tuple(sorted(unknown)), unresolved
 
 
-def _schema_nodes(schema: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
+def _schema_nodes(
+    schema: dict[str, Any], start: dict[str, Any] | None = None
+) -> tuple[list[dict[str, Any]], bool]:
     """Every schema object reachable from `schema`, and whether some `$ref` could not be resolved.
+
+    With `start`, a schema object inside `schema`, only what is reachable from there.
 
     A dynamic reference, and an `$id` below the root (it moves where references start), count as one that
     could not: nothing here follows them, so what they point to is unknown.
@@ -121,7 +125,7 @@ def _schema_nodes(schema: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
     nodes: list[dict[str, Any]] = []
     unresolved = False
     visited: set[int] = set()
-    stack: list[dict[str, Any]] = [schema]
+    stack: list[dict[str, Any]] = [schema if start is None else start]
 
     while stack:
         node = stack.pop()
@@ -162,6 +166,73 @@ def _schema_nodes(schema: dict[str, Any]) -> tuple[list[dict[str, Any]], bool]:
                         stack.append(entry)
 
     return nodes, unresolved
+
+
+_SAME_VALUE_KEYWORDS = ("allOf", "anyOf", "oneOf", "if", "then", "else", "dependentSchemas")
+"""Keywords whose schemas describe the same value as the schema they are in."""
+
+
+def _setting_schemas(schema: dict[str, Any], name: str) -> list[dict[str, Any]]:
+    """Every schema that describes the setting `name`; none when the settings schema does not list it.
+
+    The root may leave its `properties` to a reference (a recursive model) or to a combination. A pattern
+    for names counts for every setting.
+    """
+    found: list[dict[str, Any]] = []
+    listed = False
+    visited: set[int] = set()
+    stack: list[Any] = [schema]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, dict) or id(node) in visited:
+            continue
+        visited.add(id(node))
+        properties, patterns = node.get("properties"), node.get("patternProperties")
+        if isinstance(properties, dict) and isinstance(properties.get(name), dict):
+            listed = True
+            found.append(properties[name])
+        if isinstance(patterns, dict):
+            found += [p for p in patterns.values() if isinstance(p, dict)]
+        if "$ref" in node:
+            stack.append(_resolve_local_ref(schema, node["$ref"])[1])
+        for keyword in _SAME_VALUE_KEYWORDS:
+            inner = node.get(keyword)
+            if isinstance(inner, list):
+                stack += inner
+            elif isinstance(inner, dict):
+                stack += inner.values() if keyword == "dependentSchemas" else [inner]
+    return found if listed else []
+
+
+def env_var_settings(schema: Any, names: Iterable[str]) -> tuple[str, ...]:
+    """The settings that are or contain the name of an environment variable (`EnvVarName`).
+
+    The one definition of that in the core. Such a name decides which secret a plugin reads, so a value
+    from a project must not choose it. Whole settings count: a name may be anywhere in a list, a map, a
+    union or a nested model. So do settings of which the schema does not tell: one with a reference that
+    cannot be followed and, in a schema that has such names or lists no setting at all, one it does not
+    list (a plugin may accept a setting by a second name).
+
+    Args:
+        schema: A plugin settings JSON Schema value.
+        names: Top-level setting names, as in a settings object.
+
+    Returns:
+        Those of `names` that are, contain or may contain such a name, in their order.
+    """
+    if schema_problem(schema) is not None:
+        return tuple(names)
+    if schema.get("properties") and not schema_requires_external(schema):
+        return ()  # no such name anywhere, so a setting it does not list (a second name) has none either
+
+    def may_hold_one(name: str) -> bool:
+        for part in (found := _setting_schemas(schema, name)):
+            nodes, unresolved = _schema_nodes(schema, part)
+            if unresolved or any(_marks_env_var(node) for node in nodes):
+                return True
+        return not found
+
+    return tuple(name for name in names if may_hold_one(name))
 
 
 def secret_env_defaults(schema: Any) -> tuple[str, ...]:

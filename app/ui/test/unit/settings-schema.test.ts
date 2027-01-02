@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import {
   hasCapability,
   issuesToExtraErrors,
   normalizeSettingsSchema,
   pruneHiddenValues,
   reusedRunSettings,
+  shownSettings,
 } from "../../src/plugins/settingsSchema.ts";
 import { settingsValidator as validator } from "../../src/plugins/validator.ts";
 
@@ -264,6 +265,93 @@ test("reusedRunSettings takes no name of an environment variable from a saved ru
   // Nothing of the user's own: the setting is left out, and the plugin's default applies.
   assert.deepEqual(reusedRunSettings(saved, {}, normalized), { steps: 30 });
   assert.equal(saved.api_key_env, "SAVED_A");
+});
+
+test("shownSettings leaves out what the form does not show", () => {
+  const envVar = { type: "string", "x-komadirector": "env-var" };
+  const normalized = normalizeSettingsSchema(
+    {
+      type: "object",
+      properties: {
+        keyEnv: envVar,
+        gated_env: { ...envVar, "x-komadirector": { kind: "env-var", capability: "mask" } },
+        service: { type: "object", properties: { region: { type: "string" }, gated: { type: "string", "x-komadirector": { capability: "mask" } } } },
+      },
+    },
+    [],
+  );
+  const values = deepFreeze({ keyEnv: "A", key_env: "B", gated_env: "C", service: { region: "x", gated: "D" } });
+  assert.deepEqual(shownSettings(values, normalized), { keyEnv: "A", service: { region: "x" } });
+  assert.deepEqual(shownSettings(values, normalizeSettingsSchema({ type: "object" }, [])), {});
+});
+
+describe("reusedRunSettings keeps the whole setting, wherever its schema has the mark", () => {
+  const envVar = { type: "string", "x-komadirector": "env-var" };
+  const string = { type: "string" };
+  const forms: Record<string, Record<string, unknown>> = {
+    "list[EnvVarName]": { type: "array", items: envVar },
+    "list[list[EnvVarName]]": { type: "array", items: { type: "array", items: envVar } },
+    "list of names or none": { anyOf: [{ type: "array", items: envVar }, { type: "null" }], default: null },
+    "tuple[int, EnvVarName]": { type: "array", prefixItems: [{ type: "integer" }, envVar] },
+    "tuple in the older form": { type: "array", items: [{ type: "integer" }, envVar] },
+    "dict[str, EnvVarName]": { type: "object", additionalProperties: envVar },
+    "dict[str, list[EnvVarName]]": { type: "object", additionalProperties: { type: "array", items: envVar } },
+    "dict[EnvVarName, str]": { type: "object", propertyNames: envVar, additionalProperties: string },
+    "dict with a key pattern": { type: "object", patternProperties: { "^x": envVar } },
+    "EnvVarName | int": { anyOf: [envVar, { type: "integer" }] },
+    "EnvVarName | int | None": { anyOf: [envVar, { type: "integer" }, { type: "null" }], default: null },
+    "int | list[EnvVarName]": { anyOf: [{ type: "integer" }, { type: "array", items: envVar }] },
+    "oneOf": { oneOf: [{ type: "integer" }, { type: "object", properties: { key: envVar } }] },
+    "allOf": { allOf: [string, { "x-komadirector": { kind: "env-var" } }] },
+    "a reference": { $ref: "#/$defs/Key" },
+    "a list of references": { type: "array", items: { $ref: "#/$defs/Key" } },
+    "a reference into a union": { $ref: "#/$defs/Either/anyOf/1" },
+    "a model with a list": { $ref: "#/$defs/Service" },
+    "a reference that leads nowhere": { type: "array", items: { $ref: "#/$defs/Missing" } },
+    "a reference to another document": { type: "array", items: { $ref: "https://example.com/key.json" } },
+  };
+  const $defs = {
+    Key: envVar,
+    Either: { anyOf: [{ type: "integer" }, envVar] },
+    Service: { type: "object", properties: { keys: { type: "array", items: { $ref: "#/$defs/Key" } } } },
+  };
+  for (const [form, schema] of Object.entries(forms)) {
+    test(form, () => {
+      const normalized = normalizeSettingsSchema(
+        deepFreeze({ type: "object", $defs, properties: { steps: { type: "integer" }, auth: schema } }),
+        [],
+      );
+      const saved = { steps: 30, auth: "FROM_THE_PROJECT" };
+      assert.deepEqual(reusedRunSettings(saved, { steps: 20, auth: "MINE" }, normalized), { steps: 30, auth: "MINE" });
+      assert.deepEqual(reusedRunSettings(saved, { steps: 20 }, normalized), { steps: 30 });
+      assert.deepEqual(normalized.envVarSettings, ["auth"]);
+    });
+  }
+
+  test("a saved setting the schema does not list is not taken when some setting holds a name", () => {
+    // A setting with an alias: the plugin may also accept it by its other name, which no form shows.
+    const properties = { steps: { type: "integer" }, apiKeyEnv: envVar };
+    const saved = { steps: 30, api_key_env: "FROM_THE_PROJECT" };
+    const normalized = normalizeSettingsSchema({ type: "object", properties }, []);
+    assert.deepEqual(reusedRunSettings(saved, { apiKeyEnv: "MINE" }, normalized), { steps: 30, apiKeyEnv: "MINE" });
+    const plain = normalizeSettingsSchema({ type: "object", properties: { steps: properties.steps } }, []);
+    assert.deepEqual(reusedRunSettings({ steps: 30, other: 1 }, {}, plain), { steps: 30, other: 1 });
+  });
+
+  test("the mark as plain data, or as the name of a setting, is no mark", () => {
+    const normalized = normalizeSettingsSchema(
+      {
+        type: "object",
+        properties: {
+          example: { type: "object", default: { "x-komadirector": "env-var" }, examples: [envVar] },
+          model: { type: "object", properties: { "x-komadirector": { type: "string", default: "env-var" } } },
+          hinted: { type: "string", "x-komadirector": { capability: "mask" } },
+        },
+      },
+      ["mask"],
+    );
+    assert.deepEqual(normalized.envVarSettings, []);
+  });
 });
 
 test("issuesToExtraErrors maps field, nested, array, and root errors into RJSF ErrorSchema", () => {
