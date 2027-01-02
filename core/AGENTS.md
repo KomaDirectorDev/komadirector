@@ -92,7 +92,7 @@ core/
 cd core
 uv sync                      # create .venv with dev tools (+ fake and built-in plugins, editable)
 uv run pytest                # tests (core, ../plugins/fake/tests, ../plugins/builtin/tests, ../plugins/gemini/tests)
-uv run pytest --cov          # same, with branch coverage (`[tool.coverage.*]` in pyproject.toml; fails below the floor). CI runs one process on Ubuntu and macOS, and splits Windows across two single-process jobs via `.github/scripts/split-core-tests.py` before combining coverage.
+uv run pytest --cov          # same, with branch coverage (`[tool.coverage.*]` in pyproject.toml; fails below the floor). CI splits Linux and Windows across two single-process jobs each via `.github/scripts/split-core-tests.py` before combining coverage, and runs one process on macOS (nightly or by hand).
 uv run ruff check . ../plugins/fake ../plugins/builtin && uv run ruff format --check . ../plugins/fake ../plugins/builtin
 uv run mypy                  # strict type check
 ```
