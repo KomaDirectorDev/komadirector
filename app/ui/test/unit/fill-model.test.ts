@@ -524,6 +524,41 @@ test("waitForJobResult re-checks the job when the event stream opens", async () 
   );
 });
 
+test("waitForJobResult counts timeoutMs only after the job starts running, not while queued", async () => {
+  const emitter: { send: ((event: CoreEvent) => void) | null } = { send: null };
+  const pending = waitForJobResult(
+    async (id) => makeJob(id, "queued"),
+    (onEvent) => {
+      emitter.send = onEvent;
+      return () => {};
+    },
+    "job-queued-long",
+    { timeoutMs: 30 },
+  );
+  // Wait longer than timeoutMs while the job is still queued: it must not time out.
+  await new Promise((resolve) => setTimeout(resolve, 70));
+  assert.ok(emitter.send);
+  emitter.send({ type: "job.changed", job: makeJob("job-queued-long", "running") });
+  emitter.send({ type: "job.changed", job: makeJob("job-queued-long", "succeeded") });
+  const finished = await pending;
+  assert.equal(finished.state, "succeeded");
+
+  // Once it enters running, the timeout starts and fires if it stays running past timeoutMs.
+  const stuckEmitter: { send: ((event: CoreEvent) => void) | null } = { send: null };
+  const stuck = waitForJobResult(
+    async (id) => makeJob(id, "queued"),
+    (onEvent) => {
+      stuckEmitter.send = onEvent;
+      return () => {};
+    },
+    "job-stuck-running",
+    { timeoutMs: 25 },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  stuckEmitter.send?.({ type: "job.changed", job: makeJob("job-stuck-running", "running") });
+  await assert.rejects(stuck, /Timed out waiting for job job-stuck-running/);
+});
+
 
 test("resolves linked step times and retains manual positions without a timeline", () => {
   const key = { id: "k0001", kind: "output" as const, source: "runs/r1/a.png", timeFrames: 18, frameInGap: 18, depth: 0, runId: "r1", parentGapId: "c001:c002" };
