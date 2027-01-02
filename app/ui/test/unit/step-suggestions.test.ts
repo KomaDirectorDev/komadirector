@@ -139,7 +139,7 @@ test("reverting an edited suggestion during a conflict prompt clears its edited 
   const reconciled = liveSuggestions(reverted, () => "she waves");
   assert.equal(reconciled["c1->c2"]?.items[0]?.editedWhileAsked, undefined);
   assert.equal(suggestionsFor(reconciled, "c1->c2", "they run"), undefined, "later change asks no unnecessary prompt");
-  // A fresh Suggest steps must not duplicate the reverted item either.
-  const refreshed = withAnswer(reverted, "c1->c2", [{ at: 0.5, text: "lifts hand" }], "she waves");
+  // A fresh Suggest steps after reconciliation must not duplicate the reverted item either.
+  const refreshed = withAnswer(reconciled, "c1->c2", [{ at: 0.5, text: "lifts hand" }], "she waves");
   assert.deepEqual(refreshed["c1->c2"]?.items.map((item) => item.text), ["lifts hand"]);
 });

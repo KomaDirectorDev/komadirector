@@ -103,9 +103,7 @@ export function withAnswer(all: SuggestionsByGap, gap: string, steps: readonly S
   if (suggestionsFor(all, gap, description)?.descriptionChanged) {
     return { ...all, [gap]: { ...own, message: SUGGESTIONS_DISCARDED_MESSAGE } };
   }
-  const sameDescription = own.description.trim() === description.trim();
-  const cleaned = sameDescription ? own.items.map(({ id, text, original, at }) => ({ id, text, original, at })) : own.items;
-  const edited = cleaned.filter(isEditedSuggestion);
+  const edited = own.items.filter(isEditedSuggestion);
   const firstId = Math.max(-1, ...edited.map((item) => item.id)) + 1;
   return { ...all, [gap]: {
     ...own,

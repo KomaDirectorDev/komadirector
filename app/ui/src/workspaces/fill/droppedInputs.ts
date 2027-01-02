@@ -94,7 +94,7 @@ export function goneSuggestions(
     if (gaps.some((gap) => gap.key === key)) continue;
     keys.push(key);
     const record = gapRecord(records, key) ?? gapRecord(previousRecords, key);
-    const description = (drafts[key] ?? readIntent(record)).description;
+    const description = drafts[key]?.description || readIntent(record).description;
     const visible = suggestionsFor(all, key, description);
     for (const item of visible?.items ?? []) {
       inputs.push({ gap: key, what: "a suggested step", text: item.text });

@@ -369,17 +369,24 @@ test("a delayed save response does not bring a conflict when the user already ty
   assert.deepEqual(afterResponse, { description: { value: "they leave now", on: "they leave" } });
 });
 
-test("empty step rows are removed after save while trailing spaces on non-empty steps stay", () => {
+test("empty step rows are removed only for Save intent (dropEmpty) and kept for Generate", () => {
   const withEmpty = [step("turns"), step("")];
-  const sent = intentSent(type({ steps: withEmpty }), saved, { steps: withEmpty });
-  for (const after of [live(sent, { steps: [step("turns")] }), live(intentSaved(sent, { steps: withEmpty }, 1), { steps: [step("turns")] })]) {
-    assert.deepEqual(shownIntent(saved, after).steps, [step("turns")], "empty step row is gone after save");
+  // Save intent (`dropEmpty = true`): empty step row is removed while trailing spaces on non-empty steps stay.
+  const sentSave = intentSent(type({ steps: withEmpty }), saved, { steps: withEmpty }, true);
+  for (const after of [live(sentSave, { steps: [step("turns")] }), live(intentSaved(sentSave, { steps: withEmpty }, 1), { steps: [step("turns")] })]) {
+    assert.deepEqual(shownIntent(saved, after).steps, [step("turns")], "empty step row is gone after Save intent");
     assert.deepEqual(after, {});
   }
   const withSpaceAndEmpty = [step("turns "), step("  ")];
-  const sentSpaced = intentSent(type({ steps: withSpaceAndEmpty }), saved, { steps: withSpaceAndEmpty });
+  const sentSpaced = intentSent(type({ steps: withSpaceAndEmpty }), saved, { steps: withSpaceAndEmpty }, true);
   for (const after of [live(sentSpaced, { steps: [step("turns")] }), live(intentSaved(sentSpaced, { steps: withSpaceAndEmpty }, 1), { steps: [step("turns")] })]) {
     assert.deepEqual(shownIntent(saved, after).steps, [step("turns ")], "trailing space stays, empty row is gone");
+    assert.deepEqual(unsavedFields(after), {});
+  }
+  // Generate (`dropEmpty = false`): empty step row stays on screen so focus is never lost.
+  const sentGen = intentSent(type({ steps: withEmpty }), saved, { steps: withEmpty });
+  for (const after of [live(sentGen, { steps: [step("turns")] }), live(intentSaved(sentGen, { steps: withEmpty }, 1), { steps: [step("turns")] })]) {
+    assert.deepEqual(shownIntent(saved, after).steps, withEmpty, "empty step row stays after Generate");
     assert.deepEqual(unsavedFields(after), {});
   }
 });

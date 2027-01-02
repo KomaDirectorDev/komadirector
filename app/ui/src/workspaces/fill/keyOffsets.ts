@@ -119,12 +119,8 @@ export function offsetsAfterMove(typed: TypedOffsets, move: KeyMove, sent: Typed
   return { ...typed, [move.keyId]: { text: now.text, on: move.to, since: revision } };
 }
 
-/**
- * The typed offsets once `move` ended in an error. After a refusal (`refused: true`, 4xx) the core wrote nothing for
- * certain, so `sent` is not recorded. Otherwise the core can have saved `move.to`, so `sent` is recorded.
- */
-export function offsetsAfterFailedMove(typed: TypedOffsets, move: KeyMove, refused = false): TypedOffsets {
-  if (refused) return typed;
+/** The typed offsets once `move` ended in an error that may still have reached the core. What is typed for its key stays. */
+export function offsetsAfterFailedMove(typed: TypedOffsets, move: KeyMove): TypedOffsets {
   const now = typed[move.keyId];
   return now && isOfMove(move.keyId, now, move) ? { ...typed, [move.keyId]: { ...now, sent: move.to } } : typed;
 }

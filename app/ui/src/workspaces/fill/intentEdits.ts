@@ -31,9 +31,10 @@ export interface EditedField {
   /**
    * What a save of the user sent for the field. Until that is `over`, a new saved value can be its own, so nothing is
    * asked. A save that failed can still have reached the core: the value it sent is never one from elsewhere. `before` is
-   * what a failed save had sent earlier, for when the core refuses this one.
+   * what a failed save had sent earlier, for when the core refuses this one. `dropEmpty` is set only for Save intent so
+   * Generate/Evaluate/Batch never remove an empty step row while it may be in focus.
    */
-  sent?: { value: Value; over?: true; before?: EditedField["sent"] };
+  sent?: { value: Value; over?: true; before?: EditedField["sent"]; dropEmpty?: true };
   /**
    * The click (`IntentClick.number`) of the last save of the field that waits for its turn. Until that goes out, the field
    * is a change whatever it holds: also when it is put back to the saved value, because the save will replace that.
@@ -100,7 +101,7 @@ function changeOver(field: IntentField, edited: EditedField, saved: Value, posit
   const same = (a: Value, b: Value) => savedAsSame(field, a, b, positions);
   if (stored) return same(value, saved) && !identical(value, saved) ? edited : null;
   if (sent && same(saved, sent.value)) {
-    const kept = field === "steps" && identical(value, sent.value) ? nonEmptySteps(value) : value;
+    const kept = field === "steps" && sent.dropEmpty && identical(value, sent.value) ? nonEmptySteps(value) : value;
     if (identical(kept, saved)) return null;
     return { value: kept, on: saved, ...(identical(value, sent.value) && { stored: true as const }) };
   }
@@ -251,9 +252,13 @@ export const intentQueued = (edit: IntentEdit, saved: IntentDraft, values: Parti
 export const intentTurn = (edit: IntentEdit, click: number): IntentEdit =>
   Object.fromEntries(entriesOf(edit).map(([field, { queued, ...rest }]) => [field, queued === undefined || queued === click ? rest : { ...rest, queued }]));
 
-/** `edit` as a save of `values` goes out over `saved`. */
-export function intentSent(edit: IntentEdit, saved: IntentDraft, values: Partial<IntentDraft>): IntentEdit {
-  return mapSent(reopened(edit, saved, values), values, (edited, value) => ({ ...edited, sent: { value, ...(edited.sent && { before: edited.sent }) } }));
+/** `edit` as a save of `values` goes out over `saved`. `dropEmpty` is true only for Save intent. */
+export function intentSent(edit: IntentEdit, saved: IntentDraft, values: Partial<IntentDraft>, dropEmpty = false): IntentEdit {
+  return mapSent(
+    reopened(edit, saved, values),
+    values,
+    (edited, value) => ({ ...edited, sent: { value, ...(edited.sent && { before: edited.sent }), ...(dropEmpty && { dropEmpty: true as const }) } }),
+  );
 }
 
 /** `edit` after that save failed: the changes stay. */
@@ -285,7 +290,7 @@ export const intentSaved = (edit: IntentEdit, values: Partial<IntentDraft>, clic
     const value = values[field];
     if (value === undefined || !trimmed.sent) return [field, trimmed];
     const sameAsSent = identical(trimmed.value, value);
-    const kept = field === "steps" && sameAsSent ? nonEmptySteps(trimmed.value) : trimmed.value;
+    const kept = field === "steps" && trimmed.sent.dropEmpty && sameAsSent ? nonEmptySteps(trimmed.value) : trimmed.value;
     return [field, {
       value: kept,
       on: sameAsSent ? kept : value,

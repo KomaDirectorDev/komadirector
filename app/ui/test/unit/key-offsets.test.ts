@@ -161,10 +161,9 @@ test("a lost Move with continued typing advances on without a conflict question"
   }
 });
 
-test("a refused Move does not record sent, so retyping the previous value asks no question later", () => {
+test("a refused Move does not call offsetsAfterFailedMove, so retyping the previous value asks no question later", () => {
   const sent = type({}, "k1", 3, "5");
-  const refused = offsetsAfterFailedMove(sent, move, true);
-  const back = type(refused, "k1", 3, "3");
+  const back = type(sent, "k1", 3, "3");
   assert.deepEqual(liveOffsets(back, saved({ k1: 5 }), 2, null), {}, "no question when another actor moves to 5");
 });
 

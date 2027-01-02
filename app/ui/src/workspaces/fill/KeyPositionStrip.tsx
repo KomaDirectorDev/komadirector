@@ -122,6 +122,10 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
     const from = keys.find((key) => key.id === keyId)?.timeFrames;
     if (from === undefined || from === timeFrames) return;
     const sending: KeyMove = { keyId, from, to: timeFrames };
+    if (!applyTyped && !unapplied.includes(keyId)) {
+      committedTyped.current = takeSavedOffset(committedTyped.current, keyId);
+      setTyped((now) => takeSavedOffset(now, keyId));
+    }
     const sent = applyTyped ? offsets[keyId] : undefined;
     pendingMoves.set(opening, sending);
     notifyPendingMoves();
@@ -145,10 +149,9 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
           setMoving(null);
         });
       } catch (error) {
-        const refused = wroteNothing(error);
         flushSync(() => {
           clearPending();
-          setTyped((now) => offsetsAfterFailedMove(now, sending, refused));
+          if (!wroteNothing(error)) setTyped((now) => offsetsAfterFailedMove(now, sending));
           setMoving(null);
         });
         throw error;
@@ -166,7 +169,7 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
     select(keyId);
     const keyRange = keyMoveRange(pair, positions, keyId);
     const width = trackRef.current?.getBoundingClientRect().width ?? 0;
-    if (!keyRange || span === undefined || width <= 0 || moveInFlight || offsets[keyId]?.savedChanged) return;
+    if (!keyRange || span === undefined || width <= 0 || moveInFlight || offsetConflictShown(offsets[keyId], keyRange.timeFrames)) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     setDrag({ keyId, pointerId: event.pointerId, startX: event.clientX, startTime: keyRange.timeFrames, framesPerPixel: span / width });
@@ -187,7 +190,7 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
   };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>, keyId: string) => {
     const keyRange = keyMoveRange(pair, positions, keyId);
-    if (!keyRange || moveInFlight || offsets[keyId]?.savedChanged) return;
+    if (!keyRange || moveInFlight || offsetConflictShown(offsets[keyId], keyRange.timeFrames)) return;
     const steps: Record<string, number> = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1, PageDown: -10, PageUp: 10 };
     let wanted: number | undefined;
     if (event.key in steps) wanted = keyRange.timeFrames + steps[event.key]!;
@@ -269,6 +272,7 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
           const frame = frameOf(key.id, key.frameInGap);
           const offset = shown?.keyId === key.id ? shown.timeFrames : key.timeFrames;
           const waiting = unapplied.includes(key.id) ? offsets[key.id]?.text : undefined;
+          const conflict = offsetConflictShown(offsets[key.id], key.timeFrames);
           const left = span === undefined ? ((keys.indexOf(key) + 1) / (keys.length + 1)) * 100 : (frame / span) * 100;
           return (
             <div
@@ -277,11 +281,14 @@ export function KeyPositionStrip({ pair: drawnPair, project: drawnProject }: { p
               role="slider"
               tabIndex={0}
               aria-label={`Key ${key.id} position`}
+              aria-disabled={conflict || undefined}
               aria-valuemin={keyRange?.min}
               aria-valuemax={keyRange?.max}
               aria-valuenow={offset}
-              aria-valuetext={`frame ${offset} of its gap, frame ${frame} from A${waiting === undefined ? "" : `; offset ${waiting || "(empty)"} typed, not moved yet`}`}
-              title={waiting === undefined ? undefined : `Offset ${waiting || "(empty)"} typed, not moved yet`}
+              aria-valuetext={`frame ${offset} of its gap, frame ${frame} from A${waiting === undefined ? "" : `; offset ${waiting || "(empty)"} typed, not moved yet`}${conflict ? "; choose which offset to keep first" : ""}`}
+              title={conflict
+                ? `Offset ${waiting || "(empty)"} typed, not moved yet; choose which offset to keep first`
+                : waiting === undefined ? undefined : `Offset ${waiting || "(empty)"} typed, not moved yet`}
               data-testid="key-marker"
               data-key={key.id}
               data-frame={frame}

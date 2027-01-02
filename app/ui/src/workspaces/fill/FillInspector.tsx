@@ -1,6 +1,6 @@
 import { CoreError, type Schema, call } from "@komadirector/core-client";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useCoreClient } from "../../core/CoreContext.tsx";
 import { askAfterSwitch } from "../../core/afterSwitch.ts";
@@ -213,14 +213,14 @@ export function FillInspector({
   // Suggested steps are kept per gap like the intent, so only leaving Fill or the project stops for them.
   const suggestions = useStepSuggestions();
   const { all: allSuggestions, discard: discardSuggestions, reconcile: reconcileSuggestions } = suggestions;
-  const descriptionOf = (gap: GapPair) => (intentDrafts[gap.key] ?? readIntent(gap.gap)).description;
+  const descriptionOf = useCallback((gap: GapPair) => (intentDrafts[gap.key] ?? readIntent(gap.gap)).description, [intentDrafts]);
   // Clear stale `editedWhileAsked` flags once a gap's description matches its suggestions again.
   useEffect(() => {
     reconcileSuggestions((key) => {
       const gap = allGaps.find((candidate) => candidate.key === key);
-      return gap ? (intentDrafts[gap.key] ?? readIntent(gap.gap)).description : undefined;
+      return gap ? descriptionOf(gap) : undefined;
     });
-  }, [allSuggestions, reconcileSuggestions, allGaps, intentDrafts]);
+  }, [allSuggestions, reconcileSuggestions, allGaps, descriptionOf]);
   // Previous gap records so `goneSuggestions` still sees the description of a gap whose cut was deleted.
   const lastGapRecords = useRef(project.gaps);
   // Suggested steps whose gap is gone have nothing to be added to: the user is told and gets their text to copy.
@@ -525,7 +525,7 @@ export function FillInspector({
    * it is put back to what was saved, from the moment the save is asked for until it is answered. A field that something
    * else saved meanwhile is not written either; it waits for the user's choice.
    */
-  const saveIntent = async (target: GapPair, click: IntentClick): Promise<void> => {
+  const saveIntent = async (target: GapPair, click: IntentClick, dropEmpty = false): Promise<void> => {
     const { edit, asked } = changesOf(target);
     if (Object.keys(edit).length === 0) return;
     // Save intent and a batch can ask for the same changes: the second joins the first request.
@@ -537,7 +537,7 @@ export function FillInspector({
     }
     // Marked before any wait: until the save is answered, what it changes is unapplied, whatever the user makes of it.
     changeIntent(target.key, (current) => intentQueued(current, readIntent(newestOf(target).now.gap), asked, click.number));
-    const done = intentSaves.track(intentOrder.inTurn(target.key, click, LEAVE_TIMEOUT_MS, () => sendIntent(target, edit, click)));
+    const done = intentSaves.track(intentOrder.inTurn(target.key, click, LEAVE_TIMEOUT_MS, () => sendIntent(target, edit, click, dropEmpty)));
     const entry = { values, done };
     intentRequests.current.set(target.key, entry);
     const forget = () => {
@@ -548,7 +548,7 @@ export function FillInspector({
     await done;
   };
 
-  const sendIntent = async (target: GapPair, edit: IntentEdit, click: IntentClick) => {
+  const sendIntent = async (target: GapPair, edit: IntentEdit, click: IntentClick, dropEmpty: boolean) => {
     const wroteSince = intentOrder.wroteSince(target.key, click);
     /** Nothing goes out: a field that is no change without this save is none again, before whoever waits looks. */
     const notSent = () => flushSync(() => changeIntent(target.key, (current) => intentTurn(current, click.number)));
@@ -567,7 +567,7 @@ export function FillInspector({
       const { values, left } = fieldsToSave(edit, savedNow, wroteSince, nowPositions);
       if (left.length > 0) console.info(`fill: ${left.length} intent field(s) changed elsewhere are not written; the user chooses`);
       if (Object.keys(values).length === 0) return notSent();
-      changeIntent(target.key, (current) => intentSent(intentTurn(current, click.number), savedNow, values));
+      changeIntent(target.key, (current) => intentSent(intentTurn(current, click.number), savedNow, values, dropEmpty));
       try {
         await gapActions.setIntent.mutateAsync({
           opening, after: target.after.id, before: target.before.id, ...intentRequest(now.gap, values, nowPositions),
@@ -998,7 +998,7 @@ export function FillInspector({
           }}
           onSave={() => {
             clearErrors();
-            void saveIntent(pair, intentOrder.click()).catch((error: unknown) => setActionError(error instanceof Error ? error.message : String(error)));
+            void saveIntent(pair, intentOrder.click(), true).catch((error: unknown) => setActionError(error instanceof Error ? error.message : String(error)));
           }}
           suggestions={suggestionsFor(suggestions.all, pair.key, intentDraft.description)}
           onSuggest={() => void suggestions.suggest(pair.key, intentDraft.description, propose, () => latestDescription.current(pair))}

@@ -103,6 +103,194 @@ for (const name of browserNames) {
       assert.equal(await offsetInput().inputValue(), "4");
     });
 
+    test("nudging and dragging work when conflict is hidden (A1), clear stale typed offset after typing back (A2), and marker advertises conflict disablement (B2) + drag guards (B3)", LIMIT, async () => {
+      const { k1, k2 } = await openKeyProject();
+      const dragToLeft = async (id: string) => {
+        const box = (await marker(id).boundingBox())!;
+        const strip = (await page.getByTestId("key-strip").boundingBox())!;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(Math.max(1, strip.x - 8), box.y + box.height / 2, { steps: 4 });
+      };
+
+      // Open a conflict on k1 (saved 3, typed 5, external move to 4): B2 attributes + drag guard (B3).
+      await marker(k1).focus();
+      await offsetInput().fill("5");
+      await call(env.client.api.PUT("/keys/{key_id}/time", { params: { path: { key_id: k1 } }, body: { timeFrames: 4 } }));
+      await offsetConflict(k1).filter({ hasText: "(now 4)" }).waitFor();
+      assert.equal(await marker(k1).getAttribute("aria-disabled"), "true");
+      assert.match((await marker(k1).getAttribute("aria-valuetext")) ?? "", /choose which offset to keep first/);
+      assert.match((await marker(k1).getAttribute("title")) ?? "", /choose which offset to keep first/);
+
+      // Dragging while conflict is open does nothing (does not enter .dragging or move the key).
+      await dragToLeft(k1);
+      assert.equal(await page.locator(`[data-testid=key-marker][data-key="${k1}"].dragging`).count(), 0);
+      await page.mouse.up();
+      await page.locator(`[data-testid=key-marker][data-key="${k1}"][aria-valuenow="4"]`).waitFor();
+      assert.equal(await offsetConflict(k1).count(), 1);
+      assert.equal(await offsetInput().inputValue(), "5");
+
+      // A1: when the external offset matches what was typed (5), the banner hides, aria-disabled clears, and nudge works.
+      await call(env.client.api.PUT("/keys/{key_id}/time", { params: { path: { key_id: k1 } }, body: { timeFrames: 5 } }));
+      await offsetConflict(k1).waitFor({ state: "detached" });
+      assert.equal(await marker(k1).getAttribute("aria-disabled"), null);
+      assert.doesNotMatch((await marker(k1).getAttribute("aria-valuetext")) ?? "", /choose which offset to keep first/);
+      await marker(k1).focus();
+      const nudgeA1 = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith(`/keys/${k1}/time`) && response.ok());
+      await marker(k1).press("ArrowLeft");
+      await nudgeA1;
+      await page.locator(`[data-testid=key-marker][data-key="${k1}"][aria-valuenow="4"]:not(.typed)`).waitFor();
+      await page.waitForFunction(() => (document.querySelector("[data-testid=key-offset-input]") as HTMLInputElement | null)?.value === "4");
+      assert.equal(await offsetInput().inputValue(), "4");
+
+      // A2: type 5, type back to saved 4, then nudge right to 5 -> field shows 5, not .typed, and leaving does not stop.
+      await offsetInput().fill("5");
+      await offsetInput().fill("4");
+      await marker(k1).focus();
+      const nudgeA2 = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith(`/keys/${k1}/time`) && response.ok());
+      await marker(k1).press("ArrowRight");
+      await nudgeA2;
+      await page.locator(`[data-testid=key-marker][data-key="${k1}"][aria-valuenow="5"]:not(.typed)`).waitFor();
+      await page.waitForFunction(() => (document.querySelector("[data-testid=key-offset-input]") as HTMLInputElement | null)?.value === "5");
+      assert.equal(await offsetInput().inputValue(), "5");
+      await page.getByTestId("workspace-timeline").click();
+      await page.locator("[data-testid=workspace-timeline][aria-pressed=true]").waitFor();
+      assert.equal(await page.getByTestId("save-notice").count(), 0);
+      await page.getByTestId("workspace-fill").click();
+      await marker(k2).waitFor();
+
+      // B3: dragging a key with a typed offset moves the key without replacing the typed text.
+      await marker(k2).focus();
+      await offsetInput().fill("5");
+      await dragToLeft(k2);
+      await page.locator(`[data-testid=key-marker][data-key="${k2}"][aria-valuenow="1"].dragging`).waitFor();
+      const dragMove = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith(`/keys/${k2}/time`) && response.ok());
+      await page.mouse.up();
+      await dragMove;
+      await page.locator(`[data-testid=key-marker][data-key="${k2}"][aria-valuenow="1"]`).waitFor();
+      assert.equal(await offsetInput().inputValue(), "5", "dragging must not replace typed text");
+    });
+
+    test("gap disappearing in Move response neither flashes old frame nor reports a key-only drop (B3)", LIMIT, async () => {
+      const { k1, k2 } = await openKeyProject();
+      // Type an offset on k2 so we can verify it is reported only as gap-gone, never as key-gone.
+      await marker(k2).focus();
+      await offsetInput().fill("5");
+      await marker(k1).focus();
+
+      // Watch every data-frame attribute mutation on the key strip.
+      const recorder = await page.getByTestId("key-strip").evaluateHandle((strip) => {
+        const taken: Record<string, number[]> = {};
+        const take = (records: MutationRecord[]) => {
+          const markers = new Set(records.map((record) => record.target as Element));
+          for (const m of markers) {
+            const before = records.filter((record) => record.target === m).slice(1).map((record) => Number(record.oldValue));
+            (taken[m.getAttribute("data-key")!] ??= []).push(...before, Number(m.getAttribute("data-frame")));
+          }
+        };
+        const observer = new MutationObserver(take);
+        observer.observe(strip, { subtree: true, attributes: true, attributeFilter: ["data-frame"], attributeOldValue: true });
+        return { stop: () => { take(observer.takeRecords()); observer.disconnect(); return taken; } };
+      });
+
+      let dropGap = true;
+      await page.route("**/project", async (route) => {
+        if (!dropGap || route.request().method() !== "GET") return route.continue();
+        const response = await fetchRoute(route);
+        const body = await response.json() as { project: { cuts: { id: string }[] } };
+        body.project.cuts = body.project.cuts.slice(1);
+        await route.fulfill({ response, json: body });
+      });
+      await page.route(`**/keys/${k1}/time`, async (route) => {
+        if (route.request().method() !== "PUT") return route.continue();
+        const response = await fetchRoute(route);
+        const body = await response.json() as { project: { cuts: { id: string }[] } };
+        body.project.cuts = body.project.cuts.slice(1);
+        await route.fulfill({ response, json: body });
+      });
+      try {
+        await marker(k1).press("ArrowRight"); // 3 -> 4
+        await page.getByTestId("key-strip-section").waitFor({ state: "detached" });
+      } finally {
+        dropGap = false;
+        await unrouteAndWait(page);
+      }
+      const frames = await recorder.evaluate((it) => it.stop());
+      assert.deepEqual(frames[k1] ?? [], [4], "k1 must never jump back to old frame 3 before disappearing");
+      await dropped().filter({ hasText: `the offset of key ${k2} 5` }).waitFor();
+      assert.doesNotMatch(await dropped().innerText(), /A key of the gap/, "reported as gap-gone, not key-gone");
+    });
+
+    test("Generate keeps an empty step row in focus while Save intent removes it (C1)", LIMIT, async () => {
+      await newProject(3);
+      await page.getByTestId("workspace-fill").click();
+      await settleShownGap(env, page);
+
+      // Add an empty step row, hold settings validation during Generate, focus the empty row, and release.
+      await page.getByRole("button", { name: "Add step" }).click();
+      const step1 = page.getByLabel("Step 1", { exact: true });
+      await step1.waitFor();
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      await page.route("**/settings/validate", async (route) => {
+        await gate;
+        await route.continue();
+      });
+      try {
+        const asked = page.waitForRequest("**/settings/validate");
+        const saved = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().endsWith("/intent") && response.ok());
+        await page.getByTestId("generate-btn").click();
+        await asked;
+        await step1.focus();
+        release();
+        await saved;
+      } finally {
+        await unrouteAndWait(page, release);
+      }
+      // The empty step row stayed on screen and kept focus so typing goes into it.
+      await page.keyboard.type("turns");
+      assert.equal(await step1.inputValue(), "turns");
+
+      // Adding another empty row and clicking Save intent removes the empty row while keeping "turns".
+      await page.getByRole("button", { name: "Add step" }).click();
+      const step2 = page.getByLabel("Step 2", { exact: true });
+      await step2.waitFor();
+      await pressSaveIntent();
+      await step2.waitFor({ state: "detached" });
+      assert.equal(await step1.inputValue(), "turns");
+    });
+
+    test("unedited suggestions are named when a cut is deleted with an unsaved intent field (B1) and on FillInspector unmount (B3)", LIMIT, async () => {
+      // B1: 4 cuts, suggest two steps, add the first (creating unsaved Intent steps), delete cut b -> both named.
+      await newProject(4);
+      await page.getByTestId("workspace-fill").click();
+      await settleShownGap(env, page);
+      const [a, b] = (await cutOrder(env)) as [string, string, string, string];
+      await intentField("Description").fill("she turns. she smiles");
+      await pressSaveIntent();
+      await page.getByRole("button", { name: "Suggest steps" }).click();
+      await page.getByLabel(/^Suggested step 2/).waitFor();
+      await page.getByRole("button", { name: "Add suggestion" }).first().click();
+      await call(env.client.api.POST("/cuts/delete", { body: { ids: [b] } }));
+      const lineB1 = dropped().filter({ hasText: `The cuts changed and the gap ${a}→${b} is gone.` });
+      await lineB1.filter({ hasText: "the intent she turns" }).filter({ hasText: "a suggested step she smiles" }).waitFor();
+
+      // B3: 2 cuts -> save description, suggest steps (unedited), delete cut b so 1 cut remains (FillInspector unmounts).
+      await newProject(2);
+      await page.getByTestId("workspace-fill").click();
+      await settleShownGap(env, page);
+      const [c1, c2] = (await cutOrder(env)) as [string, string];
+      await intentField("Description").fill("she turns. she smiles");
+      await pressSaveIntent();
+      await page.getByRole("button", { name: "Suggest steps" }).click();
+      await page.getByLabel(/^Suggested step 2/).waitFor();
+      await call(env.client.api.POST("/cuts/delete", { body: { ids: [c2] } }));
+      await page.getByTestId("fill-empty").waitFor();
+      const lineB3 = dropped().filter({ hasText: `The cuts changed and the gap ${c1}→${c2} is gone.` });
+      await lineB3.filter({ hasText: "a suggested step she turns" }).filter({ hasText: "a suggested step she smiles" }).waitFor();
+    });
+
     test("nudging cannot dismiss a conflict question or replace typed text", LIMIT, async () => {
       const { k1 } = await openKeyProject();
       await marker(k1).focus();
@@ -154,6 +342,8 @@ for (const name of browserNames) {
       } finally {
         await unrouteAndWait(page, release);
       }
+      // Lost Move test: also wait for the marker to draw the new offset 5 before checking no conflict.
+      await page.locator(`[data-testid=key-marker][data-key="${k1}"][aria-valuenow="5"]`).waitFor();
       assert.equal(await offsetInput().inputValue(), "7");
       assert.equal(await offsetConflict(k1).count(), 0, "no conflict question for the user's own Move");
     });
