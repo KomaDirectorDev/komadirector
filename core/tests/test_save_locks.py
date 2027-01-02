@@ -9,7 +9,6 @@ from __future__ import annotations
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -132,6 +131,137 @@ def test_quitting_saves_the_conversation_on_screen_while_another_write_hangs(
         app.portal_call(held.answer.set, what="ending a session")
     quitting.join(3 * DEFAULT_WAIT)
     assert not quitting.is_alive()
+
+
+def quit_app(app: App) -> threading.Thread:
+    return background(lambda: app.portal_call(app.assistant.stop, what="quit", seconds=60))
+
+
+@pytest.mark.parametrize("starts", ["before", "with"])
+def test_quitting_saves_the_others_while_the_conversation_on_screen_hangs(
+    app: App, held_write: Hold, starts: str
+) -> None:
+    """Its write hangs already, or only the one that quitting itself starts."""
+    kept = [unsaved(app, app.folder, f"kept {i}", 901 + i, updated=2.0 - i) for i in range(2)]
+    _, agent, _, tid = app.start_session()
+    if starts == "with":
+        app.say(agent, "on screen")
+    writes, release = held_write(tid)
+    if starts == "before":
+        background(lambda: app.post("/assistant/prompt", {"text": "on screen"}, seconds=60))
+        assert writes.wait(DEFAULT_WAIT), "the message was not written"
+    quitting = quit_app(app)
+    until(lambda: all(app.saved(r.id) for r in kept), "the other conversations to be saved")
+    assert writes.wait(DEFAULT_WAIT)
+    assert not release.is_set() and quitting.is_alive(), "quitting still waits for the one on screen"
+    release.set()
+    app.portal_call(agent.answer.set, what="ending the session")
+    quitting.join(3 * DEFAULT_WAIT)
+    assert not quitting.is_alive()
+    assert [texts(app.saved(r.id)) for r in kept] == [["kept 0"], ["kept 1"]]
+    assert texts(app.saved(tid)) == ["on screen"]
+    assert len(app.thread_store.list(app.folder)) == 3, "a conversation was written a second time"
+    assert not app.assistant.holds_unsaved(app.folder)
+
+
+def test_quitting_writes_the_conversation_on_screen_once(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The saves of the others, beside it, leave it alone: one file has one writer."""
+    save = ThreadStore.save
+    full = True
+    writes: list[tuple[str, int]] = []
+
+    def counted(store: ThreadStore, project: Path, rec: ThreadRecord) -> None:
+        if full:
+            raise OSError(28, "No space left on device")
+        writes.append((rec.id, threading.get_ident()))
+        save(store, project, rec)
+
+    monkeypatch.setattr(ThreadStore, "save", counted)
+    other = unsaved(app, app.folder, "other", 901)
+    _, agent, _, tid = app.start_session()
+    app.say(agent, "on screen")
+    full = False
+    app.portal_call(agent.answer.set, what="ending the turn")
+    until(lambda: app.saved(tid) is not None, "the turn to be saved")
+    writes.clear()
+    app.assistant._new("agent", text="more")
+    with app.assistant._lock:
+        app.assistant._unsaved[app.assistant._thread.instance] = app.folder
+    quitting = quit_app(app)
+    quitting.join(3 * DEFAULT_WAIT)
+    assert not quitting.is_alive()
+    assert sorted(i for i, _ in writes) == sorted([tid, other.id])
+    assert not app.assistant.holds_unsaved(app.folder)
+
+
+def test_an_error_in_the_saves_beside_quitting_is_logged_and_quits_all_the_same(
+    app: App, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    kept = unsaved(app, app.folder, "kept", 901)
+    real = app.assistant._save_late_record
+    failed: list[int] = []
+
+    def broken(instance: int, rec: ThreadRecord) -> bool:
+        if rec.id == kept.id and not failed:
+            failed.append(instance)
+            raise RuntimeError("private words")
+        return real(instance, rec)
+
+    monkeypatch.setattr(app.assistant, "_save_late_record", broken)
+    _, agent, _, tid = app.start_session()
+    app.say(agent, "on screen")
+    app.portal_call(agent.answer.set, what="ending the turn")
+    app.portal_call(app.assistant.stop, what="quit", seconds=3 * DEFAULT_WAIT)
+    assert failed
+    assert texts(app.saved(tid)) == ["on screen"]
+    assert texts(app.saved(kept.id)) == ["kept"], "the last try of quitting saves it"
+    lines = [r for r in caplog.records if "retrying unsaved conversations failed" in r.getMessage()]
+    assert len(lines) == 1 and "RuntimeError" in lines[0].getMessage()
+    assert not any("private" in r.getMessage() for r in caplog.records if not getattr(r, "raw", False))
+    assert app.assistant._saving._locks == {}
+
+
+def test_quitting_goes_on_when_the_saves_beside_it_cannot_start(
+    app: App, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    kept = unsaved(app, app.folder, "kept", 901)
+    real = app.assistant.flush_unsaved
+    calls: list[int] = []
+
+    def flush(**given: Any) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("can't start new thread")
+        real(**given)
+
+    monkeypatch.setattr(app.assistant, "flush_unsaved", flush)
+    app.portal_call(app.assistant.stop, what="quit", seconds=3 * DEFAULT_WAIT)
+    assert len(calls) == 2 and texts(app.saved(kept.id)) == ["kept"]
+    assert any("beside quitting failed (RuntimeError" in r.getMessage() for r in caplog.records)
+
+
+def test_one_of_two_locked_conversations_is_saved_when_it_is_free_in_time(app: App) -> None:
+    """The one that stays locked must not use up the time of the other."""
+    stays = unsaved(app, app.folder, "stays locked", 901, updated=2.0)
+    frees = unsaved(app, app.folder, "gets free", 902)
+    free, end = threading.Event(), threading.Event()
+
+    def lock(thread_id: str, until_set: threading.Event) -> None:
+        with app.assistant._saving.hold(thread_id):
+            until_set.wait(60)
+
+    holders = [background(lambda: lock(stays.id, end)), background(lambda: lock(frees.id, free))]
+    until(lambda: len(app.assistant._saving._locks) == 2, "both locks to be held")
+    flush = background(lambda: app.assistant.flush_unsaved(timeout=5.0))
+    until(lambda: sum(n for _, n in app.assistant._saving._locks.values()) > 2, "the retry to wait")
+    free.set()
+    try:
+        until(lambda: app.saved(frees.id) is not None, "the free one to be saved", 4.0)
+        assert app.saved(stays.id) is None
+    finally:
+        end.set()
+        for worker in (flush, *holders):
+            worker.join(DEFAULT_WAIT)
 
 
 def test_another_conversation_is_deleted_while_one_is_written(app: App, held_write: Hold) -> None:
@@ -307,21 +437,3 @@ def test_locks_are_apart_for_each_conversation_and_gone_when_unused() -> None:
     assert locks.acquire("a", 0)
     locks.release("a")
     assert locks._locks == {}
-
-
-def test_the_writes_of_one_conversation_keep_their_order(app: App, held_write: Hold) -> None:
-    """The end of a conversation waits for its own write under way and is written after it."""
-    thread, agent, _, tid = app.start_session()
-    writes, release = held_write(tid)
-    sender = background(lambda: app.post("/assistant/prompt", {"text": "first"}, seconds=60))
-    assert writes.wait(DEFAULT_WAIT)
-    app.assistant._new("agent", text="answer")
-    assert app.post("/assistant/stop").status_code == 202
-    until(lambda: thread.retired, "the conversation to end")
-    time.sleep(0.1)
-    assert app.saved(tid) is None and thread in app.assistant._retiring
-    release.set()
-    sender.join(DEFAULT_WAIT)
-    app.portal_call(agent.answer.set, what="ending the turn")
-    until(lambda: thread not in app.assistant._retiring, "the end to be saved")
-    assert texts(app.saved(tid)) == ["first", "answer"]

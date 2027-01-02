@@ -1222,7 +1222,7 @@ class AssistantService:
         """One for each conversation, by its id. Held from taking a thread's record until it is written, so
         an older record never replaces a newer one, while installing a resumed thread so no late save races
         it, and while deleting a conversation so that none brings it back. Taken before `_lock`, never
-        while holding it, and never one while holding another."""
+        while holding it, and never wait for one while holding another."""
         self._unsaved: dict[int, Path] = {}
         """The project folder of each thread instance that has a message of the user's no save has
         kept yet (`holds_unsaved`). Keyed by thread instance so a resumed thread never
@@ -2728,6 +2728,11 @@ class AssistantService:
             log.info("assistant stop skipped: the thread it was for was replaced")
             return
         thread = self.retire_current()
+        early: asyncio.Task[None] | None = None
+        if instance is None:
+            # Beside the shutdown, which waits for this thread's own save without a limit.
+            on_screen = thread.record.id if thread is not None and thread.record is not None else None
+            early = asyncio.create_task(self._flush_beside_quit(on_screen))
         await self.shutdown(thread)
         # Only lifespan shutdown joins owners. Switches can proceed independently.
         await asyncio.sleep(0)  # launch any owner scheduled from another thread
@@ -2744,8 +2749,23 @@ class AssistantService:
                 await asyncio.wait(pending, timeout=SHUTDOWN_GRACE_SEC)
         for old in retiring:
             await self.shutdown(old)
-        if instance is None:
+        if early is not None:
+            await early
             await asyncio.to_thread(self.flush_unsaved)
+
+    async def _flush_beside_quit(self, on_screen: str | None) -> None:
+        """Save the unsaved conversations other than `on_screen`, which `shutdown` saves itself.
+
+        Never raises: an error is logged, and quitting tries all of them once more at its end.
+        """
+        try:
+            await asyncio.to_thread(self.flush_unsaved, skip=on_screen)
+        except Exception as e:
+            log.error(
+                "assistant history: saving unsaved conversations beside quitting failed (%s)",
+                logs.describe_error(e),
+            )
+            logs.log_error_detail(log, e)
 
     def stop_target(self) -> int:
         """The thread instance `stop` acts on, taken now."""
@@ -3361,16 +3381,12 @@ class AssistantService:
         limit = HISTORY_MOVE_WAIT if timeout is None else timeout
         deadline = time.monotonic() + limit
 
-        def work() -> None:
-            try:
-                self._retry_records(deadline, folder)
-            except Exception as e:
-                log.error(
-                    "assistant history: retrying unsaved conversations failed (%s)", logs.describe_error(e)
-                )
-                logs.log_error_detail(log, e)
-
-        worker = threading.Thread(target=work, name="assistant-unsaved-retry", daemon=True)
+        worker = threading.Thread(
+            target=self._retry_records_logged,
+            args=(deadline, folder),
+            name="assistant-unsaved-retry",
+            daemon=True,
+        )
         worker.start()
         worker.join(limit)
         if worker.is_alive():
@@ -3378,7 +3394,7 @@ class AssistantService:
                 "assistant history: retrying unsaved conversations is slow; the project opens without waiting"
             )
 
-    def flush_unsaved(self, *, timeout: float | None = None) -> None:
+    def flush_unsaved(self, *, timeout: float | None = None, skip: str | None = None) -> None:
         """Retry saving all unsaved conversations kept in memory before quitting.
 
         Bounded by `timeout` (defaults to `UNSAVED_QUIT_TIMEOUT`) in a daemon thread so a slow or
@@ -3386,35 +3402,53 @@ class AssistantService:
 
         Args:
             timeout: Maximum seconds to wait for retries before letting quit proceed.
+            skip: Id of a conversation to leave alone, because its own shutdown saves it.
         """
         if self.history is None:
             return
         with self._lock:
-            if not self._unsaved_records:
+            if all(rec.id == skip for rec in self._unsaved_records.values()):
                 return
         limit = UNSAVED_QUIT_TIMEOUT if timeout is None else timeout
         deadline = time.monotonic() + limit
 
         worker = threading.Thread(
-            target=self._retry_records, args=(deadline,), name="assistant-unsaved-flush", daemon=True
+            target=self._retry_records_logged,
+            args=(deadline, None, skip),
+            name="assistant-unsaved-flush",
+            daemon=True,
         )
         worker.start()
         worker.join(limit)
         if worker.is_alive():
             log.warning("assistant history: saving unsaved conversations on quit timed out")
 
-    def _retry_records(self, deadline: float, folder: Path | None = None) -> None:
+    def _retry_records_logged(
+        self, deadline: float, folder: Path | None = None, skip: str | None = None
+    ) -> None:
+        """Run `_retry_records` as the body of a thread: an error is logged and ends only this try."""
+        try:
+            self._retry_records(deadline, folder, skip)
+        except Exception as e:
+            log.error("assistant history: retrying unsaved conversations failed (%s)", logs.describe_error(e))
+            logs.log_error_detail(log, e)
+
+    def _retry_records(self, deadline: float, folder: Path | None = None, skip: str | None = None) -> None:
         """Save the unsaved records kept in memory (of the project in `folder`, if given) until `deadline`.
 
         One conversation after the other, the newest first. One whose save lock is taken comes last, so a
         write that hangs holds back no other conversation, and is left for the next try at `deadline`.
+        Those wait in turns, so one that stays locked does not use up the time of the others. The
+        conversation `skip` is left out.
         """
         with self._lock:
             kept = list(self._unsaved_records.values())
         kept.sort(key=lambda rec: rec.updated, reverse=True)
         ids = list(
             dict.fromkeys(
-                rec.id for rec in kept if folder is None or _same_project(Path(rec.project), folder)
+                rec.id
+                for rec in kept
+                if rec.id != skip and (folder is None or _same_project(Path(rec.project), folder))
             )
         )
         taken: list[str] = []
@@ -3425,11 +3459,16 @@ class AssistantService:
                 self._retry_conversation(thread_id, deadline, folder)
             else:
                 taken.append(thread_id)
-        for thread_id in taken:
-            if self._saving.acquire(thread_id, max(0.0, deadline - time.monotonic())):
+        while taken and (left := deadline - time.monotonic()) > 0:
+            thread_id = taken.pop(0)
+            if self._saving.acquire(thread_id, min(left, 0.05)):
                 self._retry_conversation(thread_id, deadline, folder)
             else:
-                log.warning("assistant history: an unsaved conversation is still being written; not retried")
+                taken.append(thread_id)
+        if taken:
+            log.warning(
+                "assistant history: %d unsaved conversation(s) still being written; not retried", len(taken)
+            )
 
     def _retry_conversation(self, thread_id: str, deadline: float, folder: Path | None) -> None:
         """Save the kept records of one conversation, the newest first, and give back its save lock.
