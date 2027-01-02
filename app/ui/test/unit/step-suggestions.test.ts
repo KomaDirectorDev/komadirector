@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { goneSuggestions } from "../../src/workspaces/fill/droppedInputs.ts";
 import {
-  type GapSuggestions, type SuggestionsByGap, editSuggestion, isEditedSuggestion, keepSuggestions, suggestionsFor, withAnswer,
+  type GapSuggestions, SUGGESTIONS_DISCARDED_MESSAGE, type SuggestionsByGap, editSuggestion, isEditedSuggestion, keepSuggestions, liveSuggestions, suggestionsFor, withAnswer,
 } from "../../src/workspaces/fill/stepSuggestions.ts";
 
 const gapSuggestions = (description: string, items: GapSuggestions["items"]): SuggestionsByGap => ({
@@ -85,8 +85,12 @@ test("a suggestion typed back to the plugin text while the question is open stay
 test("an answer made from an earlier description replaces no edited suggestion", () => {
   const steps = [{ at: 0.4, text: "turns" }];
   const edited = gapSuggestions("she waves", [step(0, "she stops first", "lifts hand"), step(1, "smiles")]);
-  assert.equal(withAnswer(edited, "c1->c2", steps, "they leave"), edited);
-  assert.equal(withAnswer(edited, "c1->c2", [], "they leave"), edited, "nor does an empty one");
+  const discarded = withAnswer(edited, "c1->c2", steps, "they leave");
+  assert.deepEqual(discarded["c1->c2"]?.items, edited["c1->c2"]?.items);
+  assert.equal(discarded["c1->c2"]?.message, SUGGESTIONS_DISCARDED_MESSAGE);
+  const discardedEmpty = withAnswer(edited, "c1->c2", [], "they leave");
+  assert.deepEqual(discardedEmpty["c1->c2"]?.items, edited["c1->c2"]?.items, "nor does an empty one");
+  assert.equal(discardedEmpty["c1->c2"]?.message, SUGGESTIONS_DISCARDED_MESSAGE);
   assert.deepEqual(withAnswer(edited, "c1->c2", steps, "she waves ")["c1->c2"]?.items,
     [step(0, "she stops first", "lifts hand"), step(1, "turns", "turns", 0.4)], "the same description");
   const unedited = gapSuggestions("she waves", [step(0, "lifts hand")]);
@@ -112,4 +116,30 @@ test("an answer for the same description comes after the edited suggestions and 
   // Kept with Keep mine: one that is edited stays; one that says what the plugin suggested is unedited from then on.
   const asked = editSuggestion(gapSuggestions("she waves", [step(0, "mine", "a"), step(1, "z", "b")]), "c1->c2", 1, "b", "they leave");
   assert.deepEqual(texts(withAnswer(keepSuggestions(asked, "c1->c2", "they leave"), "c1->c2", steps, "they leave")), ["mine", "turns", "sits"]);
+});
+
+test("discarding a new suggestion response and errors during a conflict prompt show their message", () => {
+  const edited = gapSuggestions("she waves", [step(0, "she stops first", "lifts hand")]);
+  const discarded = withAnswer(edited, "c1->c2", [{ at: 0.4, text: "turns" }], "they leave");
+  const shown = suggestionsFor(discarded, "c1->c2", "they leave");
+  assert.equal(shown?.descriptionChanged, true);
+  assert.match(shown?.message ?? "", /not applied/i, "discarded response tells the user");
+
+  const withError: SuggestionsByGap = {
+    "c1->c2": { ...edited["c1->c2"]!, message: "Plugin timed out" },
+  };
+  assert.equal(suggestionsFor(withError, "c1->c2", "they leave")?.message, "Plugin timed out", "error stays visible during conflict");
+});
+
+test("reverting an edited suggestion during a conflict prompt clears its edited flag once the description reverts", () => {
+  const all = gapSuggestions("she waves", [step(0, "she stops first", "lifts hand")]);
+  const reverted = editSuggestion(all, "c1->c2", 0, "lifts hand", "they leave");
+  assert.equal(liveSuggestions(reverted, () => "they leave"), reverted, "unchanged while prompt is open");
+  // Assistant reverts the description back to "she waves": liveSuggestions clears editedWhileAsked.
+  const reconciled = liveSuggestions(reverted, () => "she waves");
+  assert.equal(reconciled["c1->c2"]?.items[0]?.editedWhileAsked, undefined);
+  assert.equal(suggestionsFor(reconciled, "c1->c2", "they run"), undefined, "later change asks no unnecessary prompt");
+  // A fresh Suggest steps after reconciliation must not duplicate the reverted item either.
+  const refreshed = withAnswer(reconciled, "c1->c2", [{ at: 0.5, text: "lifts hand" }], "she waves");
+  assert.deepEqual(refreshed["c1->c2"]?.items.map((item) => item.text), ["lifts hand"]);
 });
