@@ -315,23 +315,55 @@ def test_project_of_an_earlier_version_with_a_doubled_transition_keeps_its_trim(
     assert not out_of_date(op)
 
 
-def test_gap_length_set_in_an_earlier_version_is_kept_or_named(op: pj.OpenProject) -> None:
-    gaps.set_chosen(op, "c001", "c002", [A, B])
+def without_marks(items: list[dict[str, Any]]) -> None:
+    """Earlier versions did not mark the items of a gap whose length was set."""
+    for item in items:
+        item["edited"] = []
+
+
+@pytest.mark.parametrize(
+    ("images", "length", "shares"), [([A, B], 60, [30, 30]), ([A, B, C], 46, [16, 15, 15]), ([A], 20, [20])]
+)
+def test_gap_length_set_in_an_earlier_version_is_kept_or_named(
+    op: pj.OpenProject, images: list[str], length: int, shares: list[int]
+) -> None:
+    gaps.set_chosen(op, "c001", "c002", images)
     build_timeline(op)
-    set_gap_duration(op, "c001", "c002", 60)
-
-    def without_marks(items: list[dict[str, Any]]) -> None:
-        for item in items:
-            item["edited"] = []
-
+    set_gap_duration(op, "c001", "c002", length)
     op = unmarked(op, without_marks)
     assert not out_of_date(op)
     build_timeline(op)
-    assert frames(op)[1:3] == [(A, 30), (B, 30)]
+    assert frames(op)[1 : 1 + len(images)] == list(zip(images, shares, strict=True))
+
     op = unmarked(op, without_marks)
+    gaps.set_chosen(op, "c001", "c002", [*images[:-1], D])
+    assert build_timeline(op).dropped == [DroppedEdit(images[-1], ["durationFrames"])]
+    shown = [*zip(images[:-1], shares[:-1], strict=True), (D, 15)]
+    assert frames(op)[1 : 1 + len(images)] == shown
+
+
+def test_durations_reset_to_automatic_are_not_marked_again(op: pj.OpenProject) -> None:
+    gaps.set_chosen(op, "c001", "c002", [A, B])
+    build_timeline(op)
+    set_gap_duration(op, "c001", "c002", 40)
+    edit_item(op, 2, B, {}, ["durationFrames"])
+    edit_item(op, 1, A, {}, ["durationFrames"])
+    assert frames(op)[1:3] == [(A, 15), (B, 20)], "the next image takes what the reset gives back"
+    op = pj.open_project(op.folder)
+    assert build_timeline(op).dropped == []
+    assert [item.edited for item in op.project.timeline] == [[], [], [], [], []]
+
+
+def test_gap_length_after_a_trim_marks_only_the_last_image(op: pj.OpenProject) -> None:
+    gaps.set_chosen(op, "c001", "c002", [A, B, C])
+    build_timeline(op)
+    edit_item(op, 1, A, {"durationFrames": 5})
+    set_gap_duration(op, "c001", "c002", 60)
+    assert frames(op)[1:4] == [(A, 5), (B, 25), (C, 30)]
+    assert [item.edited for item in op.project.timeline[1:4]] == [["durationFrames"], [], ["durationFrames"]]
     gaps.set_chosen(op, "c001", "c002", [A, C])
-    assert build_timeline(op).dropped == [DroppedEdit(B, ["durationFrames"])]
-    assert frames(op)[1:3] == [(A, 30), (C, 15)]
+    assert build_timeline(op).dropped == [], "B got its frames from the trim of A, not from the author"
+    assert frames(op)[1:3] == [(A, 5), (C, 30)]
 
 
 # ------------------------------------------------------------------ transitions

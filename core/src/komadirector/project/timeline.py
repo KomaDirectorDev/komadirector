@@ -425,8 +425,9 @@ def _sources(project: Project, old: Sequence[TimelineItem], new: Sequence[Timeli
 def _saved_by_author(op: OpenProject) -> list[TimelineItem]:
     """The saved timeline, with the durations marked as edited that come from a gap length set earlier.
 
-    `set_gap_duration` marks them itself now. Earlier versions did not, so a gap without timed keys that
-    does not have its automatic length, and whose last item is neither automatic nor marked, was set.
+    `set_gap_duration` marks them itself now. Earlier versions did not, but spread the length evenly: a gap
+    without timed keys and without any marked duration, that lasts longer or shorter than by itself and is
+    spread exactly like that, got its length from the author. Nothing else is taken for an edit.
     """
     items = list(op.project.timeline)
     keys = {key.id: key for key in op.project.keys}
@@ -436,7 +437,7 @@ def _saved_by_author(op: OpenProject) -> list[TimelineItem]:
     for pair, indices in _gap_ranges(op.project, items).items():
         inside = [items[i] for i in indices]
         root = roots.get(pair)
-        if not inside or "durationFrames" in inside[-1].edited:
+        if any("durationFrames" in item.edited for item in inside):
             continue
         if root is not None and timing.gap_has_timed_keys(root, keys):
             continue
@@ -446,10 +447,9 @@ def _saved_by_author(op: OpenProject) -> list[TimelineItem]:
             continue  # a hold: the keys of a gap that is gone made it
         automatic = [_auto_item(op, item.ref, read=False).duration_frames for item in inside]
         durations = [item.duration_frames for item in inside]
-        if sum(durations) == sum(automatic) or durations[-1] == automatic[-1]:
-            continue
-        for index, frames in zip(indices, automatic, strict=True):
-            if items[index].duration_frames != frames:
+        total = sum(durations)
+        if total != sum(automatic) and durations == timing.distribute_even(total, len(durations)):
+            for index in indices:
                 items[index] = _with_duration_edited(items[index])
     return items
 
@@ -813,12 +813,12 @@ def _with_gap_duration(project: Project, after: str, before: str, duration_frame
     if not any(marked) or (all(marked) and even) or leaf_items[-1].duration_frames + delta < 1:
         durations = timing.distribute_even(new_leaf_span, len(leaf_items))
     else:
-        # The author gave these images their lengths: only the last one changes.
-        durations = [it.duration_frames for it in leaf_items]
-        durations[-1] += delta
+        # The author trimmed these images: only the last one changes.
+        last_leaf_start = gap_end - 1
+        durations = [leaf_items[-1].duration_frames + delta]
     timeline[last_leaf_start:gap_end] = [
         _with_duration_edited(it.model_copy(update={"duration_frames": dur}))
-        for it, dur in zip(leaf_items, durations, strict=True)
+        for it, dur in zip(timeline[last_leaf_start:gap_end], durations, strict=True)
     ]
     return timeline
 
@@ -828,7 +828,8 @@ def set_gap_duration(op: OpenProject, after: str, before: str, duration_frames: 
 
     Every later item ripples by the difference and accepted keys keep their offsets inside the gap.
     Refuses shortening that puts any key outside its gap or out of order, naming the key. The items that
-    get the new length count as edited, so a rebuild keeps it or reports it.
+    share the new length, or only the last one where the author trimmed some, count as edited, so a rebuild
+    keeps it or reports it.
     """
     if duration_frames <= 0:
         raise TimelineError("gap duration must be at least 1 frame")

@@ -169,7 +169,7 @@ again. Accepting a chosen candidate as a key splits the gap into two child gaps,
 | `fit` | `contain` \| `cover` | clip items | How the clip fills the canvas. Absent on image items. |
 | `retime` | `stretch` \| `hold` | clip items | `stretch` spreads every frame over the duration; `hold` plays at the clip's fps and holds the last frame. Absent on image items. |
 | `timeFrames` | integer ≥ 0 | no | The item's start. Derived: the core always recomputes it as the sum of the durations before it. |
-| `edited` | field names | no | The properties the author set (`durationFrames`, `motion`, `focus`, `transition`, `fit`, `retime`), each at most once. Setting the length of a gap sets `durationFrames` of the items that get it. A rebuild keeps them, or reports those it cannot keep. |
+| `edited` | field names | no | The properties the author set (`durationFrames`, `motion`, `focus`, `transition`, `fit`, `retime`), each at most once. Setting the length of a gap adds `durationFrames` to the items that share it evenly, or only to the last item where the author trimmed some. A rebuild keeps them, or reports those it cannot keep. |
 
 ### Page and PageSplit
 
