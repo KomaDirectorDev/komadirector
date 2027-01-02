@@ -6,7 +6,7 @@
  */
 import { call } from "@komadirector/core-client";
 import assert from "node:assert/strict";
-import { copyFile } from "node:fs/promises";
+import { copyFile, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, test } from "node:test";
 import type { Page } from "playwright-core";
@@ -222,6 +222,76 @@ for (const name of browserNames) {
         assert.match(await refusal.innerText(), /needs at least 3 frames/);
         assert.equal((await keyTimes(env))[k2], 4, "the core kept the key where it was");
         await page.locator(`[data-testid="key-marker"][data-key="${k2}"][aria-valuenow="4"]`).waitFor();
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await env.close();
+    }
+  });
+
+  test(`nested keys made before the first build move in Fill (${name})`, { timeout: 90_000 }, async () => {
+    const env = await startEnv();
+    try {
+      await projectWithCuts(env, 3);
+      const { folder, project } = await call(env.client.api.GET("/project"));
+      const ext = path.extname(project.cuts[0]!.src);
+      const outerPath = `gaps/nested/outer${ext}`;
+      const innerPath = `gaps/nested/inner${ext}`;
+      await mkdir(path.join(folder, "gaps/nested"), { recursive: true });
+      await copyFile(path.join(folder, project.cuts[0]!.src), path.join(folder, outerPath));
+      await copyFile(path.join(folder, project.cuts[1]!.src), path.join(folder, innerPath));
+
+      await call(env.client.api.PUT("/gaps/{after}/{before}/chosen", {
+        params: { path: { after: "c001", before: "c002" } },
+        body: { chosen: [outerPath] },
+      }));
+      const withOuter = await call(env.client.api.POST("/gaps/{after}/{before}/keys", {
+        params: { path: { after: "c001", before: "c002" } },
+        body: { path: outerPath },
+      }));
+      const k1 = withOuter.project.keys[0]!.id;
+      await call(env.client.api.PUT("/gaps/{after}/{before}/chosen", {
+        params: { path: { after: "c001", before: k1 } },
+        body: { chosen: [innerPath] },
+      }));
+      const withInner = await call(env.client.api.POST("/gaps/{after}/{before}/keys", {
+        params: { path: { after: "c001", before: k1 } },
+        body: { path: innerPath },
+      }));
+      const k2 = withInner.project.keys[1]!.id;
+
+      const browser = await BROWSERS[name]!.launch();
+      try {
+        const page = await openUi(browser, env);
+        current = page;
+        await settleShownGap(env, page);
+        const marker = (id: string) => page.locator(`[data-testid="key-marker"][data-key="${id}"]`);
+        await page.getByTestId("key-marker").nth(1).waitFor();
+        assert.deepEqual(
+          await page.getByTestId("key-marker").evaluateAll((els) => els.map((el) => el.getAttribute("data-key"))),
+          [k2, k1],
+        );
+
+        await marker(k1).focus();
+        await page.locator(`[data-testid="key-offset-range"]:has-text("frames 2+ from the gap start")`).waitFor();
+        await page.getByTestId("key-offset-input").fill("1");
+        assert.equal(await page.getByTestId("key-offset-apply").isDisabled(), true);
+
+        await page.getByTestId("key-offset-input").fill("10");
+        await page.getByTestId("key-offset-apply").click();
+        await page.locator(`[data-testid="key-marker"][data-key="${k2}"][aria-valuemax="9"]`).waitFor();
+        await page.locator(`[data-testid="key-marker"][data-key="${k1}"][aria-valuenow="10"]`).waitFor();
+        assert.equal(await page.getByTestId("key-time-error").count(), 0);
+
+        await marker(k2).focus();
+        await page.locator(`[data-testid="key-offset-range"]:has-text("frames 1–9 from the gap start")`).waitFor();
+        await page.getByTestId("key-offset-input").fill("4");
+        await page.getByTestId("key-offset-apply").click();
+        await page.locator(`[data-testid="key-marker"][data-key="${k1}"][aria-valuemin="5"]`).waitFor();
+        await page.locator(`[data-testid="key-marker"][data-key="${k2}"][aria-valuenow="4"]`).waitFor();
+        assert.equal(await page.getByTestId("key-time-error").count(), 0);
+        assert.deepEqual(await keyTimes(env), { [k1]: 10, [k2]: 4 });
       } finally {
         await browser.close();
       }

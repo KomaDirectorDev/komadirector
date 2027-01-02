@@ -10,9 +10,15 @@ from PIL import Image
 
 from komadirector import project as pj
 from komadirector.api import ApiConfig, create_app
-from komadirector.project import cuts, gaps
+from komadirector.project import cuts, gaps, undo
 from komadirector.project.model import ProjectSettings
-from komadirector.project.timeline import TimelineError, build_timeline, edit_item, set_gap_duration
+from komadirector.project.timeline import (
+    TimelineError,
+    build_timeline,
+    edit_item,
+    out_of_date,
+    set_gap_duration,
+)
 
 TOKEN = "test-token"
 ORIGIN = "app://komadirector"
@@ -234,3 +240,141 @@ def test_accept_key_omitted_time_lands_in_middle_and_explicit_zero_refused(tmp_p
         gaps.accept_key(op, "c001", k1.id, k2_path, time_frames=7)
     gaps.accept_key(op, "c001", k1.id, k2_path)
     assert op.project.keys[1].time_frames == 3
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("built_first", [False, True])
+def test_move_outer_key_with_nested_untimed_key(tmp_path: Path, side: str, built_first: bool) -> None:
+    """Issue #152: two nested keys made before the first build allow moving the outer key."""
+    op = make_project(tmp_path)
+    outer, inner = "gaps/outer.png", "gaps/inner.png"
+    png(op.resolve(outer))
+    png(op.resolve(inner))
+    gaps.set_chosen(op, "c001", "c002", [outer])
+    gaps.accept_key(op, "c001", "c002", outer)
+    k1 = op.project.keys[0].id
+    child_pair = ("c001", k1) if side == "left" else (k1, "c002")
+    gaps.set_chosen(op, *child_pair, [inner])
+    gaps.accept_key(op, *child_pair, inner)
+    k2 = op.project.keys[1].id
+    assert {k.id: k.time_frames for k in op.project.keys} == {k1: 0, k2: 0}
+
+    if built_first:
+        build_timeline(op)
+        assert {k.id: k.time_frames for k in op.project.keys} == {k1: 0, k2: 0}
+        assert not out_of_date(op)
+
+    # Moving the outer key works without refusing the untimed inner key.
+    gaps.set_key_time(op, k1, 10)
+    assert {k.id: k.time_frames for k in op.project.keys} == {k1: 10, k2: 0}
+    assert out_of_date(op)
+
+    # Reopening before build keeps the move intact.
+    again = pj.open_project(op.folder)
+    assert again.project == op.project
+
+    # Building places the inner key, keeps every image >= 1 frame, and clears out_of_date.
+    build_timeline(again)
+    times = {k.id: k.time_frames for k in again.project.keys}
+    assert times[k1] == 10
+    assert times[k2] > 0
+    assert all(item.duration_frames >= 1 for item in again.project.timeline)
+    assert not out_of_date(again)
+    assert not build_timeline(again).changed
+    assert pj.open_project(again.folder).project == again.project
+
+
+@pytest.mark.parametrize("built_first", [False, True])
+def test_move_keys_at_three_nested_levels(tmp_path: Path, built_first: bool) -> None:
+    """Three levels of nested untimed keys can be moved in any order, before or after a build."""
+    op = make_project(tmp_path)
+    p1, p2, p3 = "gaps/k1.png", "gaps/k2.png", "gaps/k3.png"
+    for p in (p1, p2, p3):
+        png(op.resolve(p))
+    gaps.set_chosen(op, "c001", "c002", [p1])
+    gaps.accept_key(op, "c001", "c002", p1)
+    gaps.set_chosen(op, "c001", "k0001", [p2])
+    gaps.accept_key(op, "c001", "k0001", p2)
+    gaps.set_chosen(op, "c001", "k0002", [p3])
+    gaps.accept_key(op, "c001", "k0002", p3)
+    if built_first:
+        build_timeline(op)
+
+    # Needs at least 3 frames before k0001 (1 before k0003, 1 for k0003, 1 for k0002).
+    before = op.project
+    with pytest.raises(gaps.GapError) as refused:
+        gaps.set_key_time(op, "k0001", 2)
+    assert "offset (0)" not in str(refused.value)
+    assert op.project == before
+
+    gaps.set_key_time(op, "k0001", 12)
+    assert {k.id: k.time_frames for k in op.project.keys} == {"k0001": 12, "k0002": 0, "k0003": 0}
+    gaps.set_key_time(op, "k0002", 6)
+    assert {k.id: k.time_frames for k in op.project.keys} == {"k0001": 12, "k0002": 6, "k0003": 0}
+    gaps.set_key_time(op, "k0003", 3)
+    assert {k.id: k.time_frames for k in op.project.keys} == {"k0001": 12, "k0002": 6, "k0003": 3}
+    if built_first:
+        assert not out_of_date(op)
+    build_timeline(op)
+    assert not out_of_date(op)
+    assert pj.open_project(op.folder).project == op.project
+
+
+def test_move_nested_untimed_key_refusals_change_nothing(tmp_path: Path) -> None:
+    """Refusals enforce order and minimum frames without exposing an unset 0 offset."""
+    op = make_project(tmp_path)
+    p1, p2, p3 = "gaps/k1.png", "gaps/k2.png", "gaps/k3.png"
+    for p in (p1, p2, p3):
+        png(op.resolve(p))
+    gaps.set_chosen(op, "c001", "c002", [p1])
+    gaps.accept_key(op, "c001", "c002", p1)
+    gaps.set_chosen(op, "c001", "k0001", [p2])
+    gaps.accept_key(op, "c001", "k0001", p2)
+    gaps.set_chosen(op, "k0002", "k0001", [p3])
+    gaps.accept_key(op, "k0002", "k0001", p3, time_frames=5)
+
+    # k0002 needs >= 1 frame before it and k0003 is 5 frames after k0002 (+1 for k0003) -> needs >= 7.
+    before = op.project
+    with pytest.raises(gaps.GapError) as refused:
+        gaps.set_key_time(op, "k0001", 6)
+    assert "offset (0)" not in str(refused.value)
+    assert "k0002" in str(refused.value)
+    assert op.project == before
+
+    gaps.set_key_time(op, "k0001", 7)
+    assert {k.id: k.time_frames for k in op.project.keys} == {"k0001": 7, "k0002": 0, "k0003": 5}
+    build_timeline(op)
+    assert {k.id: k.time_frames for k in op.project.keys} == {"k0001": 7, "k0002": 1, "k0003": 5}
+    assert all(item.duration_frames >= 1 for item in op.project.timeline)
+
+
+def test_undo_redo_rebuild_reopen_after_moving_nested_untimed_key(tmp_path: Path) -> None:
+    """Undo, Redo, rebuild and reopen all stay coherent after moving an outer untimed key."""
+    op = make_project(tmp_path)
+    c4 = png(tmp_path / "src/c4.png", (20, 20))
+    cuts.import_files(op, [c4])
+    outer, inner = "gaps/outer.png", "gaps/inner.png"
+    png(op.resolve(outer))
+    png(op.resolve(inner))
+
+    cuts.delete(op, ["c004"])
+    step_id = op.history.undo[-1].id
+
+    gaps.set_chosen(op, "c001", "c002", [outer])
+    gaps.accept_key(op, "c001", "c002", outer)
+    gaps.set_chosen(op, "c001", "k0001", [inner])
+    gaps.accept_key(op, "c001", "k0001", inner)
+    gaps.set_key_time(op, "k0001", 10)
+
+    undo.undo(op, step_id)
+    assert [c.id for c in op.project.cuts] == ["c001", "c002", "c003", "c004"]
+    assert {k.id: k.time_frames for k in op.project.keys} == {"k0001": 10, "k0002": 0}
+
+    undo.redo(op, op.history.redo[-1].id)
+    assert [c.id for c in op.project.cuts] == ["c001", "c002", "c003"]
+    assert {k.id: k.time_frames for k in op.project.keys} == {"k0001": 10, "k0002": 0}
+
+    build_timeline(op)
+    assert not out_of_date(op)
+    assert all(item.duration_frames >= 1 for item in op.project.timeline)
+    assert pj.open_project(op.folder).project == op.project

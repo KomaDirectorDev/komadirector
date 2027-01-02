@@ -822,7 +822,7 @@ def _sync_gap_timeline(
         return None
     start_idx, end_idx = bounds
     span = sum(item.duration_frames for item in project.timeline[start_idx:end_idx])
-    if not timing.gap_has_timed_keys(root, keys_map):
+    if not timing.gap_has_timed_keys(root, keys_map) or not timing.gap_all_keys_timed(root, keys_map):
         return None
     existing_slice = project.timeline[start_idx:end_idx]
     seen: dict[str, int] = {}
@@ -857,7 +857,24 @@ def _sync_gap_timeline(
 
 
 def set_key_time(op: OpenProject, key_id: str, time_frames: int) -> Project:
-    """Move an accepted key in time: its offset, in frames, inside its parent gap (docs/plan.md §7)."""
+    """Move an accepted key in time: its offset, in frames, inside its parent gap (docs/plan.md §7).
+
+    Other keys in the same gap tree whose offsets are still unset (``0``, made before the first
+    build) are allowed as long as the move leaves room for them; the timeline slice is synced only
+    once every key in the root gap has an offset.
+
+    Args:
+        op: Open project.
+        key_id: Identifier of the key to move.
+        time_frames: New positive offset in frames from the start of the key's parent gap.
+
+    Returns:
+        The updated project.
+
+    Raises:
+        GapError: If the key is unknown, ``time_frames <= 0``, or the move violates key order or
+            leaves too few frames for keys or timeline items.
+    """
     previous = op.project
     if not any(k.id == key_id for k in previous.keys):
         raise GapError(f"unknown key {key_id!r}")
@@ -870,7 +887,9 @@ def set_key_time(op: OpenProject, key_id: str, time_frames: int) -> Project:
     if located is not None:
         root, _parent = located
         span = timing.root_gap_span(previous, root.after, root.before)
-        err = timing.validate_gap_keys(root, span, keys_map, check_leaf_items=(span is not None))
+        err = timing.validate_gap_keys(
+            root, span, keys_map, check_leaf_items=(span is not None), allow_unset=True
+        )
         if err is not None:
             raise GapError(err)
         if span is not None:
@@ -888,6 +907,7 @@ def set_key_time(op: OpenProject, key_id: str, time_frames: int) -> Project:
     except BaseException:
         op.project = previous
         raise
+    log.debug("key %s moved to frame %d (timeline synced: %s)", key_id, time_frames, new_timeline is not None)
     return new
 
 

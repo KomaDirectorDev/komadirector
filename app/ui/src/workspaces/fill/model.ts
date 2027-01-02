@@ -75,18 +75,27 @@ export function gapPositions(project: ProjectView["project"], pair: GapPair) {
   }
   const keys: PositionedKey[] = [];
   const endpointFrames = new Map([[pair.after.id, 0]]);
-  const pending = pair.gap ? [pair.gap] : [];
-  while (pending.length) {
-    const gap = pending.pop()!;
+  const walk = (gap: Gap) => {
     const startOffset = endpointFrames.get(gap.after) ?? 0;
-    for (const key of (gap.id ? keysByParent.get(gap.id) : undefined) ?? []) {
+    const splitKeys = (gap.id ? keysByParent.get(gap.id) : undefined) ?? [];
+    if (gap.children.length === 2 && splitKeys.length === 1) {
+      const [left, right] = gap.children as [Gap, Gap];
+      const key = splitKeys[0]!;
+      const frameInGap = startOffset + key.timeFrames;
+      endpointFrames.set(key.id, frameInGap);
+      walk(left);
+      keys.push({ ...key, frameInGap });
+      walk(right);
+      return;
+    }
+    for (const key of splitKeys) {
       const frameInGap = startOffset + key.timeFrames;
       endpointFrames.set(key.id, frameInGap);
       keys.push({ ...key, frameInGap });
     }
-    pending.push(...gap.children);
-  }
-  keys.sort((a, b) => a.frameInGap - b.frameInGap);
+    for (const child of gap.children) walk(child);
+  };
+  if (pair.gap) walk(pair.gap);
   const cutItems = new Map<string, (typeof project.timeline)[number]>();
   const cutIds = project.cuts.map((cut) => cut.id);
   let cutPos = 0;
@@ -212,11 +221,20 @@ export interface KeyMoveRange {
   carried: string[];
 }
 
-function findGapById(gap: Gap | null, id: string | null): Gap | undefined {
-  if (!gap || id === null) return undefined;
-  if (gap.id === id) return gap;
+function findGapPath(
+  gap: Gap | null,
+  targetId: string | null,
+  path: { parent: Gap; side: "left" | "right" }[] = [],
+): { gap: Gap; path: { parent: Gap; side: "left" | "right" }[] } | undefined {
+  if (!gap || targetId === null) return undefined;
+  if (gap.id === targetId) return { gap, path };
+  if (gap.children.length === 2) {
+    const [left, right] = gap.children as [Gap, Gap];
+    return findGapPath(left, targetId, [...path, { parent: gap, side: "left" }])
+      ?? findGapPath(right, targetId, [...path, { parent: gap, side: "right" }]);
+  }
   for (const child of gap.children) {
-    const found = findGapById(child, id);
+    const found = findGapPath(child, targetId, path);
     if (found) return found;
   }
   return undefined;
@@ -229,30 +247,70 @@ function subtreeGapIds(gap: Gap | undefined, into = new Set<string>()): Set<stri
   return into;
 }
 
+function minSubtreeFrames(gap: Gap | undefined, keysByParent: ReadonlyMap<string, PositionedKey>): number {
+  if (!gap || !gap.id) return 1;
+  const key = keysByParent.get(gap.id);
+  if (!key) return 1;
+  const left = gap.children.find((child) => child.before === key.id);
+  const right = gap.children.find((child) => child.after === key.id);
+  const leftMin = minSubtreeFrames(left, keysByParent);
+  const rightMin = minSubtreeFrames(right, keysByParent);
+  return key.timeFrames > 0 ? Math.max(key.timeFrames, leftMin) + rightMin : leftMin + rightMin;
+}
+
+/**
+ * Compute the valid offset range for moving `keyId` inside its parent gap, accounting for nested
+ * keys (both timed and unset) so the strip agrees with the core's `validate_gap_keys`.
+ *
+ * @param pair - Viewed gap pair owning the strip.
+ * @param positions - Resolved key positions and span for `pair`.
+ * @param keyId - Identifier of the key to inspect.
+ * @returns Move range and carried descendant key IDs, or undefined if `keyId` is not in `pair`.
+ */
 export function keyMoveRange(pair: GapPair, positions: GapPositions, keyId: string): KeyMoveRange | undefined {
   const key = positions.keys.find((item) => item.id === keyId);
-  const parent = findGapById(pair.gap, key?.parentGapId ?? null);
-  if (!key || !parent) return undefined;
-  const span = positions.span;
+  const located = findGapPath(pair.gap, key?.parentGapId ?? null);
+  if (!key || !located) return undefined;
+  const { gap: parent, path } = located;
+  const keysByParent = new Map<string, PositionedKey>();
+  for (const item of positions.keys) {
+    if (item.parentGapId !== null) keysByParent.set(item.parentGapId, item);
+  }
   const frameOf = (id: string) =>
-    id === pair.after.id ? 0 : id === pair.before.id ? span : positions.keys.find((item) => item.id === id)?.frameInGap;
+    id === pair.after.id ? 0 : id === pair.before.id ? positions.span : positions.keys.find((item) => item.id === id)?.frameInGap;
   const parentStart = frameOf(parent.after) ?? 0;
-  const parentEnd = frameOf(parent.before);
-  const keysIn = (gap: Gap | undefined) => {
-    const ids = subtreeGapIds(gap);
-    return positions.keys.filter((item) => item.parentGapId !== null && ids.has(item.parentGapId));
-  };
-  const left = keysIn(parent.children.find((child) => child.before === key.id));
-  const right = keysIn(parent.children.find((child) => child.after === key.id));
-  const leftEdge = Math.max(parentStart, ...left.map((item) => item.frameInGap));
-  const reach = Math.max(0, ...right.map((item) => item.frameInGap - key.frameInGap));
+  let parentSpan: number | undefined = positions.span;
+  for (const { parent: anc, side } of path) {
+    const ancKey = anc.id ? keysByParent.get(anc.id) : undefined;
+    if (!ancKey) {
+      parentSpan = undefined;
+      break;
+    }
+    if (side === "left") {
+      if (ancKey.timeFrames > 0) {
+        parentSpan = ancKey.timeFrames;
+      } else {
+        const rightSibling = anc.children.find((child) => child.after === ancKey.id);
+        parentSpan = parentSpan === undefined ? undefined : parentSpan - minSubtreeFrames(rightSibling, keysByParent);
+      }
+    } else if (ancKey.timeFrames > 0) {
+      parentSpan = parentSpan === undefined ? undefined : parentSpan - ancKey.timeFrames;
+    } else {
+      const leftSibling = anc.children.find((child) => child.before === ancKey.id);
+      parentSpan = parentSpan === undefined ? undefined : parentSpan - minSubtreeFrames(leftSibling, keysByParent);
+    }
+  }
+  const leftChild = parent.children.find((child) => child.before === key.id);
+  const rightChild = parent.children.find((child) => child.after === key.id);
+  const rightIds = subtreeGapIds(rightChild);
+  const carried = positions.keys.filter((item) => item.parentGapId !== null && rightIds.has(item.parentGapId)).map((item) => item.id);
   return {
     keyId,
     timeFrames: key.timeFrames,
     parentStart,
-    min: leftEdge - parentStart + 1,
-    max: parentEnd === undefined ? undefined : parentEnd - parentStart - reach - 1,
-    carried: right.map((item) => item.id),
+    min: minSubtreeFrames(leftChild, keysByParent),
+    max: parentSpan === undefined ? undefined : parentSpan - minSubtreeFrames(rightChild, keysByParent),
+    carried,
   };
 }
 

@@ -299,6 +299,35 @@ def _remove_and_undo(op: pj.OpenProject, rng: random.Random) -> None:
     _undo(op, rng)
 
 
+def _nest_and_move_untimed(op: pj.OpenProject, rng: random.Random) -> None:
+    """Two nested keys without offsets (as before the first build), then move the outer key (#152)."""
+    active_pairs = list(pairwise(c.id for c in op.project.cuts))
+    candidates = [
+        pair
+        for pair in active_pairs
+        if timing.root_gap_span(op.project, *pair) is None
+        and (
+            (g := gaps.find_gap(op.project, *pair)) is None
+            or (not g.children and g.transition is None and g.clip is None)
+        )
+    ]
+    if not candidates:
+        return
+    used = {k.source for k in op.project.keys}
+    free = [img for img in IMAGES if img not in used]
+    if len(free) < 2:
+        return
+    pair = rng.choice(candidates)
+    outer_img, inner_img = rng.sample(free, 2)
+    gaps.set_chosen(op, *pair, [outer_img])
+    gaps.accept_key(op, *pair, outer_img)
+    outer_id = op.project.keys[-1].id
+    child_pair = (pair[0], outer_id) if rng.random() < 0.5 else (outer_id, pair[1])
+    gaps.set_chosen(op, *child_pair, [inner_img])
+    gaps.accept_key(op, *child_pair, inner_img)
+    gaps.set_key_time(op, outer_id, rng.choice([2, 5, 10]))
+
+
 STEPS: list[tuple[int, Step]] = [
     (6, _choose),
     (6, _accept),
@@ -317,6 +346,7 @@ STEPS: list[tuple[int, Step]] = [
     (3, _undo),
     (2, _redo),
     (1, _remove_and_undo),
+    (2, _nest_and_move_untimed),
 ]
 
 

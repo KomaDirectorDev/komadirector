@@ -643,6 +643,54 @@ test("a key moves between its left neighbour and its parent gap's end, carrying 
   assert.equal(keyMoveRange(pair, untimed, "k0003")?.max, 11);
 });
 
+test("nested keys without an offset keep tree order and leave room for each other", () => {
+  const view = sampleProject();
+  const root = view.project.gaps[0]!;
+  const child = (id: string, after: string, before: string, parentId: string | null): Gap =>
+    ({ ...root, id, after, before, parentId, children: [] });
+  const k1Left = child("k0001:left", "c001", "k0001", root.id);
+  const k1Right = child("k0001:right", "k0001", "c002", root.id);
+  const k2Left = child("k0002:left", "c001", "k0002", k1Left.id);
+  const k2Right = child("k0002:right", "k0002", "k0001", k1Left.id);
+  k1Left.children = [k2Left, k2Right];
+  root.children = [k1Left, k1Right];
+  const baseKey = { id: "k0001", kind: "output" as const, source: "runs/r1/a.png", timeFrames: 0, depth: 0, runId: "r1", parentGapId: root.id };
+  view.project.keys = [
+    baseKey,
+    { ...baseKey, id: "k0002", source: "runs/r1/b.png", depth: 1, parentGapId: k1Left.id },
+  ];
+  view.project.timeline = [];
+  const pair = activeGapList(view)[0]!;
+  const beforeBuild = gapPositions(view.project, pair);
+  assert.deepEqual(beforeBuild.keys.map((k) => k.id), ["k0002", "k0001"]);
+  assert.equal(keyMoveRange(pair, beforeBuild, "k0001")?.min, 2);
+  assert.equal(keyMoveRange(pair, beforeBuild, "k0001")?.max, undefined);
+  assert.equal(keyMoveRange(pair, beforeBuild, "k0002")?.min, 1);
+  assert.equal(keyMoveRange(pair, beforeBuild, "k0002")?.max, undefined);
+
+  // After a build (span 30), k0001 can sit at 2..29 and k0002 at 1..28.
+  view.project.timeline = [
+    { ref: "c001", timeFrames: 0, durationFrames: 30, motion: "static", transition: "cut", focus: null, edited: [], kind: "image", fit: null, retime: null },
+    { ref: "c002", timeFrames: 60, durationFrames: 30, motion: "static", transition: "cut", focus: null, edited: [], kind: "image", fit: null, retime: null },
+  ];
+  const afterBuild = gapPositions(view.project, pair);
+  assert.equal(keyMoveRange(pair, afterBuild, "k0001")?.min, 2);
+  assert.equal(keyMoveRange(pair, afterBuild, "k0001")?.max, 29);
+  assert.equal(keyMoveRange(pair, afterBuild, "k0002")?.min, 1);
+  assert.equal(keyMoveRange(pair, afterBuild, "k0002")?.max, 28);
+
+  // Third level: k0003 in k0002's right child at offset 5 means k0001 needs at least 7 frames.
+  k2Right.children = [
+    child("k0003:left", "k0002", "k0003", k2Right.id),
+    child("k0003:right", "k0003", "k0001", k2Right.id),
+  ];
+  view.project.keys.push({ ...baseKey, id: "k0003", source: "runs/r1/c.png", timeFrames: 5, depth: 2, parentGapId: k2Right.id });
+  const threeLevels = gapPositions({ ...view.project, timeline: [] }, pair);
+  assert.deepEqual(threeLevels.keys.map((k) => k.id), ["k0002", "k0003", "k0001"]);
+  assert.equal(keyMoveRange(pair, threeLevels, "k0001")?.min, 7);
+  assert.equal(keyMoveRange(pair, threeLevels, "k0001")?.max, undefined);
+});
+
 // ------------------------------------------------------------------ evaluations (FR-13)
 
 const verdict = (candidate: string, plugin: string, score: number | null, comment: string | null = null): CandidateEvaluation => ({
