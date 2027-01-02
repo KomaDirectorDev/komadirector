@@ -859,6 +859,61 @@ for (const name of browserNames) {
       }
     });
 
+    test("Sending… shows only for a send that takes longer than 0.3 s", async () => {
+      await startSaved();
+      await page.getByTestId("assistant-new-thread").click();
+      await isReady();
+      const status = page.getByTestId("assistant-sending");
+      /** Lets the page's clock run on, then what React has scheduled for it: that goes by messages, not by the clock. */
+      const pass = async (ms: number) => {
+        await page.clock.runFor(ms);
+        await page.evaluate(async () => {
+          for (let i = 0; i < 5; i += 1) {
+            await new Promise<void>((resolve) => {
+              const { port1, port2 } = new MessageChannel();
+              port1.onmessage = () => {
+                port1.close();
+                resolve();
+              };
+              port2.postMessage(null);
+            });
+          }
+        });
+      };
+      // The page's clock stands still from here, so the speed of this computer does not matter.
+      await page.clock.install();
+      await page.clock.pauseAt(Date.now() + 1_000);
+      try {
+        // Answered before the time is up: never shown.
+        const quick = await stepwiseSend("hello quick");
+        try {
+          await pass(250);
+          assert.equal(await status.textContent(), "");
+        } finally {
+          await quick.done();
+        }
+        await input().and(page.locator(":placeholder-shown")).waitFor({ timeout: 10_000 });
+        await pass(1_000);
+        assert.equal(await status.textContent(), "", "an answered send must not show it afterwards");
+
+        // A slow one: the time counts from its own start.
+        await isReady();
+        const slow = await stepwiseSend("hello slow");
+        try {
+          await pass(250);
+          assert.equal(await status.textContent(), "");
+          await pass(100);
+          await status.filter({ hasText: "Sending…" }).waitFor({ timeout: 5_000 });
+        } finally {
+          await slow.done();
+        }
+        await pass(100);
+        await status.filter({ hasText: /^$/ }).waitFor({ state: "attached", timeout: 10_000 });
+      } finally {
+        await page.clock.resume();
+      }
+    });
+
     test("an open send counts as unsent when the box is emptied, until its answer says it arrived", async () => {
       await startSaved();
       await page.getByTestId("assistant-new-thread").click();
