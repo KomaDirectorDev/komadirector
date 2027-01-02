@@ -16,7 +16,7 @@ from PIL import Image
 
 from komadirector import project as pj
 from komadirector.api import ApiConfig, create_app
-from komadirector.project import cuts, gaps, pages, repair, store, timing
+from komadirector.project import cuts, gaps, pages, repair, store, timing, undo
 from komadirector.project.model import Gap, Key, ProjectSettings, Run
 from komadirector.project.timeline import (
     build_timeline,
@@ -263,6 +263,31 @@ def _fps(op: pj.OpenProject, rng: random.Random) -> None:
     op.replace(op.project.model_copy(update={"settings": settings}))
 
 
+def _undo(op: pj.OpenProject, rng: random.Random) -> None:
+    if op.history.undo:
+        undo.undo(op, op.history.undo[-1].id)
+
+
+def _redo(op: pj.OpenProject, rng: random.Random) -> None:
+    if op.history.redo:
+        undo.redo(op, op.history.redo[-1].id)
+
+
+def _remove_and_undo(op: pj.OpenProject, rng: random.Random) -> None:
+    """With nothing in between, an undo gives the same project and a redo the same removal."""
+    if not _many(op):
+        return
+    ids = [cut.id for cut in op.project.cuts]
+    before = op.project
+    cuts.delete(op, rng.sample(ids, rng.randint(1, len(ids) - 3)))
+    after = op.project
+    _undo(op, rng)
+    assert op.project == before
+    _redo(op, rng)
+    assert op.project == after
+    _undo(op, rng)
+
+
 STEPS: list[tuple[int, Step]] = [
     (6, _choose),
     (6, _accept),
@@ -278,6 +303,9 @@ STEPS: list[tuple[int, Step]] = [
     (1, lambda op, rng: cuts.move(op, [rng.choice(op.project.cuts).id], rng.randint(0, 2))),
     (1, lambda op, rng: cuts.duplicate(op, [rng.choice(op.project.cuts).id])),
     (1, lambda op, rng: cuts.delete(op, [rng.choice(op.project.cuts).id]) if _many(op) else None),
+    (3, _undo),
+    (2, _redo),
+    (1, _remove_and_undo),
 ]
 
 
@@ -294,13 +322,17 @@ def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed
     for _ in range(60):
         step = rng.choices(steps, weights)[0]
         before = (op.folder / pj.PROJECT_FILE).read_bytes()
+        history = op.history
         try:
             step(op, rng)
         except pj.UnopenableProjectError:
             raise  # the guard is the last resort: no operation may reach it
         except pj.ProjectError:
             assert (op.folder / pj.PROJECT_FILE).read_bytes() == before
-        op = reopened(op)
+            assert op.history == history
+        again = reopened(op)
+        again.history = op.history  # a real Open ends the steps; here they go on, to meet every later change
+        op = again
         if step is STEPS[3][1]:
             assert kept_images(op) <= {item.ref for item in op.project.timeline}
             check_keys_match_timeline(op)

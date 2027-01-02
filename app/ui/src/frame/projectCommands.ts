@@ -17,7 +17,7 @@ import { type DraftSave, draftSnapshot, draftsChangedSince, draftsToSave } from 
 import { type ViewMove, type WorkspaceSwitch, guardWorkspace, useUi } from "../state/ui.ts";
 import { activeGapList, resolveActiveGap, resolveShownGap } from "../workspaces/fill/model.ts";
 import { CLOSE_HELD_LOG, type Told, askAgainText, closeHeldBy, keepsProject, useLeaving, wouldLose } from "./leaving.ts";
-import { type CommandWork, type NotRunReason, type ProjectCommand, whyNotRun } from "./notRun.ts";
+import { type CommandWork, type NotRunReason, type OpeningCommand, type ProjectCommand, whyNotRun } from "./notRun.ts";
 import { type LeaveLimits, type SaveNotice, type SaveOutcome, saveReport, settleProjectEdits, unappliedLabels } from "./saveCheck.ts";
 import { SAVE_BLOCKED, saveCommands } from "./saveCommands.ts";
 
@@ -197,7 +197,7 @@ export function useProjectCommands() {
   /** The last command that replaced the open project. */
   const lastSwitch = useRef<CommandWork | null>(null);
   /** The log's record of a command that is not run. Never with a project name or path. */
-  function logNotRun(command: ProjectCommand, reason: NotRunReason): void {
+  function logNotRun(command: OpeningCommand, reason: NotRunReason): void {
     log.info("project.command-not-run", { command, reason });
   }
   /** `command` was for a project that is no longer shown: nothing was done; the user is told and the log says so. */
@@ -815,7 +815,7 @@ export function useProjectCommands() {
       setNotRun(null);
     },
     /** A menu command clicked for `opening`, which is not the project shown: not run, and the user is told. */
-    refuseForOtherProject(command: ProjectCommand, opening: string) {
+    refuseForOtherProject(command: OpeningCommand, opening: string) {
       refuse({ command, opening });
     },
     /**

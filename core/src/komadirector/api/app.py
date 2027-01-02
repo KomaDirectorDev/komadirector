@@ -33,6 +33,7 @@ from ..project import cuts as cut_ops
 from ..project import gaps as gap_ops
 from ..project import pages as page_ops
 from ..project import timeline as timeline_ops
+from ..project import undo as undo_ops
 from ..project.errors import (
     CorruptProjectError,
     DiscardNotConfirmedError,
@@ -162,6 +163,8 @@ _STATUS: list[tuple[type[Exception], int]] = [
     (UnsupportedVersionError, status.HTTP_409_CONFLICT),
     (cleanup_ops.CleanupConflict, status.HTTP_409_CONFLICT),
     (cut_ops.ImportConflictError, status.HTTP_409_CONFLICT),
+    (cut_ops.CutJobError, status.HTTP_409_CONFLICT),
+    (undo_ops.UndoConflictError, status.HTTP_409_CONFLICT),
     (timeline_ops.TimelineConflictError, status.HTTP_409_CONFLICT),
     (gap_ops.IntentConflictError, status.HTTP_409_CONFLICT),
     (page_ops.SplitsConflictError, status.HTTP_409_CONFLICT),

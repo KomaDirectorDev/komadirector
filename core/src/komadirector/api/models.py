@@ -19,6 +19,7 @@ from ..assistant.records import AssistantRecord
 from ..assistant.service import MAX_IMAGES, AssistantEntry
 from ..evaluations import CandidateEvaluation
 from ..jobs import JobState, Stage
+from ..project.history import StepKind
 from ..project.model import (
     Cut,
     FocusPoint,
@@ -66,6 +67,18 @@ class PromptWriteView(_Body):
         description="Who wrote it, as the request said: a plugin, or null for the user or when not known"
     )
     revision: int = Field(description="The project revision this write made")
+
+
+class CutStepView(_Body):
+    """The change of the cuts that Undo takes back next, or that Redo makes again next."""
+
+    step: str = Field(description="Names the step in `POST /cuts/undo` or `/cuts/redo`")
+    kind: StepKind = Field(description="`remove`: cuts were removed; `order`: their order was changed")
+    cuts: list[str] = Field(description="The removed cuts; empty for a change of the order")
+    blocked: str | None = Field(
+        description="Why it cannot run now, for the user: a later change is in the way, or newer work would "
+        "be lost. null: it can run"
+    )
 
 
 class ProjectView(_Body):
@@ -124,6 +137,11 @@ class ProjectView(_Body):
         "beside it with all that is in them, their keys, and edited timeline items. It changes with that "
         "work; a cut without any is left out. Send it as `workWas` when splits are applied"
     )
+    undo: CutStepView | None = Field(
+        description="The last removal or change of the order of the cuts that is not undone; null: none. "
+        "In memory only: Save as keeps the steps; Close, another Open and a restart end them"
+    )
+    redo: CutStepView | None = Field(description="The last undone step, until a new one is made; null: none")
 
 
 class DroppedTimelineEdit(_Body):
@@ -234,6 +252,14 @@ class MoveRequest(_Body):
 
 class IdsRequest(_Body):
     ids: list[str]
+
+
+class CutStepRequest(_Body):
+    """Undo or redo one step of the cuts."""
+
+    step: str = Field(
+        description="The `step` of the project view's `undo` or `redo`; refused (409) once another is next"
+    )
 
 
 class CutsResult(_Body):

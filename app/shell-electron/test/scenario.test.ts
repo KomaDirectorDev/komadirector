@@ -176,9 +176,8 @@ describe("scenario wireframe: first export and return to a saved project", () =>
     await page.keyboard.press("Alt+ArrowLeft");
     await until(cutNames, (n) => n[1] === "scene002", "scene002 two places left");
     await shownAt(1);
-    // Delete the stray cut (now last) with the side panel's Delete, confirming the prompt.
+    // Remove the stray cut (now last) with the side panel's Remove: no question, its notice offers Undo.
     await cell(page, 3).click();
-    page.once("dialog", (d) => void d.accept());
     await page.getByTestId("delete").click();
     await page.getByTestId("cut-count").filter({ hasText: "3 cuts" }).waitFor();
     assert.deepEqual(await cutNames(), story);

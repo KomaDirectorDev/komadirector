@@ -13,7 +13,7 @@ import logging
 import re
 import uuid
 import zipfile
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from functools import partial
@@ -23,6 +23,7 @@ from typing import IO
 from PIL import Image
 
 from .errors import ProjectError
+from .history import CutStep, RemovedParts, SplitLink
 from .model import Cut, Gap, Key, Page, Project, ProjectSettings, TimelineItem
 from .store import OpenProject
 
@@ -56,6 +57,9 @@ def over_soft_limit(count: int) -> bool:
     return count > CUT_SOFT_LIMIT
 
 
+Filling = Mapping[tuple[str, str], Sequence[str]]
+"""The gaps, each by its two ends, that an unfinished job makes something for, with the jobs' names."""
+
 _ID_RE = re.compile(r"^c(\d+)$")
 logger = logging.getLogger(__name__)
 
@@ -67,6 +71,10 @@ BLANK_CUT_NAME = "blank.png"
 
 class CutError(ProjectError):
     """A cut operation was given bad input (unknown id, unsupported file, ...)."""
+
+
+class CutJobError(CutError):
+    """Cuts cannot be removed while an unfinished job makes something for a gap that would go (HTTP 409)."""
 
 
 class ImportConflictError(ProjectError):
@@ -742,7 +750,7 @@ def undo_import(op: OpenProject, ids: Sequence[str], *, restore_blank: bool) -> 
     """
     ids = _require_known(op.project, ids)
     if not restore_blank:
-        delete(op, ids)
+        remove_cuts(op, ids)
         return
     if len(ids) != len(op.project.cuts):
         raise CutError("the blank cut can only come back when the import's cuts are the project's only cuts")
@@ -764,7 +772,7 @@ def undo_import(op: OpenProject, ids: Sequence[str], *, restore_blank: bool) -> 
 
 
 def reorder(op: OpenProject, order: Sequence[str]) -> None:
-    """Set the full cut order. `order` must contain every cut id exactly once."""
+    """Set the full cut order, a step that Undo takes back. `order` must contain every cut id exactly once."""
     order = _require_known(op.project, order)
     if len(order) != len(op.project.cuts):
         raise CutError("the new order must list every cut exactly once")
@@ -775,6 +783,8 @@ def reorder(op: OpenProject, order: Sequence[str]) -> None:
         gaps=list(op.project.gaps),
         timeline=list(op.project.timeline),
     )
+    if tuple(by_id) != tuple(order):
+        op.history = op.history.done(CutStep("order", tuple(by_id), tuple(order)))
 
 
 def move(op: OpenProject, ids: Sequence[str], index: int) -> None:
@@ -796,30 +806,57 @@ def move(op: OpenProject, ids: Sequence[str], index: int) -> None:
 # ------------------------------------------------------------------ delete, duplicate
 
 
-def delete(op: OpenProject, ids: Sequence[str]) -> None:
-    """Remove cuts from the project, with their gaps and timeline items.
+def delete(op: OpenProject, ids: Sequence[str], filling: Filling | None = None) -> None:
+    """Remove cuts from the project, with their gaps and timeline items; a step that Undo takes back.
 
-    Image files stay on disk (they may be shared by duplicates or referenced by run records);
-    candidate cleanup (`project/cleanup.py`) currently removes only unchosen outputs under
-    `gaps/` and `runs/`, so deleted cut files remain in `cuts/`.
+    Image files stay on disk (they may be shared by duplicates or referenced by run records, and an
+    undo needs them); candidate cleanup (`project/cleanup.py`) removes only unchosen outputs under
+    `gaps/` and `runs/` that no step of Undo needs, so deleted cut files remain in `cuts/`.
+
+    Args:
+        op: Open project.
+        ids: The cuts to remove.
+        filling: The gaps, each by its two ends, that an unfinished job makes something for, with the
+            jobs' names for the user.
+
+    Raises:
+        CutJobError: A gap in `filling` would go. Nothing was removed.
     """
+    step = remove_cuts(op, ids, filling)
+    if step.before != step.after:
+        op.history = op.history.done(step)
+
+
+def remove_cuts(op: OpenProject, ids: Sequence[str], filling: Filling | None = None) -> CutStep:
+    """Remove cuts as `delete` does, without a step in the history: returns the step for the caller."""
     ids = _require_known(op.project, ids)
+    project = op.project
     gone = set(ids)
-    removed = [g for g in op.project.gaps if g.after in gone or g.before in gone]
-
-    def descendants(gap: Gap) -> list[Gap]:
-        return [gap, *(child for item in gap.children for child in descendants(item))]
-
-    removed_tree = [item for root in removed for item in descendants(root)]
-    removed_keys = {key.id for key in op.project.keys if key.parent_gap_id in {g.id for g in removed_tree}}
-    gaps = [g for g in op.project.gaps if g not in removed]
+    gaps = [(i, g) for i, g in enumerate(project.gaps) if g.after in gone or g.before in gone]
+    removed_tree = [inner for _, root in gaps for inner in Project.gaps_within(root)]
+    removed_gap_ids = {g.id for g in removed_tree}
+    keys = [(i, key) for i, key in enumerate(project.keys) if key.parent_gap_id in removed_gap_ids]
+    removed_keys = {key.id for _, key in keys}
+    jobs = [
+        name
+        for ends, names in (filling or {}).items()
+        if any(end in gone or end in removed_keys for end in ends)
+        for name in names
+    ]
+    if jobs:
+        logger.info("cut removal refused: %d unfinished job(s) for a gap it removes", len(jobs))
+        more = f" and {len(jobs) - 1} more" if len(jobs) > 1 else ""
+        raise CutJobError(
+            f"The job {jobs[0]}{more} has not finished, and its result would be lost with the cuts. "
+            "Wait for it, or cancel it in Jobs. Nothing was removed."
+        )
     dropped_outputs = {
         path for g in removed_tree for path in [*g.chosen, *(o for r in g.runs for o in r.outputs)]
-    } | {key.source for key in op.project.keys if key.id in removed_keys}
-    keys = [key for key in op.project.keys if key.id not in removed_keys]
-    timeline = [
-        t for t in op.project.timeline if t.ref not in gone | removed_keys and t.ref not in dropped_outputs
-    ]
+    } | {key.source for _, key in keys}
+    dropped_refs = gone | removed_keys | dropped_outputs
+    timeline = [(i, item) for i, item in enumerate(project.timeline) if item.ref in dropped_refs]
+    timeline_left = [item for item in project.timeline if item.ref not in dropped_refs]
+    gap_places = {i for i, _ in gaps}
     pages = [
         page.model_copy(
             update={
@@ -828,16 +865,32 @@ def delete(op: OpenProject, ids: Sequence[str]) -> None:
                 ]
             }
         )
-        for page in op.project.pages
+        for page in project.pages
     ]
+    pairs = {(g.after, g.before) for g in removed_tree}
+    parts = RemovedParts(
+        cuts=tuple(c for c in project.cuts if c.id in gone),
+        gaps=tuple(gaps),
+        keys=tuple(keys),
+        timeline=tuple(timeline),
+        timeline_left=tuple(item.ref for item in timeline_left),
+        splits=tuple(
+            SplitLink(page.id, i, s)
+            for page in project.pages
+            for i, s in enumerate(page.splits)
+            if s.cut_id in gone
+        ),
+        prompt_writes={k: write for k, write in op.prompt_writes.items() if k[:2] in pairs},
+    )
     _commit(
         op,
-        cuts=[c for c in op.project.cuts if c.id not in gone],
-        gaps=gaps,
-        timeline=timeline,
-        keys=keys,
+        cuts=[c for c in project.cuts if c.id not in gone],
+        gaps=[g for i, g in enumerate(project.gaps) if i not in gap_places],
+        timeline=timeline_left,
+        keys=[key for key in project.keys if key.id not in removed_keys],
         pages=pages,
     )
+    return CutStep("remove", tuple(c.id for c in project.cuts), tuple(c.id for c in op.project.cuts), parts)
 
 
 def duplicate(op: OpenProject, ids: Sequence[str]) -> list[Cut]:
@@ -867,6 +920,7 @@ __all__ = [
     "MAX_ZIP_TOTAL_BYTES",
     "SUPPORTED_SUFFIXES",
     "CutError",
+    "CutJobError",
     "ImportConflictError",
     "ImportProgress",
     "Imported",
@@ -882,6 +936,7 @@ __all__ = [
     "import_zip",
     "move",
     "natural_key",
+    "remove_cuts",
     "reorder",
     "sniff_format",
     "undo_import",
