@@ -974,3 +974,41 @@ def test_cut_work_leaves_out_cuts_without_any_and_classes_the_app_computed(tmp_p
     assert page_ops.cut_work(op.project) == {}
     gap_ops.set_prompt(op, second, third, "she turns")
     assert page_ops.cut_work(op.project).keys() == {second, third}
+
+
+def test_api_preprocess_job_carries_cut_id_and_blocks_splits(client: TestClient, tmp_path: Path) -> None:
+    """An unfinished preprocess job for a cut carries `cutId` and blocks splits that remove that cut."""
+    page, (first, second, third) = _split_page(client, tmp_path)
+    _call(
+        client,
+        "PUT",
+        f"/cuts/{second}/preprocess",
+        {"steps": [{"pluginId": "preprocess.fake-tone", "settings": {}}]},
+    )
+    run = _wait_job(client, "segment.fake-gutters", {"page": page["src"]})
+    _call(client, "POST", "/jobs/pause")
+    res = _call(client, "POST", f"/cuts/{second}/preprocess/run", {"useCache": False})
+    [job] = res["jobs"]
+    assert job["cutId"] == second
+
+    url = f"/pages/{page['id']}/splits"
+    without_second = {"polygons": [BOXES[0], BOXES[2]], "cutIds": [first, third], "was": page["splits"]}
+    message = _refused(client, "PUT", url, without_second, "SplitsJobError")
+    assert "has not finished" in message
+
+    from_run_url = f"/pages/{page['id']}/splits/from-run"
+    _refused(client, "POST", from_run_url, {"runId": run["id"], "apply": True}, "SplitsJobError")
+
+    # Splits that keep the cut being preprocessed go through.
+    kept = _call(client, "PUT", url, {**without_second, "polygons": BOXES[:2], "cutIds": [first, second]})
+    assert [c["id"] for c in kept["cuts"]] == [first, second]
+
+    # Retrying a cancelled preprocess job keeps its cutId and blocks splits again.
+    _call(client, "POST", f"/jobs/{job['id']}/cancel")
+    retried = _call(client, "POST", f"/jobs/{job['id']}/retry")
+    assert retried["cutId"] == second
+    without_second = {"polygons": [BOXES[0]], "cutIds": [first], "was": kept["page"]["splits"]}
+    _refused(client, "PUT", url, without_second, "SplitsJobError")
+
+    _call(client, "POST", f"/jobs/{retried['id']}/cancel")
+    assert [c["id"] for c in _call(client, "PUT", url, without_second)["cuts"]] == [first]

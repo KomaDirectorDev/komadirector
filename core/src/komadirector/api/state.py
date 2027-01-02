@@ -43,6 +43,7 @@ from ..plugins import (
     Published,
     Registered,
     ReloadResult,
+    Role,
     StagedProject,
     WorkflowEditable,
     WorkflowPackRead,
@@ -1447,10 +1448,12 @@ class CoreState:
             )
             raise CleanupConflict(message)
 
-    def gaps_being_filled(self) -> dict[tuple[str, str], list[str]]:
-        """The gaps of this opening that an unfinished job makes images or clips for, with the jobs' names.
+    def gaps_being_filled(self) -> dict[tuple[str, ...], list[str]]:
+        """The gaps and cuts of this opening that an unfinished job makes something for, with the jobs' names.
 
-        A name is for a message to the user: the job's title, role and state, as the job list shows them.
+        Covers gap-filling jobs (`FILLS_GAP`, keyed by `(after, before)`) and cut preprocessing jobs
+        (`Role.PREPROCESS` with `cut_id`, keyed by `(cut_id,)`). A name is for a message to the user:
+        the job's title, role and state, as the job list shows them.
 
         Call in the owner's slot, where job admission also runs. A job whose completion still waits
         in this owner's queue reads as unfinished, so it counts too.
@@ -1458,11 +1461,14 @@ class CoreState:
         if self._jobs is None:
             return {}
         busy = self._jobs.unfinished(self.job_scope())
-        filled: dict[tuple[str, str], list[str]] = {}
+        filled: dict[tuple[str, ...], list[str]] = {}
         for job in busy:
             if job.gap is not None and job.role in FILLS_GAP:
                 name = f"“{job.tag or job.plugin_id}” ({job.role}, {job.state})"
                 filled.setdefault(job.gap, []).append(name)
+            elif job.cut_id is not None and job.role is Role.PREPROCESS:
+                name = f"“{job.tag or job.plugin_id}” ({job.role}, {job.state})"
+                filled.setdefault((job.cut_id,), []).append(name)
         return filled
 
     on_job_event: Callable[[JobInfo], dict[str, Any]] | None = None

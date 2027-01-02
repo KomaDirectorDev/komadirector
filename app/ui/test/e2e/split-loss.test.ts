@@ -118,7 +118,7 @@ for (const name of browserNames) {
       await sent;
       const job = await generate();
       release();
-      await splitError("The splits were not applied because a job for a gap they remove has not finished.");
+      await splitError("The splits were not applied because a job for a cut or gap they remove has not finished.");
       assert.deepEqual(await order(), cutIds);
       assert.equal(await page.locator("[data-testid=split-polygon]").count(), 2, "the edits stay");
 
@@ -137,6 +137,23 @@ for (const name of browserNames) {
       await generate();
       release();
       await splitError(/Not applied: work was added to cuts of this page .*\(a job that has not finished\)\. Wait for the job, resume the queue if it is paused, or cancel the job;/);
+      assert.deepEqual(await order(), cutIds);
+    });
+
+    test("a segmentation is not applied when a preprocess Run started just before its result is written", async () => {
+      await addStep(1);
+      await openPage();
+      const { sent, release } = await hold(FROM_RUN);
+      await page.getByTestId("run-segment").click();
+      await sent;
+      await call(env.client.api.POST("/jobs/pause"));
+      const res = await call(env.client.api.POST("/cuts/{cut_id}/preprocess/run", {
+        params: { path: { cut_id: cutIds[1]! } },
+        body: { useCache: false },
+      }));
+      assert.equal(res.jobs[0]?.cutId, cutIds[1]);
+      release();
+      await splitError(/Wait for the job, resume the queue if it is paused, or cancel the job;/);
       assert.deepEqual(await order(), cutIds);
     });
 

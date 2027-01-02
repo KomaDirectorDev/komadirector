@@ -60,7 +60,7 @@ export interface SegmentSteps {
   submit(settings: Record<string, unknown>): Promise<string>;
   wait(jobId: string, signal: AbortSignal): Promise<{ id: string; state: string; error?: string | null }>;
   /** The project's jobs as the core has them now. */
-  jobs(): Promise<readonly Pick<Job, "role" | "state" | "tag">[]>;
+  jobs(): Promise<readonly (Pick<Job, "role" | "state" | "tag"> & { cutId?: string | null })[]>;
   /** Writes the result to the page, if the project is still at `revision`. */
   apply(runId: string, revision: number): Promise<unknown>;
   /** Reads the project again after the core refused `apply` because there is a newer one. */
@@ -80,7 +80,7 @@ export function gainedWork(pageId: string, before: SegmentedProject, now: Segmen
 }
 
 /** Whether a job still to end makes something for a gap at one of `places`, or for a cut there: without them, the core would put it nowhere. */
-export function makesFor(places: ReadonlySet<string>, jobs: readonly Pick<Job, "role" | "state" | "tag">[]): boolean {
+export function makesFor(places: ReadonlySet<string>, jobs: readonly (Pick<Job, "role" | "state" | "tag"> & { cutId?: string | null })[]): boolean {
   return [...places].some((id) => isCutPreprocessRunning(jobs, id)) || jobs.some((job) =>
     (job.state === "queued" || job.state === "running") && FILLS_GAP.includes(job.role) && taggedGapEnds(job.tag).some((end) => places.has(end)));
 }

@@ -70,7 +70,7 @@ export function applyQuestion(
   savedCutIds: readonly string[],
   keptCutIds: readonly string[],
   project: AttachedProject,
-  jobs: readonly Pick<Job, "role" | "state" | "tag">[] = [],
+  jobs: readonly (Pick<Job, "role" | "state" | "tag"> & { cutId?: string | null })[] = [],
 ): string | null {
   const kept = new Set(keptCutIds);
   const removed = savedCutIds.filter((id) => !kept.has(id));

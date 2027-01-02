@@ -57,7 +57,7 @@ def over_soft_limit(count: int) -> bool:
     return count > CUT_SOFT_LIMIT
 
 
-Filling = Mapping[tuple[str, str], Sequence[str]]
+Filling = Mapping[tuple[str, ...], Sequence[str]]
 """The gaps, each by its two ends, that an unfinished job makes something for, with the jobs' names."""
 
 _ID_RE = re.compile(r"^c(\d+)$")

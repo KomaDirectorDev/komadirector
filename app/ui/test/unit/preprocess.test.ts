@@ -44,6 +44,7 @@ const makeJob = (overrides: Partial<Job> = {}): Job => ({
   elapsedSec: null,
   opening: null,
   jobScope: null,
+  cutId: null,
   saveError: null,
   outputs: [],
   data: {},
@@ -147,5 +148,15 @@ describe("arrange preprocess helpers", () => {
       latestCutPreprocessError([failed, makeJob({ id: "j5", state: "succeeded" })], "c001"),
       null,
     );
+
+    // Structured cutId wins over tag: matches even with another tag, and ignores a matching tag for another cut.
+    const byCutId = makeJob({ id: "j6", cutId: "c001", tag: "custom label", state: "queued" });
+    const otherCutId = makeJob({ id: "j7", cutId: "c009", tag: "preprocess c001 (1/1)", state: "running" });
+    assert.deepEqual(
+      cutPreprocessJobs([byCutId, otherCutId], "c001").map((j) => j.id),
+      ["j6"],
+    );
+    assert.equal(isCutPreprocessRunning([byCutId], "c001"), true);
+    assert.equal(isCutPreprocessRunning([otherCutId], "c001"), false);
   });
 });

@@ -937,6 +937,10 @@ class JobView(_Body):
         description="The project opening this job was submitted in (the same value as `jobScope`); only "
         "a job of the open opening may update its live project"
     )
+    cut_id: str | None = Field(
+        default=None,
+        description="The cut a preprocessing job runs on; null for other jobs",
+    )
 
 
 class CancelJobsView(_Body):

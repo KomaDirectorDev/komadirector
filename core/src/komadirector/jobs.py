@@ -179,6 +179,8 @@ class JobInfo(BaseModel):
     """The project opening this job was submitted in; None: submitted outside any."""
     gap: tuple[str, str] | None = None
     """The two ends of the gap the job was submitted for."""
+    cut_id: str | None = None
+    """The cut a preprocessing job runs on; None for other jobs."""
     save_error: str | None = None
     """Why the finish hook (run record, gap attachment) failed; None when it succeeded. The
     job's outputs are kept: `JobQueue.save_again` tries the hook again."""
@@ -198,6 +200,7 @@ class JobRequest:
     seed: int
     tag: str
     gap: tuple[str, str] | None = None
+    cut_id: str | None = None
     stage: Stage = "final"
     final_settings: dict[str, Any] | None = None
     """For a preview: the settings its final run uses (the preview's own differ, `settings_diff`)."""
@@ -250,6 +253,7 @@ class _Entry:
     cached_from: str | None = None
     retry_of: str | None = None
     gap: tuple[str, str] | None = None
+    cut_id: str | None = None
     stage: Stage = "final"
     follows: str | None = None
     settings_diff: dict[str, JsonValue] = field(default_factory=dict)
@@ -312,6 +316,7 @@ class _Entry:
             settings_diff=dict(self.settings_diff),
             scope=self.scope,
             gap=self.gap,
+            cut_id=self.cut_id,
             save_error=self.save_error,
             publish_root=self.publish_root,
         )
@@ -382,6 +387,7 @@ class JobQueue:
         tag: str = "",
         *,
         gap: tuple[str, str] | None = None,
+        cut_id: str | None = None,
         cached: Result | None = None,
         cached_from: str | None = None,
         retry_of: str | None = None,
@@ -445,6 +451,7 @@ class JobQueue:
             cached_from=cached_from,
             retry_of=retry_of,
             gap=gap,
+            cut_id=cut_id,
             stage=stage,
             follows=follows,
             settings_diff=dict(settings_diff or {}),
@@ -486,6 +493,7 @@ class JobQueue:
         settings: BaseModel,
         seed: int = 0,
         tag: str = "",
+        cut_id: str | None = None,
         error: str,
         scope: str | None = None,
     ) -> JobInfo:
@@ -502,6 +510,7 @@ class JobQueue:
             job=job,
             settings=settings,
             tag=tag,
+            cut_id=cut_id,
             created_at=now,
             started_at=now,
             finished_at=now,
@@ -554,6 +563,7 @@ class JobQueue:
                 seed=entry.job.seed if entry.job.seed is not None else 0,
                 tag=entry.tag,
                 gap=entry.gap,
+                cut_id=entry.cut_id,
                 stage=entry.stage,
                 final_settings=entry.final_settings,
                 suggested_plugin=entry.suggested_plugin,
@@ -576,6 +586,7 @@ class JobQueue:
                 seed=entry.job.seed if entry.job.seed is not None else 0,
                 tag=entry.tag,
                 gap=entry.gap,
+                cut_id=entry.cut_id,
                 stage="final",
                 suggested_plugin=entry.suggested_plugin,
                 scope=entry.scope,

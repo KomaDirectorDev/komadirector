@@ -312,14 +312,14 @@ export const SPLITS_CONFLICT_MESSAGE = "The splits were not applied because the 
 /** The core error type when an Apply is refused because work on a cut it removes, or the order of the cuts, is new to it. */
 export const SPLITS_CUTS_CONFLICT = "SplitsCutsConflictError";
 
-/** The core error type when splits are refused because an unfinished job makes something for a gap they remove. */
+/** The core error type when splits are refused because an unfinished job makes something for a cut or gap they remove. */
 export const SPLITS_JOB = "SplitsJobError";
 
 /** What the page says for each reason the core refuses an Apply for. */
 const APPLY_REFUSALS: ReadonlyMap<string, string> = new Map([
   [SPLITS_CONFLICT, SPLITS_CONFLICT_MESSAGE],
   [SPLITS_CUTS_CONFLICT, "The splits were not applied because work on a cut they remove, or the order of the cuts, changed first."],
-  [SPLITS_JOB, "The splits were not applied because a job for a gap they remove has not finished. Wait for it or cancel it, then apply them again."],
+  [SPLITS_JOB, "The splits were not applied because a job for a cut or gap they remove has not finished. Wait for it or cancel it, then apply them again."],
 ]);
 
 /** The plain sentence for an Apply the core refused for one of these reasons; undefined for every other error. */

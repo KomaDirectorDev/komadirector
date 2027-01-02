@@ -3240,6 +3240,11 @@ export type components = {
             cancelRequested: boolean;
             /** Createdat */
             createdAt: string;
+            /**
+             * Cutid
+             * @description The cut a preprocessing job runs on; null for other jobs
+             */
+            cutId: string | null;
             /** Data */
             data: {
                 [key: string]: components["schemas"]["JsonValue"];

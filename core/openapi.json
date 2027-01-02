@@ -10665,6 +10665,18 @@
             ],
             "title": "Opening",
             "description": "The project opening this job was submitted in (the same value as `jobScope`); only a job of the open opening may update its live project"
+          },
+          "cutId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cutid",
+            "description": "The cut a preprocessing job runs on; null for other jobs"
           }
         },
         "additionalProperties": false,
@@ -10697,7 +10709,8 @@
           "settingsDiff",
           "jobScope",
           "saveError",
-          "opening"
+          "opening",
+          "cutId"
         ],
         "title": "JobView",
         "description": "One job as the API shows it.\n\nIts state, progress, outputs, whether its results were saved, and the opening it was submitted in."
