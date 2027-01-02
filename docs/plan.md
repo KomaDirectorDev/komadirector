@@ -155,7 +155,7 @@ The end-to-end user flow (untitled project, import, arrange, fill, optional assi
      2. Editing an item inside a gap shifts only the next boundary in that gap (except lengthening the last item, which lengthens the gap and ripples).
      3. Keys stay strictly inside their gap and in order; moves or shortenings that violate this are refused with the offending key named.
      4. Non-key chosen stills share their leaf gap's span evenly by default.
-     5. Every image on the timeline has at least one frame. When a build finds more images before a key than its offset has frames, it moves the key later to the smallest offset that fits them and saves that offset, so key and timeline agree; a key that has no offset yet gets the automatic length of what comes before it. Keys after it in the same gap keep their distance to it. The gap keeps its length when everything still fits and gets longer otherwise. The page shows the new offset, without a separate notice.
+     5. Every image on the timeline has at least one frame. When a build finds more images before a key than its offset has frames, it moves the key later to the smallest offset that fits them and saves that offset, so key and timeline agree; a key that has no offset yet gets the automatic length of what comes before it. Keys after it in the same gap keep their distance to it. The gap keeps its length when everything still fits and gets longer otherwise. The page shows the new offset, without a separate notice. Until that build the timeline counts as out of date.
 3. **Export with a render plugin:**
 
 | Render plugin | Role | Characteristics |

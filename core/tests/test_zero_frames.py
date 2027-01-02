@@ -313,6 +313,24 @@ def _many(op: pj.OpenProject) -> bool:
     return len(op.project.cuts) > 3
 
 
+def _shown(op: pj.OpenProject) -> list[Any]:
+    """What `out_of_date` speaks of: the items, their transitions and the places of the keys."""
+    keys = {key.id: key for key in op.project.keys}
+    shown: list[Any] = [(item.ref, item.transition) for item in op.project.timeline]
+    for root in op.project.active_gaps():
+        bounds = timing.root_gap_slice(op.project, root.after, root.before)
+        if bounds is None or bounds[0] == bounds[1] or not timing.gap_has_timed_keys(root, keys):
+            continue
+        items = op.project.timeline[bounds[0] : bounds[1]]
+        # By place in the key tree: the image of a key can also be a chosen one of the same gap.
+        layout = timing.layout_timed_gap(root, root.after, sum(item.duration_frames for item in items), keys)
+        specs = list(layout)
+        if [spec.ref for spec in specs] == [item.ref for item in items]:
+            pairs = zip(specs, items, strict=True)
+            shown.append([item.time_frames - items[0].time_frames for spec, item in pairs if spec.key_id])
+    return [*shown, key_times(op)]
+
+
 @pytest.mark.parametrize("seed", range(12))
 def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed: int) -> None:
     rng = random.Random(seed)
@@ -323,6 +341,7 @@ def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed
         step = rng.choices(steps, weights)[0]
         before = (op.folder / pj.PROJECT_FILE).read_bytes()
         history = op.history
+        marked, shown, timeline = out_of_date(op), _shown(op), op.project.timeline
         try:
             step(op, rng)
         except pj.UnopenableProjectError:
@@ -338,6 +357,8 @@ def test_any_order_of_operations_saves_a_project_that_opens(tmp_path: Path, seed
             check_keys_match_timeline(op)
             assert not out_of_date(op)
             assert not build_timeline(op).changed
+            # The mark before the build said whether the build would change what the timeline shows.
+            assert marked == (_shown(op) != shown), (timeline, op.project.timeline)
 
 
 # ------------------------------------------------------------------ the guard of the save

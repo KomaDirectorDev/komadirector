@@ -10,10 +10,10 @@ import os
 import secrets
 import shutil
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from itertools import accumulate, pairwise
+from itertools import accumulate, groupby, pairwise
 from pathlib import Path
 from typing import Any, cast, get_args
 
@@ -134,7 +134,11 @@ class _PlannedItem:
     transition: str
     duration_frames: int | None = None
     is_hold: bool = False
-    timed_gap: bool = False
+    timed_gap: tuple[str, str] | None = None
+    """The root gap `(after, before)` of an item whose place follows the offsets of the gap's keys."""
+    is_key: bool = False
+    key_moves: bool = False
+    """A key that a build gives another offset than the saved one."""
 
 
 def _placed_keys(project: Project) -> dict[str, Key]:
@@ -150,9 +154,15 @@ def _placed_keys(project: Project) -> dict[str, Key]:
 
 
 def _auto_plan(op: OpenProject) -> list[_PlannedItem]:
-    """What the automatic timeline shows, in order, with transitions and key-timed spans."""
+    """What the automatic timeline shows, in order, with transitions and key-timed spans.
+
+    The cut order with the chosen gap images. A gap filled by a plain transition plays no
+    frames; its transition goes into cut `before` instead. A gap with a clip plays the clip
+    instead of its chosen stills, which stay in the gap. No image is read.
+    """
     project = op.project
     keys = _placed_keys(project)
+    moved = {key.id for key in project.keys if keys[key.id] != key}
     gaps = {gap.after: gap for gap in project.active_gaps()}
     default_frames = timing.image_frames(project.settings.fps)
     plan: list[_PlannedItem] = []
@@ -177,22 +187,14 @@ def _auto_plan(op: OpenProject) -> list[_PlannedItem]:
                         transition="cut",
                         duration_frames=spec.duration_frames,
                         is_hold=spec.is_hold,
-                        timed_gap=True,
+                        timed_gap=(gap.after, gap.before),
+                        is_key=spec.key_id is not None,
+                        key_moves=spec.key_id in moved,
                     )
                 )
         else:
             plan.extend(_PlannedItem(ref=ref, transition="cut") for ref in _gap_refs(gap, keys))
     return plan
-
-
-def _auto_refs(op: OpenProject) -> list[tuple[str, str]]:
-    """What the automatic timeline shows, in order, with the transition into each item.
-
-    The cut order with the chosen gap images. A gap filled by a plain transition plays no
-    frames; its transition goes into cut `before` instead. A gap with a clip plays the clip
-    instead of its chosen stills, which stay in the gap.
-    """
-    return [(entry.ref, entry.transition) for entry in _auto_plan(op)]
 
 
 def clip_gaps(project: Project) -> dict[str, Gap]:
@@ -254,7 +256,7 @@ def _auto_items(op: OpenProject) -> tuple[list[TimelineItem], list[bool]]:
             if entry.duration_frames is not None:
                 item = item.model_copy(update={"duration_frames": entry.duration_frames})
             items.append(item)
-        timed_flags.append(entry.timed_gap)
+        timed_flags.append(entry.timed_gap is not None)
     return items, timed_flags
 
 
@@ -307,19 +309,71 @@ def _save_timeline(
     return True
 
 
-def out_of_date(op: OpenProject) -> bool:
-    """Whether a build would change which items the saved timeline shows, or their order.
+def _keys_out_of_place(plan: Sequence[_PlannedItem], items: Sequence[TimelineItem]) -> bool:
+    """Whether a build would move a key of one key-timed gap, or the end of the gap.
 
-    True when cuts, their order or the chosen images changed since the last build, and when a
-    project with cuts has no timeline yet. Compares refs only (no image is read). Start frames
-    are kept contiguous separately, including when old projects are opened. A project whose gaps
-    cannot be followed (a broken key split) counts as out of date: a build reports why.
+    `plan` and `items` are the same images of that gap. Only the keys and the gap's length count: how
+    the images between two keys share their frames can be an edit of the author's.
     """
+    planned = shown = 0
+    for entry, item in zip(plan, items, strict=True):
+        if entry.is_key and (entry.key_moves or planned != shown):
+            return True
+        planned += entry.duration_frames or 0
+        shown += item.duration_frames
+    return planned != shown
+
+
+def out_of_date(op: OpenProject) -> bool:
+    """Whether a build would change what the saved timeline shows.
+
+    Compares the timeline with what it is built from, never with a list of changes, so taking a change
+    back (an undo) also ends it. It is out of date when a build would change
+
+    - its items or their order (cuts, chosen images, clips, accepted keys),
+    - a transition,
+    - where a key of a gap starts, its saved offset, or the length of a gap with such keys,
+
+    and when a project with cuts has no timeline yet. Author edits never make it out of date, nor does
+    what else a build would spread anew inside a gap. No image is read, because every project view asks
+    this: a cut whose image got another shape is not noticed, although a build can give it another
+    automatic duration and motion. A project whose gaps cannot be followed (a broken key split) counts as
+    out of date: a build reports why.
+    """
+    items = op.project.timeline
     try:
-        expected = [ref for ref, _ in _auto_refs(op)]
+        plan = _auto_plan(op)
     except TimelineError:
         return True
-    return [item.ref for item in op.project.timeline] != expected
+    if [item.ref for item in items] != [entry.ref for entry in plan]:
+        return True
+    pairs = list(zip(plan, items, strict=True))
+    if any("transition" not in item.edited and item.transition != entry.transition for entry, item in pairs):
+        return True
+    for gap, group in groupby(pairs, key=lambda pair: pair[0].timed_gap):
+        entries, shown = zip(*group, strict=True)
+        if gap is not None and _keys_out_of_place(entries, shown):
+            return True
+    return False
+
+
+def _refuse_timing(op: OpenProject, root: Gap, reason: str) -> TimelineError:
+    """The refusal of an edit that the keys of `root` do not allow, for the user.
+
+    When the gap is not yet played as its keys say, `reason` is about places that the user cannot see on
+    the timeline, and a build is what helps: then the refusal says that instead.
+    """
+    entries = [entry for entry in _auto_plan(op) if entry.timed_gap == (root.after, root.before)]
+    bounds = timing.root_gap_slice(op.project, root.after, root.before)
+    items = op.project.timeline[slice(*bounds)] if bounds is not None else []
+    same = [entry.ref for entry in entries] == [item.ref for item in items]
+    if same and not _keys_out_of_place(entries, items):
+        return TimelineError(reason)
+    log.info("timeline edit refused: the timeline is out of date in a gap with keys")
+    return TimelineError(
+        "The timeline is out of date: the images of this gap are not yet where its keys put them. "
+        "Rebuild the timeline, then make this change again. Nothing was changed."
+    )
 
 
 @dataclass(frozen=True)
@@ -476,7 +530,7 @@ def edit_item(
                 if timing.gap_has_timed_keys(root_gap, keys_map):
                     err = timing.validate_gap_keys(root_gap, new_span, keys_map)
                     if err is not None:
-                        raise TimelineError(err)
+                        raise _refuse_timing(op, root_gap, err)
             else:
                 # Rule (2) & (4): move only the next boundary in this gap; gap length stays fixed.
                 next_item = timeline[index + 1]
@@ -499,7 +553,8 @@ def edit_item(
                         )
                     raise TimelineError("cannot lengthen item: next item in gap needs at least 1 frame")
                 timeline[index + 1] = next_item.model_copy(update={"duration_frames": next_dur})
-                if next_key is not None:
+                # In a gap whose keys no build has given an offset (0), the keys follow the images.
+                if next_key is not None and timing.gap_has_timed_keys(root_gap, keys_map):
                     shifted_children = set(timing.keys_starting_at(root_gap, next_key.id, keys_map))
                     updated_keys = []
                     for k in op.project.keys:
@@ -512,7 +567,7 @@ def edit_item(
                     updated_map = {k.id: k for k in updated_keys}
                     err = timing.validate_gap_keys(root_gap, old_span, updated_map)
                     if err is not None:
-                        raise TimelineError(err)
+                        raise _refuse_timing(op, root_gap, err)
 
     timeline[index] = item
     if to_gap and gap is not None:
@@ -546,7 +601,7 @@ def set_gap_duration(op: OpenProject, after: str, before: str, duration_frames: 
     if root_gap is not None and timing.gap_has_timed_keys(root_gap, keys_map):
         err = timing.validate_gap_keys(root_gap, duration_frames, keys_map, check_leaf_items=True)
         if err is not None:
-            raise TimelineError(err)
+            raise _refuse_timing(op, root_gap, err)
 
     old_span = sum(item.duration_frames for item in timeline[gap_start:gap_end])
     if duration_frames == old_span:

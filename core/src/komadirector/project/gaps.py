@@ -267,10 +267,10 @@ def set_transition(
     `before` instead of everything inside the gap, accepted keys included. The chosen candidates
     and keys are kept, so clearing the transition plays them again. Clearing is always allowed.
 
-    The gap is the one source of the transition into `before`: the timeline items of cut
-    `before` take the new value (`cut` when cleared) and lose a transition the author set on the
-    item. `timeline`, when given, is the timeline to save with it (an edit made in the Timeline
-    inspector); otherwise the saved one.
+    The gap is the one source of the transition into `before`: the timeline item of cut
+    `before` takes the new value (`cut` when cleared) and loses a transition the author set on the
+    item; a hold of that cut before a later key is left alone. `timeline`, when given, is the
+    timeline to save with it (an edit made in the Timeline inspector); otherwise the saved one.
     """
     require_pair(op.project, after, before)
     existing = find_gap(op.project, after, before)
@@ -284,6 +284,8 @@ def set_transition(
     # Only an active gap (its cuts adjacent) plays into cut `before`; clearing an inactive one leaves
     # the timeline alone.
     active = (after, before) in pairwise(c.id for c in op.project.cuts)
+    saved = op.project.timeline if timeline is None else timeline
+    entered = next((i for i, item in enumerate(saved) if item.ref == before), None) if active else None
     items = [
         item.model_copy(
             update={
@@ -291,9 +293,9 @@ def set_transition(
                 "edited": [field for field in item.edited if field != "transition"],
             }
         )
-        if active and item.ref == before
+        if index == entered
         else item
-        for item in (op.project.timeline if timeline is None else timeline)
+        for index, item in enumerate(saved)
     ]
     return _update_gap(op, after, before, lambda g: g.model_copy(update={"transition": transition}), items)
 

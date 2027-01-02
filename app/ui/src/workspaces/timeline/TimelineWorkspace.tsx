@@ -117,7 +117,7 @@ export function TimelineWorkspace({ project: view }: { project: ProjectView }) {
       {error && <p className="error" role="alert">{error.message}</p>}
       {timeline.length > 0 && timelineOutOfDate && (
         <p className="timeline-out-of-date" role="status" data-testid="timeline-out-of-date">
-          The timeline is out of date: cuts, their order or the chosen images changed since the last build.{" "}
+          The timeline is out of date: cuts, chosen images, keys or transitions changed since the last build.{" "}
           <button type="button" disabled={building} onClick={rebuild}>
             Rebuild
           </button>
