@@ -22,7 +22,6 @@ Image serving lives in the core rather than the shell so the shell stays replace
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import io
 import logging
@@ -279,8 +278,9 @@ class ImageService:
         """What to send for a pinned image drawn `width` pixels wide (0 = original), outside the lock.
 
         Reads only the pinned file. A resize is written to the cache only while this service still
-        serves the open project; after it was retired the resize is sent from memory. The answer
-        takes over the pinned file or closes it.
+        serves the open project; after it was retired the resize is sent from memory. A cache file
+        that cannot be opened right now is resized again (`_open_cached`). The answer takes over the
+        pinned file or closes it.
         """
         try:
             fp = self._fingerprint_open(pinned.rel, pinned.handle)
@@ -306,9 +306,18 @@ class ImageService:
 
     @staticmethod
     def _open_cached(out: Path) -> BinaryIO | None:
+        """The cached resize, or None when there is none or the system refuses to open it.
+
+        Windows can refuse it while another request's resize is renamed into place. The caller can make
+        the same bytes itself, so that is a cache miss and no error: a browser does not ask again
+        for a picture that was answered with one.
+        """
         try:
             return out.open("rb")
         except FileNotFoundError:
+            return None
+        except PermissionError as e:
+            log.info("thumbnail cache file refused (%s): resizing again", type(e).__name__)
             return None
 
     def _fingerprint_open(self, rel: str, handle: BinaryIO) -> _Fingerprint:
@@ -344,8 +353,10 @@ class ImageService:
             entry_lock = self._inflight.setdefault(out, threading.Lock())
         try:
             with entry_lock:  # one decode per entry; a later caller reads what the first cached
-                with contextlib.suppress(FileNotFoundError):
-                    return out.read_bytes()  # named by content: the same bytes this resize makes
+                cached = self._open_cached(out)
+                if cached is not None:
+                    with cached:
+                        return cached.read()  # named by content: the same bytes this resize makes
                 with self._decode_slots:
                     handle.seek(0)
                     data = _resize_to_bytes(handle, tier, out.suffix)
@@ -395,7 +406,13 @@ def _resize_to_bytes(src: BinaryIO, width: int, suffix: str) -> bytes:
 
 
 def _publish_bytes(data: bytes, out: Path) -> None:
-    """Write a resize into the cache atomically (a temporary file, then replace)."""
+    """Write a resize into the cache atomically (a temporary file, then replace).
+
+    A file that is there already has the same bytes, as its name says. It is left alone: on Windows the
+    replace would wait for everyone who reads it, and the project's queue with it.
+    """
+    if out.is_file():
+        return
     out.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".thumb.", suffix=out.suffix, dir=out.parent)
     try:

@@ -118,3 +118,68 @@ describe("events during a read, as the app is wired", () => {
     assert.deepEqual([answers.length, shown()?.hasContent], [2, true]);
   });
 });
+
+describe("an answer to a job request that comes late", () => {
+  const list = (...jobs: Job[]): JobList => ({ jobs, paused: false });
+  const states = (shown: JobList | undefined) => shown?.jobs.map((j) => [j.id, j.state]);
+
+  /** A list on screen that was read as `first`. */
+  async function shownList(t: { after: (fn: () => void) => void }, first: JobList) {
+    const { reads, jobs } = setup(t, untitled);
+    const view = jobs();
+    view.answers[0]!(first);
+    await tick();
+    return { reads, ...view };
+  }
+
+  test("adds a job the page has not heard of", async (t) => {
+    const { reads, shown } = await shownList(t, list());
+    reads.jobsAnswered([job("j1", "queued")]);
+    assert.deepEqual(states(shown()), [["j1", "queued"]]);
+  });
+
+  test("leaves a job that has ended as it is", async (t) => {
+    const { reads, shown } = await shownList(t, list());
+    reads.jobChanged(job("j1", "succeeded"));
+    reads.jobsAnswered([job("j1", "queued")]);
+    assert.deepEqual(states(shown()), [["j1", "succeeded"]]);
+  });
+
+  test("does not bring back a job that was cleared, in any state, and takes the others", async (t) => {
+    const { reads, shown } = await shownList(t, list());
+    reads.jobChanged(job("j1", "succeeded"));
+    reads.jobsCleared(["j1", "j2"]); // j2: cleared before the page heard of it
+    reads.jobsAnswered([job("j1", "queued"), job("j2", "succeeded"), job("j3", "queued")]);
+    assert.deepEqual(states(shown()), [["j3", "queued"]]);
+  });
+
+  test("does not bring back a job that ended and that a later read does not list", async (t) => {
+    const { reads, answers, reread, shown } = await shownList(t, list(job("j1", "failed"))); // known from a read only
+    reads.jobChanged(job("j2", "succeeded"));
+    reread(); // the event that cleared them was missed while the connection was down
+    answers[1]!(list());
+    await tick();
+    reads.jobsAnswered([job("j1", "queued"), job("j2", "running")]);
+    assert.deepEqual(states(shown()), []);
+  });
+
+  test("does not put a running job back to queued", async (t) => {
+    const { reads, shown } = await shownList(t, list());
+    reads.jobChanged(job("j1", "running"));
+    reads.jobsAnswered([job("j1", "queued"), job("j2", "queued")]);
+    assert.deepEqual(states(shown()), [["j1", "running"], ["j2", "queued"]]);
+  });
+
+  test("an event that comes after the job was cleared does not bring it back", async (t) => {
+    const { reads, shown } = await shownList(t, list(job("j1", "running")));
+    reads.jobsCleared(["j1"]);
+    reads.jobChanged(job("j1", "succeeded"));
+    assert.deepEqual(states(shown()), []);
+  });
+
+  test("shows a job as ended again when its results were saved", async (t) => {
+    const { reads, shown } = await shownList(t, list({ ...job("j1", "succeeded"), saveError: "disk full" }));
+    reads.jobsAnswered([{ ...job("j1", "succeeded"), saveError: null }]);
+    assert.equal(shown()?.jobs[0]?.saveError, null);
+  });
+});

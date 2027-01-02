@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import io
 import os
 import threading
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PIL import Image
@@ -253,3 +255,54 @@ def test_resolve_blocks_path_and_symlink_escapes(op: pj.OpenProject, tmp_path: P
     inside = op.folder / "cuts" / "inside.png"
     inside.symlink_to(op.resolve(op.project.cuts[0].src))
     assert op.resolve("cuts/inside.png").is_file()  # links that stay inside still work
+
+
+# ------------------------------------------------------------------ a refused cache file
+
+
+@pytest.fixture
+def refused(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Refuses every open of a cached thumbnail, as Windows does while it is renamed into place."""
+    opened: list[str] = []
+    real = Path.open
+
+    def refusing(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self.parent.name == "thumbs":
+            opened.append(self.name)
+            raise PermissionError(13, "Permission denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", refusing)
+    return opened
+
+
+def test_a_refused_cache_file_is_answered_with_a_new_resize(
+    svc: images.ImageService, op: pj.OpenProject, refused: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO", logger=images.__name__)
+    first = svc.serve(svc.pin_cut("c001"), 256)
+    second = svc.serve(svc.pin_cut("c001"), 256)
+    assert refused
+    for served in (first, second):
+        assert served.content is not None
+        with Image.open(io.BytesIO(served.content)) as im:
+            assert (im.width, im.format, served.media_type) == (256, "JPEG", "image/jpeg")
+    assert first.etag == second.etag
+    assert len(thumbs(op)) == 1
+    assert svc._inflight == {}
+    messages = [r.getMessage() for r in caplog.records]
+    assert "thumbnail cache file refused (PermissionError): resizing again" in messages
+    assert not any(str(op.folder) in message for message in messages)
+
+
+def test_a_cached_thumbnail_is_not_written_again(
+    svc: images.ImageService, op: pj.OpenProject, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second write would wait for readers of the first file on Windows, in the project's queue."""
+    svc.serve(svc.pin_cut("c001"), 256)
+    [name] = thumbs(op)
+    replaced: list[str] = []
+    monkeypatch.setattr(images, "replace_file", lambda src, dst: replaced.append(Path(dst).name))
+    images._publish_bytes(b"the same picture", op.resolve(images.CACHE_FOLDER) / name)
+    assert replaced == []
+    assert thumbs(op) == [name]  # and no temporary file is left
