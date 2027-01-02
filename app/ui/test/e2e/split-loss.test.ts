@@ -322,7 +322,7 @@ for (const name of browserNames) {
 
     test("an unanswered segmentation request can be cancelled, and a late answer does no harm", async () => {
       await openPage();
-      const { sent, release } = await hold("**/plugins/*/validate");
+      const { sent, release } = await hold("**/plugins/*/settings/validate");
       await page.getByTestId("run-segment").click();
       await sent;
       await page.getByTestId("segmenting-status").waitFor();
