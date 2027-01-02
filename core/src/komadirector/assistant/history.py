@@ -24,7 +24,7 @@ import secrets
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -106,6 +106,62 @@ class MoveResult:
 
 class _KeptBack(OSError):
     """The target's own threads keep this one out, so trying again alone does not move it."""
+
+
+class ConversationLocks:
+    """One lock for each conversation id, made when first asked for and dropped when nobody uses it.
+
+    The same id in two projects (a Save as leaves such a copy) shares its lock. A lock can be taken again
+    by the thread that has it. Who holds one conversation's lock may wait for no other's.
+    """
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: dict[str, tuple[threading.RLock, int]] = {}
+        """Each lock with the number of callers that hold it or wait for it."""
+
+    def acquire(self, thread_id: str, timeout: float = -1) -> bool:
+        """Take the lock of `thread_id`.
+
+        Args:
+            thread_id: Conversation id.
+            timeout: Most seconds to wait: 0 does not wait, -1 waits without a limit.
+
+        Returns:
+            Whether the lock was taken; then `release` must follow.
+        """
+        with self._guard:
+            lock, users = self._locks.get(thread_id) or (threading.RLock(), 0)
+            self._locks[thread_id] = (lock, users + 1)
+        taken = False
+        try:
+            taken = lock.acquire(timeout=timeout)
+        finally:
+            if not taken:
+                self._leave(thread_id)
+        return taken
+
+    def release(self, thread_id: str) -> None:
+        """Give back the lock of `thread_id`, which this thread took with `acquire`."""
+        self._locks[thread_id][0].release()
+        self._leave(thread_id)
+
+    @contextlib.contextmanager
+    def hold(self, thread_id: str) -> Iterator[None]:
+        """Hold the lock of `thread_id`, waiting for it without a limit."""
+        self.acquire(thread_id)
+        try:
+            yield
+        finally:
+            self.release(thread_id)
+
+    def _leave(self, thread_id: str) -> None:
+        with self._guard:
+            lock, users = self._locks[thread_id]
+            if users > 1:
+                self._locks[thread_id] = (lock, users - 1)
+            else:
+                del self._locks[thread_id]
 
 
 def new_id() -> str:
@@ -295,9 +351,12 @@ def _project_name(file: Path) -> str | None:
 class ThreadStore:
     def __init__(self, root: Path) -> None:
         self.root = root
-        # A move compares a thread with the one already at the target and then writes it, while the
-        # live thread may be saved there by the agent's turn: one at a time.
-        self._write = threading.RLock()
+        self._writing = ConversationLocks()
+        """A move compares a thread with the one already at the target and then writes it, while the
+        live thread may be saved there by the agent's turn: one at a time for each conversation."""
+        self._pruning = threading.Lock()
+        """Held while the oldest threads over the limit are dropped (`_prune`). May be taken by who holds a
+        lock of `_writing`; who has this one waits for none of those."""
 
     def _folder(self, project: Path) -> Path:
         return self.root / THREADS_DIR / project_key(project)
@@ -453,7 +512,7 @@ class ThreadStore:
 
     def save(self, project: Path, record: ThreadRecord) -> None:
         """Keep `record` with `project`, replacing its earlier version. Raises OSError when it cannot."""
-        with self._write:
+        with self._writing.hold(record.id):
             self._save(project, record)
 
     def _save(self, project: Path, record: ThreadRecord) -> None:
@@ -565,12 +624,11 @@ class ThreadStore:
         how many of those the target's own threads keep out (`_KeptBack`).
         """
         moved = left = kept_back = 0
-        found: list[tuple[float, Path]] = []
+        found: list[tuple[float, str, Path]] = []
         for path in list(src_folder.glob("*.json")):
             try:
-                found.append(
-                    (ThreadRecord.model_validate_json(path.read_text(encoding="utf-8")).updated, path)
-                )
+                record = ThreadRecord.model_validate_json(path.read_text(encoding="utf-8"))
+                found.append((record.updated, record.id, path))
             except FileNotFoundError:  # a slow earlier try moved it in the meantime (`finish_history_move`)
                 continue
             except OSError as e:
@@ -580,11 +638,11 @@ class ThreadStore:
                 log.warning("assistant history: a damaged thread file stays where it is")
         # Newest first: each save drops the target's oldest threads over the limit (`_prune`), which must
         # not be one that was moved just before and is gone from here.
-        found.sort(key=lambda f: (-f[0], f[1].name))
-        for _, path in found:
+        found.sort(key=lambda f: (-f[0], f[2].name))
+        for _, thread_id, path in found:
             time.sleep(MOVE_PAUSE)
             try:
-                with self._write:
+                with self._writing.hold(thread_id):
                     moved += self._move_thread(path, target, before)
             except OSError as e:
                 left += 1
@@ -636,8 +694,29 @@ class ThreadStore:
         return True
 
     def _prune(self, project: Path) -> None:
-        for old in self.list(project)[MAX_THREADS:]:
-            self.delete(project, old.id)
+        """Drop the least recently updated threads over `MAX_THREADS`, except one being written now.
+
+        Only the count is read while there are not too many, so a save waits here for another one's only
+        when both added a thread over the limit. Never raises: the thread that was saved is saved.
+        """
+        if sum(1 for _ in self._folder(project).glob("*.json")) <= MAX_THREADS:
+            return
+        with self._pruning:
+            for old in self.list(project)[MAX_THREADS:]:
+                self._drop_old(project, old)
+
+    def _drop_old(self, project: Path, old: ThreadSummary) -> None:
+        """Delete `old`, unless it was saved since it was listed or is being written: it is not old then."""
+        if not self._writing.acquire(old.id, timeout=0):
+            return
+        try:
+            now_there = self.get(project, old.id)
+            if now_there is not None and now_there.updated == old.updated:
+                self.delete(project, old.id)
+        except OSError as e:  # the next save that is over the limit tries again
+            log.warning("assistant history: an old thread was not dropped (%s)", logs.describe_error(e))
+        finally:
+            self._writing.release(old.id)
 
 
 def now() -> float:
